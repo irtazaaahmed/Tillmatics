@@ -1,0 +1,289 @@
+'use client';
+
+import { ChevronDown, Search } from 'lucide-react';
+import type { PosOrder, KitchenStatus } from '@/lib/pos-store';
+
+/** Shared status pill used across the Operations screens. */
+export type BadgeTone = 'neutral' | 'success' | 'warning' | 'danger' | 'info';
+
+const TONE_CLASSES: Record<BadgeTone, string> = {
+  neutral: 'bg-gray-100 text-gray-700',
+  success: 'bg-emerald-100 text-emerald-700',
+  warning: 'bg-amber-100 text-amber-700',
+  danger: 'bg-red-100 text-red-700',
+  info: 'bg-blue-100 text-blue-700',
+};
+
+export function StatusBadge({ label, tone = 'neutral' }: { label: string; tone?: BadgeTone }) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${TONE_CLASSES[tone]}`}
+    >
+      {label}
+    </span>
+  );
+}
+
+/* ------------------------- Shared order formatting ------------------------ */
+//
+// Every Operations screen reads the exact same live orders that the cashier
+// writes to the shared POS store, so these helpers normalize the raw cashier
+// fields (`orderType`, `paymentMethod`, `status`, `createdAt`, …) into the
+// labels and tones the admin tables display.
+
+export const ORDER_TYPE_LABEL: Record<PosOrder['orderType'], string> = {
+  'dine-in': 'Dine-In',
+  takeaway: 'Takeaway',
+  delivery: 'Delivery',
+};
+
+export const ORDER_TYPE_TONE: Record<PosOrder['orderType'], BadgeTone> = {
+  'dine-in': 'info',
+  takeaway: 'neutral',
+  delivery: 'warning',
+};
+
+export const PAYMENT_LABEL: Record<PosOrder['paymentMethod'], string> = {
+  cash: 'Cash',
+  card: 'Card',
+  online: 'Online',
+  split: 'Split',
+};
+
+export const STATUS_LABEL: Record<PosOrder['status'], string> = {
+  PAID: 'Paid',
+  PARTIAL: 'Partial',
+  UNPAID: 'Unpaid',
+  CANCELLED: 'Cancelled',
+  REVERSED: 'Reversed',
+  REFUNDED: 'Refunded',
+};
+
+export const STATUS_TONE: Record<PosOrder['status'], BadgeTone> = {
+  PAID: 'success',
+  PARTIAL: 'warning',
+  UNPAID: 'danger',
+  CANCELLED: 'neutral',
+  REVERSED: 'warning',
+  REFUNDED: 'danger',
+};
+
+/* --------------------------- Kitchen lifecycle ---------------------------- */
+//
+// The Live Order board is a Kanban keyed on the order's kitchen lifecycle
+// stage. This single config drives the column order, labels, badge tones,
+// column accent colors and the "advance" action shown on each card, so the
+// board and the detail panel stay in lockstep.
+
+export interface KitchenStageConfig {
+  status: KitchenStatus;
+  label: string;
+  tone: BadgeTone;
+  /** Left accent color for the column + card. */
+  accent: string;
+  /** Next stage in the flow, or null when the ticket is closed. */
+  next: KitchenStatus | null;
+  /** Label of the button that advances the ticket to `next`. */
+  action: string | null;
+}
+
+export const KITCHEN_STAGES: KitchenStageConfig[] = [
+  { status: 'new', label: 'New', tone: 'info', accent: 'bg-blue-500', next: 'kitchen', action: 'Send to Kitchen' },
+  { status: 'kitchen', label: 'In Kitchen', tone: 'warning', accent: 'bg-amber-500', next: 'preparing', action: 'Start Preparing' },
+  { status: 'preparing', label: 'Preparing', tone: 'warning', accent: 'bg-orange-500', next: 'ready', action: 'Mark Ready' },
+  { status: 'ready', label: 'Ready to Serve', tone: 'success', accent: 'bg-emerald-500', next: 'served', action: 'Mark Served' },
+  { status: 'served', label: 'Served', tone: 'neutral', accent: 'bg-gray-400', next: 'closed', action: 'Send to Cashier' },
+  { status: 'closed', label: 'Billed / Closed', tone: 'neutral', accent: 'bg-gray-300', next: null, action: null },
+];
+
+export const KITCHEN_STAGE_MAP: Record<KitchenStatus, KitchenStageConfig> =
+  KITCHEN_STAGES.reduce(
+    (acc, s) => {
+      acc[s.status] = s;
+      return acc;
+    },
+    {} as Record<KitchenStatus, KitchenStageConfig>,
+  );
+
+/**
+ * Kitchen stage to display, deriving a sensible default for legacy orders that
+ * predate the `kitchenStatus` field: paid tickets are already closed, and
+ * unsettled tickets are spread deterministically across the active stages so
+ * the board reads like a live floor rather than one big "New" pile.
+ */
+export function effectiveKitchenStatus(order: PosOrder): KitchenStatus {
+  if (order.kitchenStatus) return order.kitchenStatus;
+  if (order.status === 'PAID') return 'closed';
+  const active: KitchenStatus[] = ['new', 'kitchen', 'preparing', 'ready', 'served'];
+  return active[order.orderNumber % active.length];
+}
+
+/** Elapsed-time urgency: green < 10 min, amber 10–20 min, red > 20 min. */
+export function elapsedTone(createdAt: number): 'success' | 'warning' | 'danger' {
+  const mins = minutesSince(createdAt);
+  if (mins > 20) return 'danger';
+  if (mins >= 10) return 'warning';
+  return 'success';
+}
+
+export const ELAPSED_TEXT_CLASS: Record<'success' | 'warning' | 'danger', string> = {
+  success: 'text-emerald-600',
+  warning: 'text-amber-600',
+  danger: 'text-red-600',
+};
+
+/** `ORD-04821` style label from a raw order number. */
+export const orderLabel = (n: number) => `ORD-${String(n).padStart(5, '0')}`;
+
+/** Whole minutes elapsed since an epoch-ms timestamp. */
+export const minutesSince = (createdAt: number) =>
+  Math.max(0, Math.round((Date.now() - createdAt) / 60000));
+
+/** Compact "elapsed" label, e.g. `4 min`, `2 hr 5 min`, `Just now`. */
+export function elapsedLabel(createdAt: number): string {
+  const mins = minutesSince(createdAt);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem === 0 ? `${hrs} hr` : `${hrs} hr ${rem} min`;
+}
+
+/** Short date + time label from an epoch-ms timestamp, e.g. `7 Aug, 1:58 PM`. */
+export function dateTimeLabel(createdAt: number): string {
+  const d = new Date(createdAt);
+  const date = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return `${date}, ${time}`;
+}
+
+/** Short date label only, e.g. `7 Aug`. */
+export function dateLabel(createdAt: number): string {
+  return new Date(createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+/** Short time label only, e.g. `1:58 PM`. */
+export function timeLabel(createdAt: number): string {
+  return new Date(createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+/* ------------------------------- Empty state ------------------------------ */
+
+export function EmptyState({
+  icon: Icon,
+  title,
+  message,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  title: string;
+  message: string;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center py-16 text-center">
+      <div className="flex h-14 w-14 items-center justify-center rounded-lg bg-gray-100">
+        <Icon className="h-7 w-7 text-gray-500" />
+      </div>
+      <h3 className="mt-4 text-base font-bold text-gray-900">{title}</h3>
+      <p className="mt-1 max-w-sm text-sm text-gray-500">{message}</p>
+    </div>
+  );
+}
+
+/* -------------------------------- Filters --------------------------------- */
+//
+// Every Operations screen follows the same top-level structure:
+//   1. FilterBar  — page-specific filters + search (its own logic per page)
+//   2. StatCard grid
+//   3. Panel with the (filtered) table
+//
+// These primitives keep that toolbar consistent while letting each page
+// declare whatever filters make sense for its own data.
+
+/** Consistent toolbar shell. Search is pushed to the right on wider screens. */
+export function FilterBar({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+      {children}
+    </div>
+  );
+}
+
+export type FilterOption = { value: string; label: string };
+
+/** Labeled dropdown filter, styled to match the app's controls. */
+export function FilterSelect({
+  label,
+  value,
+  onChange,
+  options,
+  hideLabel = false,
+  selectClassName = 'py-1.5',
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: FilterOption[];
+  hideLabel?: boolean;
+  selectClassName?: string;
+}) {
+  return (
+    <label className="relative flex items-center">
+      {!hideLabel && (
+        <span className="pointer-events-none absolute left-3 text-xs font-semibold text-gray-400">
+          {label}:
+        </span>
+      )}
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={`cursor-pointer appearance-none rounded-lg border border-gray-300 bg-white pl-3 pr-9 text-sm font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-black/10 ${selectClassName}`}
+        style={hideLabel ? undefined : { paddingLeft: `${label.length * 0.55 + 1.5}rem` }}
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-3 h-4 w-4 text-gray-500" />
+    </label>
+  );
+}
+
+/** Search box. Pass `className="ml-auto"` to right-align within the bar. */
+export function SearchInput({
+  value,
+  onChange,
+  placeholder = 'Search…',
+  className = '',
+  inputClassName = 'w-full min-w-[180px] rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400 sm:w-64',
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  className?: string;
+  inputClassName?: string;
+}) {
+  return (
+    <div className={`relative flex items-center ${className}`}>
+      <Search className="pointer-events-none absolute left-3 h-4 w-4 text-gray-400" />
+      <input
+        type="search"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className={inputClassName}
+      />
+    </div>
+  );
+}
+
+/** Small "showing X of Y" counter shown as a Panel action. */
+export function ResultCount({ shown, total, noun }: { shown: number; total: number; noun: string }) {
+  return (
+    <span className="text-xs font-semibold text-gray-500">
+      {shown === total ? `${total} ${noun}` : `${shown} of ${total} ${noun}`}
+    </span>
+  );
+}

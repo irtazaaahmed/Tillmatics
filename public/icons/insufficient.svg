@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Shipping boxes-stacked glyph: one box on top, two below, each with an open-slot notch -->
+  <g fill="#000000">
+    <path d="M176 8 H232 V44 A20 20 0 0 0 272 44 V8 H336 A24 24 0 0 1 360 32 V192 A24 24 0 0 1 336 216 H176 A24 24 0 0 1 152 192 V32 A24 24 0 0 1 176 8 Z"/>
+    <path d="M32 256 H100 V292 A20 20 0 0 0 148 292 V256 H216 A24 24 0 0 1 240 280 V488 A24 24 0 0 1 216 512 H32 A24 24 0 0 1 8 488 V280 A24 24 0 0 1 32 256 Z"/>
+    <path d="M296 256 H364 V292 A20 20 0 0 0 412 292 V256 H480 A24 24 0 0 1 504 280 V488 A24 24 0 0 1 456 512 H296 A24 24 0 0 1 272 488 V280 A24 24 0 0 1 296 256 Z"/>
+  </g>
+</svg>

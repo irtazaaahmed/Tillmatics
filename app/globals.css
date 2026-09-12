@@ -1,0 +1,737 @@
+﻿@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: 'Rubik', ui-sans-serif, system-ui, sans-serif;
+  --font-rubik: 'Rubik', ui-sans-serif, system-ui, sans-serif;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  color-scheme: light;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(1 0 0);
+  --primary-foreground: oklch(0.145 0 0);
+  --secondary: oklch(0.145 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --radius: 0.28rem;
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    color-scheme: dark;
+    --background: oklch(0.145 0 0);
+    --foreground: oklch(0.985 0 0);
+    --card: oklch(0.205 0 0);
+    --card-foreground: oklch(0.985 0 0);
+    --popover: oklch(0.205 0 0);
+    --popover-foreground: oklch(0.985 0 0);
+    --primary: oklch(0.922 0 0);
+    --primary-foreground: oklch(0.205 0 0);
+    --secondary: oklch(0.269 0 0);
+    --secondary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.269 0 0);
+    --muted-foreground: oklch(0.708 0 0);
+    --accent: oklch(0.269 0 0);
+    --accent-foreground: oklch(0.985 0 0);
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.556 0 0);
+    --chart-1: oklch(0.87 0 0);
+    --chart-2: oklch(0.556 0 0);
+    --chart-3: oklch(0.439 0 0);
+    --chart-4: oklch(0.371 0 0);
+    --chart-5: oklch(0.269 0 0);
+    --sidebar: oklch(0.205 0 0);
+    --sidebar-foreground: oklch(0.985 0 0);
+    --sidebar-primary: oklch(0.488 0.243 264.376);
+    --sidebar-primary-foreground: oklch(0.985 0 0);
+    --sidebar-accent: oklch(0.269 0 0);
+    --sidebar-accent-foreground: oklch(0.985 0 0);
+    --sidebar-border: oklch(1 0 0 / 10%);
+    --sidebar-ring: oklch(0.556 0 0);
+  }
+}
+
+@layer base {
+  html {
+    /* Scale the entire UI down ~10%. All rem-based sizing
+       (spacing, text, radii) shrinks proportionally. */
+    font-size: 90%;
+  }
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-weight: 300;
+  }
+}
+
+/* Reduce font weight across the whole project by remapping each
+   Tailwind weight utility down one step for a lighter overall look. */
+@layer utilities {
+  .font-normal { font-weight: 300; }
+  .font-medium { font-weight: 400; }
+  .font-semibold { font-weight: 500; }
+  .font-bold { font-weight: 600; }
+  .font-extrabold { font-weight: 700; }
+  .font-black { font-weight: 800; }
+}
+
+@layer utilities {
+  .scrollbar-hide {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  /* Smooth staggered entrance used by the Staff Management screens. */
+  @keyframes staff-fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .animate-staff-fade-up {
+    animation: staff-fade-up 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+/* ---------------------------- RMS Operations dashboard ---------------------------- */
+@keyframes rmsPulse {
+  from { transform: scale(0.8); opacity: 0.5; }
+  to { transform: scale(2); opacity: 0; }
+}
+@keyframes rmsFade {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes rmsModal {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes rmsSlideRight {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@keyframes rmsSlideLeft {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes rmsToast {
+  from { opacity: 0; transform: translateY(-12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.rms-fade { animation: rmsFade 0.35s cubic-bezier(0.16, 1, 0.3, 1) both; }
+.rms-modal { animation: rmsModal 0.2s ease-out both; }
+.rms-drawer { animation: rmsSlideRight 0.3s ease-out both; }
+.rms-drawer-left { animation: rmsSlideLeft 0.3s ease-out both; }
+.rms-toast { animation: rmsToast 0.25s ease-out both; pointer-events: auto; }
+
+.rms-scroll::-webkit-scrollbar { width: 4px; height: 4px; }
+.rms-scroll::-webkit-scrollbar-track { background: transparent; }
+.rms-scroll::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.08); border-radius: 9999px; }
+
+/* Always-visible scrollbar (natural scrolling kept) for the Held Orders list */
+.held-scroll { scrollbar-width: thin; scrollbar-color: #9ca3af transparent; }
+.held-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+.held-scroll::-webkit-scrollbar-track { background: #f3f4f6; border-radius: 9999px; }
+.held-scroll::-webkit-scrollbar-thumb { background: #9ca3af; border-radius: 9999px; border: 2px solid #f3f4f6; }
+.held-scroll::-webkit-scrollbar-thumb:hover { background: #6b7280; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* â”€â”€ Fleet Command Center â”€â”€ */
+.fleet-scroll::-webkit-scrollbar { width: 6px; }
+.fleet-scroll::-webkit-scrollbar-track { background: transparent; }
+.fleet-scroll::-webkit-scrollbar-thumb { background: #e5e7eb; border-radius: 9999px; }
+.fleet-scroll-x::-webkit-scrollbar { height: 0; display: none; }
+.fleet-scroll-x { -ms-overflow-style: none; scrollbar-width: none; }
+
+.fleet-div-icon { background: transparent; border: none; }
+
+/* â”€â”€ Inventory module â”€â”€ */
+.inv-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.inv-scroll::-webkit-scrollbar-track { background: transparent; }
+.inv-scroll::-webkit-scrollbar-thumb { background: #000000; border-radius: 9999px; }
+.inv-scroll::-webkit-scrollbar-thumb:hover { background: #000000; }
+.inv-scroll::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.inv-scroll { scrollbar-width: thin; scrollbar-color: #000000 transparent; }
+
+/* Hide scrollbar while preserving scroll functionality */
+.inv-no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+.inv-no-scrollbar::-webkit-scrollbar { width: 0; height: 0; display: none; }
+
+/* â”€â”€ Inventory tab tables â€” consistent polished look â”€â”€
+   Scoped to primary data tables (dark headers + `.group` body rows) so the
+   lighter nested/summary tables and state-colored batch rows keep their
+   intentional styling. */
+.inv-tables thead tr.bg-black {
+  background: linear-gradient(180deg, #1f2937 0%, #0b0f19 100%);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+}
+.inv-tables tbody tr.group {
+  transition: background-color 0.18s ease, box-shadow 0.18s ease;
+}
+/* Subtle zebra striping for readability */
+.inv-tables tbody tr.group:nth-child(even) {
+  background-color: #fafafb;
+}
+/* Smoother hover with a refined left accent bar */
+.inv-tables tbody tr.group:hover {
+  background-color: #f1f5f9 !important;
+  box-shadow: inset 3px 0 0 #0f172a;
+}
+/* Vertical column separators â€” match the Order History table look */
+.inv-tables tbody tr.group > td {
+  border-right: 1px solid #f3f4f6;
+}
+.inv-tables tbody tr.group > td:last-child {
+  border-right: 0;
+}
+
+.fleet-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid #9ca3af;
+  animation: fleet-pulse 2.4s ease-out infinite;
+}
+@keyframes fleet-pulse {
+  0% { transform: scale(1); opacity: 0.4; }
+  100% { transform: scale(2.2); opacity: 0; }
+}
+
+.fleet-pulse-sm {
+  position: absolute;
+  inset: -3px;
+  border-radius: 9999px;
+  border: 2px solid;
+  animation: fleet-pulse 1.6s ease-out infinite;
+}
+
+.fleet-route { animation: fleet-dash 1s linear infinite; }
+@keyframes fleet-dash { to { stroke-dashoffset: -14; } }
+
+.fleet-toast { animation: fleet-slide-down 150ms ease; }
+@keyframes fleet-slide-down {
+  from { transform: translateY(-10px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+.fleet-drawer { animation: fleet-slide-in 150ms ease; }
+@keyframes fleet-slide-in {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+.fleet-pop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: #f1f3f5;
+  color: #111827;
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: none;
+  text-decoration: none;
+}
+.fleet-pop-btn:hover { background: #e9ecef; }
+.fleet-pop-btn-danger { color: #ef4444; }
+.leaflet-popup-content-wrapper { border-radius: 12px; }
+.leaflet-popup-content { margin: 10px 12px; }
+
+/* Premium Shimmer Skeleton Animation */
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.animate-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(240, 242, 245, 0.8) 0%,
+    rgba(255, 255, 255, 0.9) 50%,
+    rgba(240, 242, 245, 0.8) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+.dark .animate-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(38, 38, 38, 0.8) 0%,
+    rgba(55, 55, 55, 0.9) 50%,
+    rgba(38, 38, 38, 0.8) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+/* ============================================================================
+   RECEIPT PRINT STYLESHEET
+   Single-source-of-truth: the same receipt-template component is used for
+   on-screen display AND printing. This @media print isolates the receipt
+   and preserves exact visual fidelity.
+   ============================================================================ */
+@media print {
+  /* Hide everything except the receipt template */
+  body > *:not(.receipt-template):not([data-receipt-template]):not(script):not(style):not(link):not(meta) {
+    display: none !important;
+  }
+
+  /* Ensure the receipt template is visible and positioned for printing */
+  .receipt-template,
+  [data-receipt-template="true"] {
+    display: block !important;
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    max-width: 80mm !important; /* Thermal printer width */
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: black !important;
+    z-index: 9999 !important;
+    page-break-inside: avoid !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+  }
+
+  /* Page setup for thermal receipt printer (80mm) */
+  @page {
+    size: 80mm auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Reset body for printing */
+  html, body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: black !important;
+    font-family: "Courier New", Courier, monospace !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+    width: 80mm !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Hide all UI elements that aren't the receipt */
+  header, nav, aside, footer, 
+  .sidebar, .navigation, .menu, .toolbar,
+  button:not(.receipt-template button), 
+  .print-button, .no-print,
+  [class*="sidebar"], [class*="nav"], [class*="header"],
+  [class*="button"]:not(.receipt-template [class*="button"]) {
+    display: none !important;
+  }
+
+  /* Ensure images (logo, QR) print correctly */
+  .receipt-template img,
+  [data-receipt-template="true"] img {
+    display: block !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Preserve exact spacing and borders from screen */
+  .receipt-template *,
+  [data-receipt-template="true"] * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Remove any transforms or animations */
+  .receipt-template *,
+  [data-receipt-template="true"] * {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+
+  /* Force exact colors for borders and text */
+  .receipt-template .border-black,
+  .receipt-template .border-b-2,
+  .receipt-template .border-t-2,
+  [data-receipt-template="true"] .border-black,
+  [data-receipt-template="true"] .border-b-2,
+  [data-receipt-template="true"] .border-t-2 {
+    border-color: #000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .receipt-template .text-black,
+  [data-receipt-template="true"] .text-black {
+    color: #000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Ensure grid layouts print correctly */
+  .receipt-template [style*="grid-template-columns"],
+  [data-receipt-template="true"] [style*="grid-template-columns"] {
+    display: grid !important;
+  }
+
+  /* Hide scrollbars */
+  .receipt-template {
+    overflow: visible !important;
+  }
+}
+
+/* Screen-only: hide the receipt template when it's used as print target only */
+@media screen {
+  .receipt-print-only {
+    display: none !important;
+  }
+}
+
+/* ==========================================================================
+   GLOBAL RESPONSIVE SAFETY NET
+   Makes every component usable from 320px phones up to 4K desktops.
+   Rules below are deliberately conservative: they only kick in when content
+   would otherwise overflow â€” existing desktop layouts are untouched.
+   ========================================================================== */
+@layer base {
+  /* 1) No sideways page scroll, ever. `clip` is used instead of `hidden`
+        because it does not create a scroll container, so position:sticky
+        headers (inventory sub-tabs, etc.) keep working. */
+  body {
+    overflow-x: clip;
+    /* Notched phones in landscape. env() resolves to 0px on desktop, so
+       this is a no-op everywhere else. */
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+
+  /* 2) Fluid media: no image/video/canvas/svg may exceed its container. */
+  img,
+  video,
+  canvas,
+  svg,
+  embed,
+  object,
+  iframe {
+    max-width: 100%;
+  }
+  /* Leaflet maps size their own tiles/markers â€” opt them back out. */
+  .leaflet-container img,
+  .leaflet-container svg,
+  .leaflet-container canvas {
+    max-width: none !important;
+  }
+
+  /* 3) Preformatted code scrolls instead of stretching the page. */
+  pre,
+  code,
+  kbd,
+  samp {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  /* 4) Long unbreakable strings (SKUs, emails, UUIDs, long addresses)
+        wrap instead of blowing out table columns and cards. */
+  td,
+  th,
+  dd,
+  dt,
+  p,
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    overflow-wrap: break-word;
+  }
+
+  /* 5) Flex/grid children may shrink below their content size so toolbars
+        wrap and rows compress instead of overflowing their parent. */
+  .flex > *,
+  .inline-flex > *,
+  .grid > * {
+    min-width: 0;
+  }
+
+  /* 6) Horizontal scroll wrappers (data tables, tab strips) glide on touch. */
+  [class*='overflow-x-auto'],
+  [class*='overflow-auto'] {
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   DYNAMIC-VIEWPORT UPGRADES
+   Replace fixed `vh` overlay caps with `dvh` so collapsing mobile URL bars
+   never hide the bottom edge of full-height dialogs.
+   -------------------------------------------------------------------------- */
+.max-h-\[calc\(100vh-2rem\)\] {
+  max-height: calc(100dvh - 2rem);
+}
+.max-h-\[calc\(100vh-5rem\)\] {
+  max-height: calc(100dvh - 5rem);
+}
+.max-h-\[calc\(100vh-1rem\)\] {
+  max-height: calc(100dvh - 1rem);
+}
+
+/* --------------------------------------------------------------------------
+   SMALL-SCREEN OVERLAY GUARDS (â‰¤ 640px only â€” desktop untouched)
+   Keeps dialogs, popovers, dropdown menus and select panels inside the
+   visual viewport, even when content is wider/taller than the screen.
+   -------------------------------------------------------------------------- */
+@media (max-width: 640px) {
+  [data-slot='dialog-content'],
+  [data-slot='alert-dialog-content'] {
+    max-width: calc(100vw - 2rem) !important;
+    max-height: min(88dvh, calc(100dvh - 2rem));
+    overflow-y: auto;
+  }
+
+  [data-slot='popover-content'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='select-content'] {
+    max-width: min(100vw - 1rem, 24rem) !important;
+  }
+
+  /* Full-bleed sheets stay within the viewport on tiny screens. */
+  [data-slot='sheet-content'] {
+    max-width: 100vw !important;
+  }
+}
+
+/* Landscape phones / short windows: keep dialog bodies scrollable. */
+@media (orientation: landscape) and (max-height: 500px) {
+  [data-slot='dialog-content'],
+  [data-slot='alert-dialog-content'] {
+    max-height: calc(100dvh - 1rem);
+    overflow-y: auto;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   TOUCH TARGETS (coarse pointers only â€” mouse/desktop unchanged)
+   Comfortable tap sizes + 16px form font so iOS doesn't auto-zoom on focus.
+   -------------------------------------------------------------------------- */
+@media (pointer: coarse) {
+  button,
+  [role='button'] {
+    min-height: 36px;
+  }
+
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  select,
+  textarea {
+    min-height: 36px;
+    font-size: 16px;
+  }
+}
+
+
+
+/* -------------------------------------------------------------------------- */
+/* SILEO TOASTER â€” font size override (cashier guard toasts)                  */
+/* Doubled attribute selector bumps specificity above sileo's own             */
+/* `[data-sileo-title]` / `[data-sileo-description]` rules, so this wins      */
+/* regardless of whether globals.css loads before or after sileo/styles.css.  */
+/* -------------------------------------------------------------------------- */
+[data-sileo-title][data-sileo-title] {
+  font-size: 0.75rem;
+}
+[data-sileo-description][data-sileo-description] {
+  font-size: 0.7rem;
+}
+
+/* NO-RECIPE GUARD TOAST â€” solid red card, WHITE TEXT EVERYWHERE, no badge
+   circle. Scoped exactly to the no-recipe toast via the styles.* classes from
+   cashier-screen.tsx (the stock toast passes none). sileo injects its own CSS
+   at runtime AFTER globals.css, so class-only selectors lose ties â€” the doubled
+   attribute selectors (+ !important) guaranteed to beat sileo's rules. The
+   pill/body are two SVG rects with fill:#dc2626; --sileo-tone must be forced
+   white or the title renders red-on-red from the error state.                 */
+.sileo-norecipe-badge {
+  border: 0;
+  background: transparent;
+}
+[data-sileo-badge].sileo-norecipe-badge[data-sileo-badge] {
+  border-radius: 0;
+  background-color: transparent;
+}
+[data-sileo-title].sileo-norecipe-title[data-sileo-title] {
+  color: #000000 !important;
+  --sileo-tone: #000000 !important;
+}
+[data-sileo-description].sileo-norecipe-desc[data-sileo-description] {
+  color: #000000 !important;
+  --sileo-tone: #000000 !important;
+  text-align: center;
+}
+/* sileo's light-theme viewport rule paints the description a translucent white
+   (rgba(255,255,255,.5)); this beats it for the no-recipe toast only.      */
+[data-sileo-viewport][data-theme='light'] [data-sileo-description].sileo-norecipe-desc {
+  color: #000000 !important;
+}
+
+/* INSUFFICIENT-STOCK GUARD TOAST â€” solid yellow card (#eab308), WHITE TEXT,
+   centered description. Same specificity pattern as the no-recipe rules so
+   white beats sileo's title/description colors (injected at runtime).       */
+.sileo-stock-badge {
+  border: 0;
+  background: transparent;
+}
+[data-sileo-badge].sileo-stock-badge[data-sileo-badge] {
+  /* Kill sileo's pill circle behind the icon â€” stock toast only. */
+  border-radius: 0;
+  background-color: transparent;
+}
+[data-sileo-title].sileo-stock-title[data-sileo-title] {
+  color: #000000 !important;
+  --sileo-tone: #000000 !important;
+}
+[data-sileo-description].sileo-stock-desc[data-sileo-description] {
+  color: #000000 !important;
+  --sileo-tone: #000000 !important;
+  text-align: center;
+}
+[data-sileo-viewport][data-theme='light'] [data-sileo-description].sileo-stock-desc {
+  color: #000000 !important;
+}
+
+/* NO-RECIPE TOAST ONLY - badge hugs its icon (auto size, 0 padding) and the
+   header row gap drops to 0.375rem (sileo default is 0.5rem). Scoped via the
+   norecipe badge class so the stock toast keeps sileo stock layout. Doubled
+   attribute selectors keep specificity above sileo runtime rules. */
+[data-sileo-badge].sileo-norecipe-badge[data-sileo-badge] {
+  height: auto;
+  width: auto;
+  padding: 0;
+}
+[data-sileo-viewport]:has([data-sileo-badge].sileo-norecipe-badge) [data-sileo-header-inner] {
+  gap: 0.375rem;
+}

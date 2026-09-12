@@ -1,0 +1,469 @@
+'use client';
+
+/**
+ * Admin → Integrations
+ *
+ * Self-contained integrations screen with its own sub-tab UI:
+ *   • Category sub-tabs (All / Installed / Payments / Delivery / …)
+ *   • Integration cards with Connect / Disconnect + a Configure dialog
+ *   • Connection state + settings persisted to localStorage
+ *
+ * UI-level only: no store or backend wiring — flipping a switch records the
+ * connection in this screen until a real integration lands.
+ */
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Bike, Calculator, CheckCircle2, CreditCard, FileSpreadsheet, Globe, KeyRound,
+  Landmark, Mail, MessageSquare, Plug, Printer, QrCode, ScanBarcode, Search,
+  Store, Truck, Wallet, Webhook, X, XCircle,
+} from 'lucide-react';
+
+type CategoryId = 'payments' | 'delivery' | 'messaging' | 'accounting' | 'hardware' | 'data';
+type TabId = 'all' | 'installed' | CategoryId;
+
+interface FieldDef {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'toggle';
+  placeholder?: string;
+}
+
+interface IntegrationDef {
+  id: string;
+  name: string;
+  category: CategoryId;
+  description: string;
+  icon: React.ComponentType<{ className?: string }>;
+  fields: FieldDef[];
+}
+
+interface ConnState {
+  connected: boolean;
+  config: Record<string, string | boolean>;
+}
+
+const STORAGE_KEY = 'admin-integrations-v1';
+
+const CATEGORY_LABELS: Record<CategoryId, string> = {
+  payments: 'Payments',
+  delivery: 'Delivery',
+  messaging: 'Messaging',
+  accounting: 'Accounting',
+  hardware: 'Hardware',
+  data: 'Data & API',
+};
+
+const INTEGRATIONS: IntegrationDef[] = [
+  // ── Payments ──────────────────────────────────────────────────────────────
+  { id: 'stripe', name: 'Stripe', category: 'payments', icon: CreditCard, description: 'Accept card payments and online orders through Stripe Checkout.', fields: [
+    { key: 'publishableKey', label: 'Publishable key', type: 'text', placeholder: 'pk_live_…' },
+    { key: 'secretKey', label: 'Secret key', type: 'password', placeholder: 'sk_live_…' },
+    { key: 'sandbox', label: 'Sandbox mode', type: 'toggle' },
+  ] },
+  { id: 'razorpay', name: 'Razorpay', category: 'payments', icon: Wallet, description: 'UPI, cards and net-banking payments for online orders.', fields: [
+    { key: 'keyId', label: 'Key ID', type: 'text', placeholder: 'rzp_live_…' },
+    { key: 'keySecret', label: 'Key secret', type: 'password' },
+    { key: 'sandbox', label: 'Test mode', type: 'toggle' },
+  ] },
+  { id: 'cashfree', name: 'Cashfree', category: 'payments', icon: Landmark, description: 'Payment gateway with instant settlements for delivery orders.', fields: [
+    { key: 'appId', label: 'App ID', type: 'text' },
+    { key: 'secretKey', label: 'Secret key', type: 'password' },
+    { key: 'sandbox', label: 'Sandbox mode', type: 'toggle' },
+  ] },
+  { id: 'paypal', name: 'PayPal', category: 'payments', icon: Globe, description: 'Let international customers pay with PayPal.', fields: [
+    { key: 'clientId', label: 'Client ID', type: 'text' },
+    { key: 'clientSecret', label: 'Client secret', type: 'password' },
+    { key: 'sandbox', label: 'Sandbox mode', type: 'toggle' },
+  ] },
+  // ── Delivery ──────────────────────────────────────────────────────────────
+  { id: 'foodpanda', name: 'Foodpanda', category: 'delivery', icon: Bike, description: 'Pull Foodpanda orders straight into the Live Orders board.', fields: [
+    { key: 'vendorId', label: 'Vendor ID', type: 'text' },
+    { key: 'apiToken', label: 'API token', type: 'password' },
+  ] },
+  { id: 'careem', name: 'Careem', category: 'delivery', icon: Truck, description: 'Sync Careem Now orders and menu availability.', fields: [
+    { key: 'storeId', label: 'Store ID', type: 'text' },
+    { key: 'apiToken', label: 'API token', type: 'password' },
+  ] },
+  { id: 'riders-api', name: 'In-house Riders API', category: 'delivery', icon: Store, description: 'Connect your own rider fleet dispatch endpoint.', fields: [
+    { key: 'endpoint', label: 'Endpoint URL', type: 'text', placeholder: 'https://…' },
+    { key: 'apiToken', label: 'API token', type: 'password' },
+  ] },
+  // ── Messaging ─────────────────────────────────────────────────────────────
+  { id: 'whatsapp', name: 'WhatsApp Business', category: 'messaging', icon: MessageSquare, description: 'Send order confirmations and delivery updates on WhatsApp.', fields: [
+    { key: 'phoneId', label: 'Phone number ID', type: 'text' },
+    { key: 'accessToken', label: 'Access token', type: 'password' },
+  ] },
+  { id: 'twilio', name: 'Twilio SMS', category: 'messaging', icon: MessageSquare, description: 'SMS order alerts and OTP verification.', fields: [
+    { key: 'accountSid', label: 'Account SID', type: 'text' },
+    { key: 'authToken', label: 'Auth token', type: 'password' },
+    { key: 'fromNumber', label: 'From number', type: 'text', placeholder: '+92…' },
+  ] },
+  { id: 'smtp', name: 'SMTP Email', category: 'messaging', icon: Mail, description: 'Email receipts, reports and password resets.', fields: [
+    { key: 'host', label: 'SMTP host', type: 'text', placeholder: 'smtp.example.com' },
+    { key: 'port', label: 'Port', type: 'text', placeholder: '587' },
+    { key: 'username', label: 'Username', type: 'text' },
+    { key: 'password', label: 'Password', type: 'password' },
+  ] },
+  // ── Accounting ────────────────────────────────────────────────────────────
+  { id: 'quickbooks', name: 'QuickBooks', category: 'accounting', icon: Calculator, description: 'Push daily sales and expenses into QuickBooks.', fields: [
+    { key: 'companyId', label: 'Company ID', type: 'text' },
+    { key: 'clientId', label: 'Client ID', type: 'text' },
+    { key: 'clientSecret', label: 'Client secret', type: 'password' },
+  ] },
+  { id: 'xero', name: 'Xero', category: 'accounting', icon: Calculator, description: 'Sync invoices and payments with Xero.', fields: [
+    { key: 'tenantId', label: 'Tenant ID', type: 'text' },
+    { key: 'clientId', label: 'Client ID', type: 'text' },
+    { key: 'clientSecret', label: 'Client secret', type: 'password' },
+  ] },
+  { id: 'sheets', name: 'Google Sheets', category: 'accounting', icon: FileSpreadsheet, description: 'Export sales and stock reports to a Google Sheet.', fields: [
+    { key: 'spreadsheetId', label: 'Spreadsheet ID', type: 'text' },
+    { key: 'serviceAccount', label: 'Service account JSON', type: 'password' },
+  ] },
+  // ── Hardware ──────────────────────────────────────────────────────────────
+  { id: 'escpos', name: 'Receipt Printer (ESC/POS)', category: 'hardware', icon: Printer, description: 'Thermal receipt and kitchen token printers.', fields: [
+    { key: 'address', label: 'Printer IP / name', type: 'text', placeholder: '192.168.1.50' },
+    { key: 'port', label: 'Port', type: 'text', placeholder: '9100' },
+    { key: 'width', label: 'Paper width (mm)', type: 'text', placeholder: '80' },
+  ] },
+  { id: 'cashdrawer', name: 'Cash Drawer', category: 'hardware', icon: Wallet, description: 'Auto-open the drawer on cash payments.', fields: [
+    { key: 'trigger', label: 'Open trigger', type: 'text', placeholder: 'On cash payment' },
+  ] },
+  { id: 'barcode', name: 'Barcode Scanner', category: 'hardware', icon: ScanBarcode, description: 'Scan item barcodes into stock counts and POS.', fields: [
+    { key: 'device', label: 'Device name', type: 'text' },
+  ] },
+  { id: 'qr', name: 'QR Table Menu', category: 'hardware', icon: QrCode, description: 'Generate QR table menus linked to the online catalog.', fields: [
+    { key: 'baseUrl', label: 'Menu URL', type: 'text', placeholder: 'https://…' },
+  ] },
+  // ── Data & API ────────────────────────────────────────────────────────────
+  { id: 'webhooks', name: 'Webhooks', category: 'data', icon: Webhook, description: 'Fire order and stock events to your own endpoints.', fields: [
+    { key: 'endpoint', label: 'Endpoint URL', type: 'text', placeholder: 'https://…' },
+    { key: 'secret', label: 'Signing secret', type: 'password' },
+    { key: 'events', label: 'Events', type: 'text', placeholder: 'order.paid, stock.low' },
+  ] },
+  { id: 'rest-api', name: 'REST API Keys', category: 'data', icon: KeyRound, description: 'Programmatic access to orders, menu and stock.', fields: [
+    { key: 'apiKey', label: 'API key', type: 'password' },
+    { key: 'origins', label: 'Allowed origins', type: 'text', placeholder: 'https://…' },
+  ] },
+];
+
+const CATEGORY_TABS: { id: TabId; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'installed', label: 'Installed' },
+  { id: 'payments', label: 'Payments' },
+  { id: 'delivery', label: 'Delivery' },
+  { id: 'messaging', label: 'Messaging' },
+  { id: 'accounting', label: 'Accounting' },
+  { id: 'hardware', label: 'Hardware' },
+  { id: 'data', label: 'Data & API' },
+];
+
+const connectedCount = (def: IntegrationDef, conns: Record<string, ConnState>) =>
+  conns[def.id]?.connected ? 1 : 0;
+
+export default function Integrations() {
+  const [tab, setTab] = useState<TabId>('all');
+  const [search, setSearch] = useState('');
+  const [connections, setConnections] = useState<Record<string, ConnState>>({});
+  const [loaded, setLoaded] = useState(false);
+  const [configFor, setConfigFor] = useState<IntegrationDef | null>(null);
+  const [draft, setDraft] = useState<Record<string, string | boolean>>({});
+  const [toasts, setToasts] = useState<{ id: number; message: string; tone: 'success' | 'error' }[]>([]);
+
+  const pushToast = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t, { id, message, tone }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3500);
+  }, []);
+
+  // Load persisted connections once on the client.
+  useEffect(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(STORAGE_KEY) : null;
+      if (raw) setConnections(JSON.parse(raw) as Record<string, ConnState>);
+    } catch {
+      /* corrupted storage — start fresh */
+    }
+    setLoaded(true);
+  }, []);
+
+  // Persist on change (after hydration).
+  useEffect(() => {
+    if (!loaded) return;
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(connections));
+    } catch {
+      /* storage full / unavailable */
+    }
+  }, [connections, loaded]);
+
+  const connectedTotal = useMemo(
+    () => INTEGRATIONS.reduce((s, d) => s + connectedCount(d, connections), 0),
+    [connections],
+  );
+
+  const visible = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return INTEGRATIONS.filter((d) => {
+      if (tab === 'installed' && !connections[d.id]?.connected) return false;
+      if (tab !== 'all' && tab !== 'installed' && d.category !== tab) return false;
+      if (q && !(d.name.toLowerCase().includes(q) || d.description.toLowerCase().includes(q))) return false;
+      return true;
+    });
+  }, [tab, search, connections]);
+
+  const openConfig = (def: IntegrationDef) => {
+    const existing = connections[def.id]?.config ?? {};
+    const next: Record<string, string | boolean> = {};
+    def.fields.forEach((f) => {
+      next[f.key] = existing[f.key] ?? (f.type === 'toggle' ? false : '');
+    });
+    setDraft(next);
+    setConfigFor(def);
+  };
+
+  const saveConfig = () => {
+    if (!configFor) return;
+    setConnections((prev) => ({ ...prev, [configFor.id]: { connected: true, config: { ...draft } } }));
+    pushToast(`${configFor.name} connected`);
+    setConfigFor(null);
+  };
+
+  const disconnect = (def: IntegrationDef) => {
+    setConnections((prev) => ({ ...prev, [def.id]: { connected: false, config: prev[def.id]?.config ?? {} } }));
+    pushToast(`${def.name} disconnected`, 'error');
+  };
+
+  const activeDef = configFor ? INTEGRATIONS.find((d) => d.id === configFor.id) ?? null : null;
+  const shown = visible.length;
+
+  return (
+    <div className="flex flex-col gap-5" style={{ fontFamily: 'Rubik, sans-serif' }}>
+      {/* Intro + KPI strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-2xl text-sm text-gray-600">
+          Connect third-party services to the restaurant — payments, delivery platforms,
+          messaging, accounting, printers and data APIs.
+        </p>
+        <div className="flex items-center gap-2 text-[12px] font-semibold text-gray-500">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-3 py-1.5">
+            <CheckCircle2 className="h-3.5 w-3.5 text-gray-900" />
+            {connectedTotal} connected
+          </span>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-3 py-1.5">
+            {INTEGRATIONS.length} available
+          </span>
+        </div>
+      </div>
+
+      {/* Search */}
+      <div className="relative w-full max-w-sm">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search integrations..."
+          className="w-full rounded-xl border border-gray-200 bg-white py-2 pl-9 pr-3 text-[13px] text-gray-900 outline-none transition-all duration-150 placeholder:text-gray-400 focus:border-gray-900"
+        />
+      </div>
+
+      {/* Category sub-tabs (CRM-style underline tabs) */}
+      <div className="sticky top-0 z-10 flex gap-1 overflow-x-auto border-b border-gray-200 bg-white [&::-webkit-scrollbar]:hidden">
+        {CATEGORY_TABS.map((t) => {
+          const active = tab === t.id;
+          const count =
+            t.id === 'all' ? INTEGRATIONS.length
+            : t.id === 'installed' ? connectedTotal
+            : INTEGRATIONS.filter((d) => d.category === t.id).length;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] font-semibold transition-colors duration-150 ${
+                active ? 'border-gray-900 text-gray-900' : 'border-transparent text-gray-400 hover:text-gray-700'
+              }`}
+            >
+              {t.label}
+              <span
+                className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-bold ${
+                  active ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600'
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Cards */}
+      {shown === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-gray-200 bg-white py-16 text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-gray-100">
+            <Plug className="h-6 w-6 text-gray-500" />
+          </div>
+          <h3 className="mt-3 text-sm font-bold">No integrations match</h3>
+          <p className="mt-1 text-[13px] text-gray-500">Try a different category or clear the search.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {visible.map((d) => {
+            const conn = connections[d.id];
+            const isConnected = !!conn?.connected;
+            const Icon = d.icon;
+            return (
+              <div
+                key={d.id}
+                className={`flex flex-col justify-between rounded-2xl border bg-white p-4 shadow-sm transition-all duration-150 hover:shadow-md ${
+                  isConnected ? 'border-gray-900' : 'border-gray-200'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${isConnected ? 'bg-gray-900' : 'bg-gray-100'}`}>
+                    <Icon className={`h-5 w-5 ${isConnected ? 'text-white' : 'text-gray-600'}`} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="truncate text-[14px] font-bold text-gray-900">{d.name}</h3>
+                      {isConnected ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-gray-900 px-2 py-0.5 text-[10px] font-bold text-white">
+                          <CheckCircle2 className="h-3 w-3" /> Connected
+                        </span>
+                      ) : (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-500">
+                          <XCircle className="h-3 w-3" /> Not connected
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-gray-500">{d.description}</p>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex items-center gap-2">
+                  {isConnected ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openConfig(d)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-[12px] font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+                      >
+                        Configure
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => disconnect(d)}
+                        className="inline-flex items-center justify-center rounded-lg border border-red-100 px-3 py-2 text-[12px] font-semibold text-red-600 transition-colors hover:bg-red-50"
+                      >
+                        Disconnect
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openConfig(d)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-3 py-2 text-[12px] font-semibold text-white transition-colors hover:bg-gray-800"
+                    >
+                      <Plug className="h-3.5 w-3.5" />
+                      Connect
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Configure modal */}
+      {activeDef && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/40" onClick={() => setConfigFor(null)} />
+          <div className="relative flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-start justify-between border-b border-gray-100 px-5 py-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gray-900">
+                  <activeDef.icon className="h-4 w-4 text-white" />
+                </div>
+                <div>
+                  <h3 className="text-[14px] font-bold text-gray-900">{activeDef.name}</h3>
+                  <p className="text-[11px] text-gray-500">{CATEGORY_LABELS[activeDef.category]}</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setConfigFor(null)}
+                aria-label="Close"
+                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4">
+              <p className="mb-4 text-[12px] leading-relaxed text-gray-500">{activeDef.description}</p>
+              <div className="flex flex-col gap-3">
+                {activeDef.fields.map((f) => (
+                  <div key={f.key}>
+                    <span className="mb-1 block text-[11px] font-semibold uppercase tracking-widest text-gray-500">
+                      {f.label}
+                    </span>
+                    {f.type === 'toggle' ? (
+                      <button
+                        type="button"
+                        onClick={() => setDraft((p) => ({ ...p, [f.key]: !p[f.key] }))}
+                        aria-pressed={!!draft[f.key]}
+                        className={`flex h-7 w-12 items-center rounded-full p-1 transition-colors ${draft[f.key] ? 'bg-gray-900' : 'bg-gray-200'}`}
+                      >
+                        <span className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${draft[f.key] ? 'translate-x-5' : ''}`} />
+                      </button>
+                    ) : (
+                      <input
+                        type={f.type === 'password' ? 'password' : 'text'}
+                        value={typeof draft[f.key] === 'string' ? (draft[f.key] as string) : ''}
+                        onChange={(e) => setDraft((p) => ({ ...p, [f.key]: e.target.value }))}
+                        placeholder={f.placeholder}
+                        className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition-all placeholder:text-gray-400 focus:border-gray-900"
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-gray-100 px-5 py-4">
+              <button
+                type="button"
+                onClick={() => setConfigFor(null)}
+                className="rounded-lg border border-gray-200 px-4 py-2 text-[13px] font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={saveConfig}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-gray-800"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {connections[activeDef.id]?.connected ? 'Save & Keep Connected' : 'Connect'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toasts */}
+      <div className="pointer-events-none fixed bottom-6 left-1/2 z-[60] flex -translate-x-1/2 flex-col items-center gap-2">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`pointer-events-auto flex items-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-semibold shadow-lg ${
+              t.tone === 'error' ? 'bg-red-600 text-white' : 'bg-gray-900 text-white'
+            }`}
+          >
+            {t.tone === 'error' ? <XCircle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+            {t.message}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
