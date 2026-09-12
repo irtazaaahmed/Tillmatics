@@ -1,0 +1,5464 @@
+'use client';
+
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+ import { ShoppingCart, Copy, Trash2, Clock, MoreVertical, RefreshCw, ChevronLeft, ChevronRight, Search, Phone, MapPin, ShoppingBag, Eye, Bike, PackageCheck, HandPlatter, BellRing, Wallet, ArrowDownToLine, ArrowUpFromLine, Receipt, Lock, TrendingUp, AlertTriangle, History } from 'lucide-react';
+import { Toaster, sileo } from 'sileo';
+import 'sileo/styles.css';
+import Image from 'next/image';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { reverseOrder, refundOrder, canReverseOrder, canRefundOrder } from '@/services/orderActions';
+import { reverseSaleDeduction, recordRefundWastage, previewSaleDeduction, applySaleDeduction, type SaleOrder } from '@/lib/inventory-store';
+import {
+  findCustomerByPhone,
+  searchCustomers,
+  recordCustomerOrder,
+  reverseCustomerOrder,
+  normalizePhone,
+  getCreditTransactions,
+  addCreditTransaction,
+  type Customer as CrmCustomer,
+} from '@/lib/crm-store';
+import { ReceiptPaymentDisplay } from '@/components/ReceiptPaymentDisplay';
+import { ReceiptTemplate } from '@/components/cashier/ReceiptTemplate';
+import { ReceiptUpdateService } from '@/services/receiptUpdateService';
+import { validateOrderBeforePunch, formatValidationErrors } from '@/services/orderValidation';
+import { UnifiedOrderState, DEFAULT_UNIFIED_ORDER_STATE, createResetOrderState, updateOrderState } from '@/types/unifiedOrderState';
+import { useDineModePreference } from '@/hooks/useDineModePreference';
+import { useStaff, useCurrentUserId } from '@/lib/staff-store';
+import { fullName } from '@/components/staff/staff-data';
+import { directPrintReceipt, detectAndStorePrinter, printCategoryTokens, expandCategoryTokenItems } from '@/components/cashier/direct-printer';
+import {
+  usePosOrdersState,
+  usePosNotificationsState,
+  markOrderComplete,
+  cancelOrder,
+  completionLabelFor,
+  usePosHeldOrdersState,
+  usePosTables,
+  usePosDiscounts,
+  incrementDiscountUsage,
+  isDiscountAvailable,
+  pingTerminal,
+  loginTerminal,
+  logoutTerminal,
+  usePosCategories,
+  getActivePosCategories,
+  DEFAULT_POS_TERMINAL_ID,
+  businessDateOf,
+  computeBusinessDate,
+  nextOrderIdentity,
+  invoiceNumberOf,
+  invoiceLabelWithTable,
+  formatTableLabel,
+  type PosDiscount,
+  type PosOrder,
+} from '@/lib/pos-store';
+import ManagerPinDialog from '@/components/operations/manager-pin-dialog';
+import { FloatingSelect } from '@/components/cashier/floating-select';
+import { usePosCatalogProducts, activePosProducts } from '@/lib/pos-products';
+import { getDealItems, dealChoiceSlots, buildDealLines, describeItem, usePosDeals, buildDealComponents, type DealComponent } from '@/lib/pos-deals';
+
+// Style for select dropdown options
+const selectStyle = `
+  select {
+    border-radius: 0.375rem;
+  }
+  select option {
+    background-color: #000;
+    color: #fff;
+    padding: 8px;
+    margin: 4px 0;
+  }
+  select option:hover {
+    background-color: #1f2937;
+  }
+  select option:checked {
+    background-color: #3b82f6;
+    color: #fff;
+  }
+`;
+
+  interface OrderItem {
+  id: string;
+  name: string;
+  category?: string;
+  quantity: number;
+  price: number;
+  total: number;
+  notes?: string;
+  dealItems?: string[];
+  /** Structured products inside a deal for inventory recipe resolution. */
+  dealComponents?: DealComponent[];
+  /** Base product name (without the variant suffix), used to resolve the recipe. */
+  productName?: string;
+  /** Variant/size sold (e.g. "Large"); '' for size-less products. Drives per-variant deduction. */
+  variant?: string;
+  }
+
+interface Variant {
+  label: string;
+  price: number;
+}
+
+interface Product {
+  id: number;
+  name: string;
+  category: string;
+  price: number;
+  description?: string;
+  variants?: Variant[];
+  /** Admin-uploaded product art; when present it overrides the id-based image path. */
+  image?: string;
+}
+
+interface CashierScreenProps {
+  onLogout: () => void;
+  /** When provided (i.e. POS was launched from the admin panel), a "Dashboard" button
+   *  is shown in the header that returns to the admin dashboard. Omitted for a direct
+   *  cashier login, in which case no Dashboard button is rendered. */
+  onBackToDashboard?: () => void;
+}
+
+export default function CashierScreen({ onLogout, onBackToDashboard }: CashierScreenProps) {
+  // Dine mode preference hook - persists across sessions
+  const { orderType: savedOrderType, updatePreference, resetToDefault, isLoaded } = useDineModePreference();
+  
+  // Unified order state - consolidates ALL order-related fields
+  const [unifiedOrder, setUnifiedOrder] = useState<UnifiedOrderState>(DEFAULT_UNIFIED_ORDER_STATE);
+  
+  // Helper to update unified order atomically
+  const updateOrder = useCallback((updates: Partial<UnifiedOrderState>) => {
+    setUnifiedOrder(current => ({
+      ...current,
+      ...updates,
+    }));
+  }, []);
+
+  // Helper to completely reset order state
+  const resetOrder = useCallback(() => {
+    setUnifiedOrder(createResetOrderState());
+  }, []);
+
+  // Initialize dine mode preference when hook is loaded
+  useEffect(() => {
+    if (isLoaded && savedOrderType) {
+      updateOrder({ orderType: savedOrderType as 'dine-in' | 'takeaway' | 'delivery' });
+    }
+  }, [isLoaded, savedOrderType, updateOrder]);
+
+  // Logged-in operator, resolved from the real staff directory. Everything the
+  // till attributes to a cashier (sale deductions, cash-drawer movements,
+  // reversals, refunds) uses this real identity instead of a hardcoded name.
+  const staffMembers = useStaff();
+  const currentUserId = useCurrentUserId();
+  const operatorName = useMemo(() => {
+    const me = staffMembers.find((s) => s.id === currentUserId);
+    return me ? fullName(me) : 'Cashier';
+  }, [staffMembers, currentUserId]);
+  // Kept fresh so the mount-only terminal effect can read the current operator
+  // without re-binding the terminal every time the name resolves.
+  const operatorRef = useRef(operatorName);
+  operatorRef.current = operatorName;
+
+  // Terminal presence: this running cashier instance binds a session to its
+  // terminal on mount (login → sets currentCashierId + status "In Use") and
+  // sends a heartbeat/ping on an interval so the Terminals admin screen reads it
+  // as live. Logout (unmount) clears the session. The Terminals screen only
+  // *reads* this shared state — the till owns it here.
+  useEffect(() => {
+    const operator = operatorRef.current;
+    loginTerminal(DEFAULT_POS_TERMINAL_ID, operator);
+    const id = setInterval(() => pingTerminal(DEFAULT_POS_TERMINAL_ID), 30_000);
+    return () => {
+      clearInterval(id);
+      logoutTerminal(DEFAULT_POS_TERMINAL_ID);
+    };
+  }, []);
+
+  // Clear lastCompletedOrder and reset payment method when first item is added to empty order (from any code path)
+  useEffect(() => {
+    if (unifiedOrder.orderItems.length > 0 && lastCompletedOrder) {
+      setLastCompletedOrder(null);
+      setPaymentMethod('cash');
+      setCashReceived('');
+      setSplitCash('');
+      setSplitOnline('');
+      setSplitCard('');
+      setCreditBalance(0);
+    }
+  }, [unifiedOrder.orderItems.length]);
+  
+  // UI state - separate from order data
+  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [variantProduct, setVariantProduct] = useState<Product | null>(null);
+  const [dealProduct, setDealProduct] = useState<Product | null>(null);
+  const [dealFlavours, setDealFlavours] = useState<string[]>([]);
+  const [menuDropdownOpen, setMenuDropdownOpen] = useState(false);
+
+  // Close the header menu dropdown when clicking outside of it.
+  // (Rider/waiter/table selectors are self-contained FloatingSelect popovers.)
+  useEffect(() => {
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && target.closest('[data-cashier-dropdown]')) return;
+      setMenuDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, []);
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  // In-app blocking notice shown when a sale cannot be completed (missing
+  // recipe / insufficient stock). Replaces the browser `alert()` so the
+  // message reads properly instead of "An embedded page at ... says".
+  // Raising this ALWAYS closes the payment window; nothing else changes.
+  const [saleBlockNotice, setSaleBlockNotice] = useState<{
+    reason: 'recipe' | 'stock';
+    items: string[];
+  } | null>(null);
+  // Visible on-screen guard toasts fired by the live No Recipe / Insufficient
+  // Stock guard — ONE toast per blocked product/variant (each message is
+  // separate, unlike the old single combined toast). Rendered by sileo; this
+  // ref tracks each breach id → its sileo toast id (+ the last fired message)
+  // so the guard effect can retire it (sileo.dismiss) the moment the cart
+  // stops tripping the preview. Toasts fire with duration: null =
+  // persist-until-retired, so the old persist-in-front behaviour is kept.
+  const guardSileoToastsRef = useRef<Map<string, { sid: string; message: string }>>(new Map());
+  // sileo's Toaster is portaled to <body> so its fixed positioning is anchored
+  // to the viewport — an ancestor transform/blur inside this screen would
+  // otherwise capture it and pin the toasts to the wrong spot. Portals need a
+  // mounted flag because SSR has no document.body yet.
+  const [toasterPortalReady, setToasterPortalReady] = useState(false);
+  useEffect(() => {
+    setToasterPortalReady(true);
+  }, []);
+  const [showDiscountModal, setShowDiscountModal] = useState(false);
+  // Managed discount rules, read LIVE from the shared POS store. Any rule the
+  // admin creates/toggles on the Discounts screen appears/disappears here with
+  // no redeploy. Only the currently-applicable percentage/fixed rules (the two
+  // types the cashier's discount model supports) are offered in the picker.
+  const discountRules = usePosDiscounts();
+  // A rule pending manager PIN approval before it can be applied.
+  const [pinRule, setPinRule] = useState<PosDiscount | null>(null);
+  const [showHeldOrdersModal, setShowHeldOrdersModal] = useState(false);
+  // Backed by the shared POS store so the admin "Held Orders" page mirrors these
+  // live. Cast to the cashier's existing loose shape to keep local usage intact.
+  const [heldOrders, setHeldOrders] = usePosHeldOrdersState() as unknown as [
+    any[],
+    (u: any) => void,
+  ];
+  // Dine-in floor plan, shared with the admin "Tables" screen. Only active
+  // tables are offered here, ordered by their configured sortOrder, so anything
+  // added / renamed / deactivated in admin reflects in this dropdown live.
+  const posTables = usePosTables();
+  const dineInTables = useMemo(
+    () =>
+      posTables
+        .filter((t) => t.isActive)
+        .slice()
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+    [posTables],
+  );
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showAlertsModal, setShowAlertsModal] = useState(false);
+  // Dedicated drawer for the live-order buzzer (over-time) alerts, kept
+  // separate from the general Alerts & Notifications drawer.
+  const [showBuzzerModal, setShowBuzzerModal] = useState(false);
+  const [showAccessibilityModal, setShowAccessibilityModal] = useState(false);
+  const [textScale, setTextScale] = useState<'small' | 'medium' | 'large'>('small');
+  const [highContrast, setHighContrast] = useState(false);
+  const [dyslexiaFont, setDyslexiaFont] = useState(false);
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [tabletMode, setTabletMode] = useState(false);
+
+  // Responsive fit-to-viewport scaling. The screen is designed against a fixed
+  // baseline resolution; we measure the real viewport and scale the whole UI
+  // uniformly so every component and text resizes together on any screen size.
+  const [viewportScale, setViewportScale] = useState(1);
+  const [windowWidth, setWindowWidth] = useState(1216);
+  useEffect(() => {
+    const BASE_W = 1216; // design baseline width
+    const BASE_H = 760; // design baseline height
+    const compute = () => {
+      // Size the UI as if the browser were in fullscreen (F11) by default:
+      // in fullscreen the browser chrome is hidden so innerHeight grows toward
+      // the full screen height. We use the larger of the real innerHeight and
+      // the available screen height so the fit-to-viewport scale matches the
+      // fullscreen size even while running in a normal window.
+      const fullscreenHeight = Math.max(
+        window.innerHeight,
+        window.screen?.availHeight ?? window.innerHeight,
+      );
+      const scale = Math.min(window.innerWidth / BASE_W, fullscreenHeight / BASE_H);
+      // Clamp so it never gets unusably tiny or absurdly large.
+      setViewportScale(Math.max(0.5, Math.min(scale, 2)));
+      setWindowWidth(window.innerWidth);
+    };
+    compute();
+    window.addEventListener('resize', compute);
+    return () => window.removeEventListener('resize', compute);
+  }, []);
+
+  // Deep-link from the admin "Live Orders" screen. Its "Send to Payment" action
+  // stashes a serializable order on `window.__posPendingPaymentOrder` and fires
+  // `pos:send-to-payment`. Here we load that order into the current cart and
+  // open the payment modal, so the ticket lands pre-loaded on the payment step.
+  useEffect(() => {
+    const loadPending = (pending: unknown) => {
+      if (!pending || typeof pending !== 'object') return;
+      // The Live Orders board tags the payload with `__liveKey` (the shared
+      // record's `orderNumber-createdAt`). Peel it off so it drives the dedupe
+      // on Pay Now and never leaks into the typed order state.
+      const { __liveKey, ...rest } = pending as Record<string, unknown>;
+      setPendingLiveKey(typeof __liveKey === 'string' ? __liveKey : null);
+      updateOrder(rest as Partial<UnifiedOrderState>);
+      setShowPaymentModal(true);
+    };
+    // Case A: the order was stashed before this screen mounted (typical: admin
+    // clicked "Send to Payment", which launched the cashier).
+    const slot = (window as unknown as { __posPendingPaymentOrder?: unknown })
+      .__posPendingPaymentOrder;
+    if (slot) {
+      loadPending(slot);
+      (window as unknown as { __posPendingPaymentOrder?: unknown }).__posPendingPaymentOrder =
+        undefined;
+    }
+    // Case B: the cashier is already open when the action fires.
+    const onSend = (e: Event) => {
+      loadPending((e as CustomEvent).detail);
+      (window as unknown as { __posPendingPaymentOrder?: unknown }).__posPendingPaymentOrder =
+        undefined;
+    };
+    window.addEventListener('pos:send-to-payment', onSend as EventListener);
+    return () => window.removeEventListener('pos:send-to-payment', onSend as EventListener);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Deep-link from the admin "Held Orders" screen. Its [Resume] action stashes
+  // the held order on `window.__posResumeOrder` and fires `pos:resume-order`.
+  // We restore it into the current cart by REUSING the exact same `updateOrder`
+  // "load order into cart" function the in-cashier recall button uses — we do
+  // NOT rebuild the cart-loading logic, and we do not open the payment modal
+  // (a resumed order goes back to being an open, editable ticket).
+  useEffect(() => {
+    const loadResume = (held: unknown) => {
+      if (!held || typeof held !== 'object') return;
+      // Strip the hold-only metadata; everything else is the unified order state,
+      // matching how the in-cashier recall handler restores a held order.
+      const { id, type, time, total, subtotal, discountAmount, invoiceLabel, createdAt, ...orderState } =
+        held as Record<string, unknown>;
+      void id; void type; void time; void total; void subtotal; void createdAt;
+      updateOrder(orderState as Partial<UnifiedOrderState>);
+      // CRITICAL (same continuity guarantee as the in-cashier "Edit" recall):
+      // re-attach the held ticket's ORIGINAL identity to the live draft so that
+      // resuming from the admin Held Orders screen and later paying reuses the
+      // SAME invoice number and token. Without this the Pay handler would fall
+      // through to minting a brand-new number, orphaning the held ticket's
+      // original BP-##### and leaving a permanent gap in the sequence.
+      const heldRecord = held as Record<string, unknown>;
+      const resumedOrderNumber = invoiceNumberOf(invoiceLabel);
+      if (resumedOrderNumber > 0) {
+        const resumedToken =
+          typeof heldRecord.tokenNumber === 'number' && heldRecord.tokenNumber > 0
+            ? heldRecord.tokenNumber
+            : nextOrderIdentity(ordersRef.current, heldOrdersRef.current).tokenNumber;
+        liveDraftRef.current = {
+          orderNumber: resumedOrderNumber,
+          tokenNumber: resumedToken,
+          createdAt: Date.now(),
+          businessDate:
+            typeof heldRecord.businessDate === 'string'
+              ? heldRecord.businessDate
+              : computeBusinessDate(Date.now()),
+        };
+      }
+    };
+    const slot = (window as unknown as { __posResumeOrder?: unknown }).__posResumeOrder;
+    if (slot) {
+      loadResume(slot);
+      (window as unknown as { __posResumeOrder?: unknown }).__posResumeOrder = undefined;
+    }
+    const onResume = (e: Event) => {
+      loadResume((e as CustomEvent).detail);
+      (window as unknown as { __posResumeOrder?: unknown }).__posResumeOrder = undefined;
+    };
+    window.addEventListener('pos:resume-order', onResume as EventListener);
+    return () => window.removeEventListener('pos:resume-order', onResume as EventListener);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // When a deal opens, auto-resolve every choice slot that only has ONE possible
+  // product. Those slots need no cashier decision, so we fill them up front and
+  // hide their pickers below — the cashier only ever taps the slots that offer a
+  // real choice (2+ products). Slots with a single option simply appear in the
+  // "Deal includes" list as a quantity (1x, 2x, ...) instead of repeated tiles.
+  useEffect(() => {
+    if (!dealProduct) return;
+    const slots = dealChoiceSlots(dealProduct.id);
+    if (!slots.length) return;
+    setDealFlavours((prev) => {
+      const next = [...prev];
+      let changed = false;
+      slots.forEach((slot, i) => {
+        if (slot.options.length === 1 && next[i] !== slot.options[0]) {
+          next[i] = slot.options[0];
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [dealProduct]);
+  // Number of product columns = how many standard-size cards actually fit the
+  // menu area's width. When 3 fit we show exactly 3, when only 2 fit we show 2,
+  // otherwise 1 — cards keep their standard size rather than stretching.
+  const CARD_SLOT = 170; // approx menu-area width one standard card needs (incl. gap)
+  // The menu column is roughly 55% of the window (the rest is cart/receipt).
+  const menuAreaWidth = windowWidth * 0.55;
+  const productColumns = Math.max(1, Math.min(3, Math.floor(menuAreaWidth / CARD_SLOT)));
+  type NotificationMeta = {
+    orderTypeLabel: string;
+    orderNoLabel: string;
+    orderNumber: number;
+    itemCount: number;
+    methodLabel: string;
+    total: number;
+    pending: number;
+    status: 'PAID' | 'UNPAID' | 'PARTIAL';
+    // Only set for dine-in orders — the selected table (e.g. "Table 01").
+    tableLabel?: string;
+  };
+  // Notifications live in the shared POS store so the admin dashboard's
+  // Notifications page reads/writes the exact same live feed. The setter is
+  // fully useState-compatible, so all existing cashier logic below is unchanged.
+  const [notifications, setNotifications] = usePosNotificationsState();
+  // The live-order buzzer alerts (over-time orders) live in the same shared
+  // feed but are surfaced in their own dedicated drawer. Everything else stays
+  // in the general Alerts & Notifications drawer.
+  const buzzerNotifications = notifications.filter((n) => n.overdue);
+  const regularNotifications = notifications.filter((n) => !n.overdue);
+  const unreadCount = regularNotifications.filter((n) => !n.read).length;
+  const buzzerUnreadCount = buzzerNotifications.filter((n) => !n.read).length;
+  const addNotification = useCallback((type: string, title: string, message: string, meta?: NotificationMeta, invoiceLabel?: string) => {
+    setNotifications((prev) => [
+      {
+        id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        type,
+        title,
+        message,
+        timestamp: Date.now(),
+        read: false,
+        meta,
+        invoiceLabel,
+      },
+      ...prev,
+    ]);
+  }, []);
+  const dismissNotification = useCallback((id: string) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+  }, []);
+  // Block a sale at Proceed to Payment / Pay Now because a required recipe or
+  // one of its ingredient quantities isn't covered by stock. Shows the in-app
+  // notice AND pushes a "BLOCKED" toast into the Alerts & Notifications area of
+  // the main cashier screen (the same bell drawer the till surfaces order
+  // updates in), so the operator sees why the sale was held.
+  const blockSale = useCallback((reason: 'recipe' | 'stock', names: string[]) => {
+    setShowPaymentModal(false);
+    setSaleBlockNotice({ reason, items: names });
+    if (reason === 'recipe') {
+      addNotification('blocked', 'Recipe Missing', `Cannot proceed — add a recipe first: ${names.join(', ')}`);
+    } else {
+      addNotification('blocked', 'Insufficient Stock', `Cannot proceed — restock required: ${names.join(', ')}`);
+    }
+  }, [addNotification]);
+  // Mark a single notification as read (e.g. when the user opens/clicks it)
+  const markNotificationRead = useCallback((id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id && !n.read ? { ...n, read: true } : n)));
+  }, []);
+  // Mark all read only for the general (non-buzzer) notifications.
+  const markAllNotificationsRead = useCallback(() => {
+    setNotifications((prev) => prev.map((n) => (n.read || n.overdue ? n : { ...n, read: true })));
+  }, []);
+  // Mark all read only for the live-order buzzer alerts.
+  const markAllBuzzerNotificationsRead = useCallback(() => {
+    setNotifications((prev) => prev.map((n) => (n.read || !n.overdue ? n : { ...n, read: true })));
+  }, []);
+  // Tick every 30s so relative timestamps stay fresh while the drawer is open
+  const [, setTimeTick] = useState(0);
+  useEffect(() => {
+    if (!showAlertsModal && !showBuzzerModal) return;
+    const interval = setInterval(() => setTimeTick((t) => t + 1), 30000);
+    return () => clearInterval(interval);
+  }, [showAlertsModal, showBuzzerModal]);
+  const formatRelativeTime = (timestamp: number) => {
+    const diff = Date.now() - timestamp;
+    if (diff < 60000) return 'Just now';
+    const mins = Math.floor(diff / 60000);
+    if (mins < 60) return `${mins} min ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs} hr ago`;
+    return new Date(timestamp).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  };
+  const notificationTypeLabel = (type: string) => {
+    switch (type) {
+      case 'paid': return 'PAID';
+      case 'unpaid': return 'UNPAID';
+      case 'partial': return 'PARTIAL';
+      case 'reversed': return 'REVERSED';
+      case 'refunded': return 'REFUNDED';
+      case 'payment': return 'ORDER';
+      case 'hold': return 'HOLD';
+      case 'recall': return 'RECALLED';
+      case 'delete-hold': return 'DELETED';
+      case 'clear': return 'CLEARED';
+      case 'discount': return 'DISCOUNT';
+      case 'discount-removed': return 'DISCOUNT';
+      case 'overdue': return 'OVERDUE';
+      case 'blocked': return 'BLOCKED';
+      default: return 'ALERT';
+    }
+  };
+  const notificationChipClass = (type: string) => {
+    switch (type) {
+      case 'paid': return 'bg-green-600 text-white';
+      case 'unpaid': return 'bg-red-600 text-white';
+      case 'partial': return 'bg-amber-500 text-white';
+      case 'reversed': return 'bg-orange-500 text-white';
+      case 'refunded': return 'bg-rose-600 text-white';
+      case 'hold': return 'bg-amber-500 text-white';
+      case 'recall': return 'bg-blue-600 text-white';
+      case 'delete-hold': return 'bg-gray-500 text-white';
+      case 'clear': return 'bg-gray-500 text-white';
+      case 'discount':
+      case 'discount-removed': return 'bg-indigo-600 text-white';
+      case 'overdue': return 'bg-red-600 text-white';
+      case 'blocked': return 'bg-red-600 text-white';
+      default: return 'bg-black text-white';
+    }
+  };
+  const [selectedDeliveryTime, setSelectedDeliveryTime] = useState<string>('standard');
+  const [discountType, setDiscountType] = useState<'percentage' | 'fixed'>('percentage');
+  const [discountInput, setDiscountInput] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card' | 'online' | 'split'>('cash');
+  const [cashReceived, setCashReceived] = useState('');
+  const [splitCash, setSplitCash] = useState('');
+  const [splitOnline, setSplitOnline] = useState('');
+  const [splitCard, setSplitCard] = useState('');
+  const [creditBalance, setCreditBalance] = useState(0);
+  // Invoice numbers and tokens are NOT held in volatile component state (that
+  // reset to 1 on every reload and drifted out of sync across tabs). They are
+  // derived on demand from the persisted orders via `nextOrderIdentity`:
+  //   • invoice number = max(existing) + 1  → continuous, refresh-proof, unique
+  //   • token number   = max(today's) + 1   → resets each business day
+  // See the live-mirror / hold / pay handlers below for where they're assigned.
+  // When a live/kitchen ticket is deep-linked in from the admin Live Orders
+  // board for payment, we remember its shared-store key (`orderNumber-createdAt`)
+  // so that finalizing payment REMOVES that original live record instead of
+  // leaving a duplicate open ticket on the board.
+  const [pendingLiveKey, setPendingLiveKey] = useState<string | null>(null);
+  const [lastCompletedOrder, setLastCompletedOrder] = useState<{
+    items: OrderItem[];
+    total: number;
+    subtotal: number;
+    discount?: { type: 'percentage' | 'fixed'; value: number; amount: number };
+    cash: number;
+    online: number;
+    card: number;
+    credit: number;
+    change: number;
+    timestamp: string;
+    orderNumber: number;
+    tokenNumber: number;
+    paymentMethod: 'cash' | 'card' | 'online' | 'split';
+    orderType: 'dine-in' | 'takeaway' | 'delivery';
+    status: 'PAID' | 'UNPAID' | 'PARTIAL';
+  } | null>(null);
+  // Completed orders are the single source of truth for the admin dashboards
+  // (Overview / Analytics). Shared store, useState-compatible setter.
+  const [completedOrders, setCompletedOrders] = usePosOrdersState();
+
+  // Always-fresh mirrors of the persisted orders/held lists. The debounced
+  // live-mirror effect below fires ~400 ms after a cart edit, by which point
+  // its captured closure could be stale — reading through these refs guarantees
+  // `nextOrderIdentity` sees the very latest records when it assigns a number.
+  const ordersRef = useRef(completedOrders);
+  useEffect(() => { ordersRef.current = completedOrders; }, [completedOrders]);
+  const heldOrdersRef = useRef(heldOrders);
+  useEffect(() => { heldOrdersRef.current = heldOrders; }, [heldOrders]);
+
+  // ---------------------------------------------------------------------------
+  // CRM CUSTOMER LINKAGE (Dine-in, Takeaway & Delivery)
+  // ---------------------------------------------------------------------------
+  const [customerSuggestions, setCustomerSuggestions] = useState<CrmCustomer[]>([]);
+  const [showCustomerDropdown, setShowCustomerDropdown] = useState(false);
+  const customerDropdownRef = useRef<HTMLDivElement>(null);
+  const [showCustomerDrawer, setShowCustomerDrawer] = useState(false);
+  const [drawerCustomer, setDrawerCustomer] = useState<CrmCustomer | null>(null);
+
+  const activeCustomerPhone =
+    unifiedOrder.orderType === 'dine-in'
+      ? unifiedOrder.dineInPhone
+      : unifiedOrder.orderType === 'delivery'
+      ? unifiedOrder.deliveryPhone
+      : unifiedOrder.takeawayPhone;
+
+  const matchedCustomer = useMemo(() => {
+    return activeCustomerPhone ? findCustomerByPhone(activeCustomerPhone) : undefined;
+  }, [activeCustomerPhone]);
+
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (customerDropdownRef.current && !customerDropdownRef.current.contains(e.target as Node)) {
+        setShowCustomerDropdown(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const handlePhoneInputChange = (phoneVal: string, type: 'dine-in' | 'delivery' | 'takeaway') => {
+    const defaultCustomerName = phoneVal.trim().length >= 4
+      ? `Customer (...${phoneVal.trim().slice(-4)})`
+      : '';
+
+    if (type === 'dine-in') {
+      updateOrder({ dineInPhone: phoneVal, customerName: defaultCustomerName });
+    } else if (type === 'delivery') {
+      updateOrder({ deliveryPhone: phoneVal, customerName: defaultCustomerName });
+    } else {
+      updateOrder({ takeawayPhone: phoneVal, customerName: defaultCustomerName });
+    }
+
+    // Show suggestions from 3+ chars: user requested that 3 or 4 digits gives autocomplete drop
+    const trimmed = phoneVal.trim();
+    if (trimmed.length >= 3) {
+      const results = searchCustomers(phoneVal);
+      // Also search past completed orders so any saved/punched phone number is suggested
+      const orderMatches: CrmCustomer[] = completedOrders
+        .map((o) => o.customerPhone || (o as any).dineInPhone || (o as any).deliveryPhone || (o as any).takeawayPhone)
+        .filter((p): p is string => Boolean(p && p.trim().length >= 4 && p.toLowerCase().includes(trimmed.toLowerCase())))
+        .filter((p, idx, arr) => arr.indexOf(p) === idx && !results.some((c) => c.phone === p))
+        .map((p, idx) => ({
+          id: 9000 + idx,
+          name: `Customer (...${p.slice(-4)})`,
+          email: '',
+          phone: p,
+          avatar: 'CU',
+          dateOfBirth: null,
+          anniversary: null,
+          address: '',
+          city: '',
+          zipCode: '',
+          segment: 'Regular' as const,
+          totalOrders: 1,
+          totalSpent: 0,
+          averageOrderValue: 0,
+          lastOrderDate: '',
+          lastVisitDate: '',
+          favoriteItems: [],
+          dietaryPreferences: [],
+          allergies: [],
+          creditBalance: 0,
+          creditLimit: 200,
+          loyaltyPoints: 0,
+          referralCount: 0,
+          notes: 'Saved customer',
+          tags: [],
+          createdAt: '',
+          status: 'Active' as const,
+        }));
+      const combined = [...results, ...orderMatches];
+      setCustomerSuggestions(combined.slice(0, 6));
+      setShowCustomerDropdown(combined.length > 0);
+    } else {
+      setShowCustomerDropdown(false);
+    }
+
+    const exact = findCustomerByPhone(phoneVal);
+    if (exact) {
+      if (type === 'delivery' && exact.address && !unifiedOrder.deliveryAddress) {
+        updateOrder({ deliveryAddress: exact.address });
+      } else if (type === 'takeaway' && exact.address && !unifiedOrder.takeawayAddress) {
+        updateOrder({ takeawayAddress: exact.address });
+      }
+    }
+  };
+
+  const handleSelectCustomer = (cust: CrmCustomer, type: 'dine-in' | 'delivery' | 'takeaway') => {
+    const maskedName = `Customer (...${cust.phone.slice(-4)})`;
+    if (type === 'dine-in') {
+      updateOrder({
+        dineInPhone: cust.phone,
+        customerName: maskedName,
+      });
+    } else if (type === 'delivery') {
+      updateOrder({
+        deliveryPhone: cust.phone,
+        customerName: maskedName,
+        deliveryAddress: cust.address || unifiedOrder.deliveryAddress,
+      });
+    } else {
+      updateOrder({
+        takeawayPhone: cust.phone,
+        customerName: maskedName,
+        takeawayAddress: cust.address || unifiedOrder.takeawayAddress,
+      });
+    }
+    setShowCustomerDropdown(false);
+  };
+
+  // ---------------------------------------------------------------------------
+  // ORDER TIME LIMIT (45 MINUTES)
+  // Every order still in the kitchen queue (new / kitchen / preparing / ready)
+  // gets a 45-minute window from when it was punched, regardless of order type.
+  // Past that, the cashier raises an OVER TIME alert with a 7-second buzzer and
+  // an action button matched to the order type: Dine-in → Served,
+  // Delivery → Delivered, Takeaway → Picked Up. Resolving it marks the order
+  // complete in the shared store (stamps completedAt + kitchenStatus 'served')
+  // so it drops off the live queue while every other queued ticket stays put.
+  // Detection, the 7-second buzzer and the on-screen popup now live in the
+  // always-mounted <OverdueAlertWatcher /> (components/overdue-alert-watcher.tsx),
+  // mounted at the app root so the alert fires on EVERY screen — cashier and
+  // admin — not just while the till is open. The cashier keeps only the shared
+  // label/icon helpers and the resolve handler below, which the bell drawer uses
+  // to render and clear the same over-time alerts from the shared feed.
+  // ---------------------------------------------------------------------------
+  // Label of the resolve button, matched to the order type (shared helper so
+  // the cashier and the admin Live Orders board always show the same verb).
+  const overdueActionLabel = completionLabelFor;
+  // Icon matched to the order type: rider (delivery), pickup (takeaway), serve (dine-in).
+  const overdueActionIcon = (orderType: 'dine-in' | 'takeaway' | 'delivery') =>
+    orderType === 'delivery' ? Bike : orderType === 'takeaway' ? PackageCheck : HandPlatter;
+  // Detection, the buzzer and the on-screen popup all live in the always-mounted
+  // <OverdueAlertWatcher /> now, so the cashier no longer runs its own scan loop.
+  // It only renders the shared over-time alerts (which the watcher writes into
+  // the shared notification feed) inside the bell drawer, using the helpers here
+  // plus the resolve handler below.
+  // Resolve an overdue alert: mark the order complete in the shared store —
+  // stamps completedAt (freezing its timer) and advances kitchenStatus to
+  // 'served' so it drops off the live/kitchen queue — then remove the alert
+  // from the feed. The rest of the queue is untouched.
+  const resolveOverdueOrder = useCallback(
+    (notifId: string, overdue: { orderNumber: number; createdAt: number; orderType: 'dine-in' | 'takeaway' | 'delivery' }) => {
+      markOrderComplete(overdue.orderNumber, overdue.createdAt);
+      dismissNotification(notifId);
+    },
+    [dismissNotification],
+  );
+
+  // Cancel an over-time order outright. Flips it to CANCELLED in the shared
+  // store (revenue excludes it, the Kitchen Display drops it, and the watcher
+  // stops re-raising the alert so the buzzer stays quiet) and pulls the alert
+  // from this drawer immediately. The Live Orders board keeps it visible, struck
+  // through, for a 10s grace window before it drops off.
+  //
+  // REAL REVERSE: the ticket was already punched through Pay Now, so its
+  // recipe ingredients / purchasable stock were deducted from FIFO batches.
+  // A cancelled ticket is food the kitchen never made, so every deducted
+  // quantity goes back to the exact batches it came from. The sale-deduction
+  // ledger is keyed by the order's stable `id` (`BP-00042`) stamped at
+  // checkout — the record is matched here by orderNumber + createdAt, the same
+  // identity cancelOrder itself uses. Guarded + idempotent: reverseSaleDeduction
+  // is a no-op when no deduction is on record (seeded / unpaid ticket) and it
+  // deletes the record it consumes, so a double-cancel can never double-restore.
+  const cancelOverdueOrder = useCallback(
+    (notifId: string, overdue: { orderNumber: number; createdAt: number }) => {
+      const target = completedOrders.find(
+        (o) => o.orderNumber === overdue.orderNumber && o.createdAt === overdue.createdAt,
+      );
+      const deductionOrderId = (target as (PosOrder & { id?: string }) | undefined)?.id;
+      if (deductionOrderId) {
+        try {
+          reverseSaleDeduction(deductionOrderId, operatorName);
+        } catch (error) {
+          console.error('[v0] Stock return skipped on cancel:', error);
+        }
+      }
+      // Revert customer spend & credit in CRM
+      const custPhone = target?.dineInPhone || (target as any)?.deliveryPhone;
+      if (custPhone) {
+        try {
+          reverseCustomerOrder({
+            orderNumber: overdue.orderNumber,
+            phone: custPhone,
+            total: target?.total || 0,
+            credit: (target as any)?.credit || 0,
+            staffName: operatorName,
+          });
+        } catch (err) {
+          console.error('[crm] reverseCustomerOrder failed on cancel:', err);
+        }
+      }
+      cancelOrder(overdue.orderNumber, overdue.createdAt, 'Cancelled from over-time alert');
+      dismissNotification(notifId);
+    },
+    [completedOrders, dismissNotification, operatorName],
+  );
+
+  // Wired to the real staff directory: only active staff in the matching role appear.
+  // (`staffMembers` is resolved once near the top of the component.)
+  const waiters = useMemo(
+    () => staffMembers.filter((s) => s.role === 'waiter' && s.status === 'active').map(fullName),
+    [staffMembers],
+  );
+  const riders = useMemo(
+    () => staffMembers.filter((s) => s.role === 'rider' && s.status === 'active').map(fullName),
+    [staffMembers],
+  );
+  const categoryScrollRef = useRef<HTMLDivElement>(null);
+  const [expandedNoteItemId, setExpandedNoteItemId] = useState<string | null>(null);
+  const [itemNotes, setItemNotes] = useState<{ [key: string]: string }>({});
+  const [historyFilter, setHistoryFilter] = useState<'ALL' | 'POS' | 'ONLINE'>('ALL');
+  const [historySearchTerm, setHistorySearchTerm] = useState('');
+  const [selectedHistoryOrder, setSelectedHistoryOrder] = useState<any>(null);
+  const [showPaymentHistoryModal, setShowPaymentHistoryModal] = useState(false);
+  const [paymentHistoryOrder, setPaymentHistoryOrder] = useState<any>(null);
+  const [historyPaymentMethod, setHistoryPaymentMethod] = useState<'cash' | 'card' | 'online' | 'split'>('cash');
+  const [historyPaymentAmount, setHistoryPaymentAmount] = useState('');
+  const [historySplitCash, setHistorySplitCash] = useState('');
+  const [historySplitOnline, setHistorySplitOnline] = useState('');
+  const [historySplitCard, setHistorySplitCard] = useState('');
+
+  // Category tabs are driven LIVE by the shared `categories` table managed on the
+  // admin Catalog → Categories screen: only active categories on the POS channel,
+  // ordered by their `sortOrder`. Any category the admin creates, renames,
+  // reorders or deactivates there reflects here immediately, with no redeploy.
+  // 'Deals' and 'All' are fixed virtual tabs the till always shows first.
+  const managedCategories = usePosCategories();
+  const categories = useMemo(
+    () => [
+      'Deals',
+      'All',
+      ...getActivePosCategories(managedCategories).map((c) => c.name),
+    ],
+    [managedCategories],
+  );
+  
+  const scrollCategories = (direction: 'left' | 'right') => {
+    if (categoryScrollRef.current) {
+      const scrollAmount = 200;
+      const newScrollPosition = categoryScrollRef.current.scrollLeft + (direction === 'left' ? -scrollAmount : scrollAmount);
+      categoryScrollRef.current.scrollTo({ left: newScrollPosition, behavior: 'smooth' });
+    }
+  };
+  
+  // Deals are read from the shared deals store so anything created or edited on
+  // the admin Catalog → Combos screen appears / updates at the till live.
+  const storeDeals = usePosDeals();
+
+  // Products are read from the shared catalog store — only ACTIVE products, so a
+  // product deactivated on the admin Catalog → Products screen disappears from
+  // the till and reappears when set Active again — merged with the live deals
+  // store, so the admin Catalog and the till never drift.
+  const catalogProducts = usePosCatalogProducts();
+  const products: Product[] = useMemo(
+    () => [
+      ...activePosProducts(catalogProducts),
+      ...storeDeals.map((d) => ({
+        id: d.id,
+        name: d.name,
+        category: 'deals',
+        price: d.price,
+        description: d.description,
+      })),
+    ],
+    [catalogProducts, storeDeals],
+  );
+
+  const filteredProducts = products
+    .filter(p => selectedCategory === 'All' || p.category.toLowerCase() === selectedCategory.toLowerCase())
+    .filter(p => searchQuery === '' || p.name.toLowerCase().includes(searchQuery.toLowerCase()));
+
+  // Adds a resolved line item (already priced) to the order. Used for both
+  // simple products and specific size/portion variants.
+  const addResolvedItem = useCallback((
+    itemId: string,
+    name: string,
+    price: number,
+    dealItems?: string[],
+    category?: string,
+    productName?: string,
+    variant?: string,
+    dealComponents?: DealComponent[],
+  ) => {
+    // Clear selected history order when adding new items
+    if (selectedHistoryOrder) {
+      setSelectedHistoryOrder(null);
+    }
+
+    // Update unifiedOrder using functional form to avoid stale closure on rapid clicks
+    setUnifiedOrder(prev => {
+      const existingItem = prev.orderItems.find(item => item.id === itemId);
+
+      const updatedItems = existingItem
+        ? prev.orderItems.map(item =>
+            item.id === itemId
+              ? { ...item, quantity: item.quantity + 1, total: (item.quantity + 1) * item.price }
+              : item
+          )
+        : [...prev.orderItems, {
+            id: itemId,
+            name,
+            category,
+            quantity: 1,
+            price,
+            total: price,
+            dealItems,
+            dealComponents,
+            // Recipe-resolution fields: the base product name and the exact
+            // variant sold, so the inventory engine can pick the right
+            // per-variant recipe when this order is paid.
+            productName,
+            variant,
+          }];
+
+      return { ...prev, orderItems: updatedItems };
+    });
+  }, [selectedHistoryOrder]);
+
+  // Product tile click: open the size popup for products with variants,
+  // otherwise add the product directly.
+  const handleProductClick = useCallback((product: Product) => {
+    if (product.category === 'deals') {
+      setDealProduct(product);
+      setDealFlavours([]);
+      return;
+    }
+    if (product.variants && product.variants.length > 0) {
+      setVariantProduct(product);
+      return;
+    }
+    // Size-less product: recipe is keyed by the product name with an empty variant.
+    addResolvedItem(product.id.toString(), product.name, product.price, undefined, product.category, product.name, '');
+  }, [addResolvedItem]);
+
+  // Add a chosen variant (e.g. a pizza size) as its own line item. The base
+  // product name and the variant label are carried through so the inventory
+  // engine resolves THIS size's own recipe on checkout.
+  const addVariantToOrder = useCallback((product: Product, variant: Variant) => {
+    addResolvedItem(`${product.id}-${variant.label}`, `${product.name} (${variant.label})`, variant.price, undefined, product.category, product.name, variant.label);
+    setVariantProduct(null);
+  }, [addResolvedItem]);
+
+  // Deal contents and helpers now live in `@/lib/pos-deals` (shared with the
+  // admin Catalog → Combos screen) so the till and catalog never drift.
+
+  // Add a deal as a single line item, carrying its itemized contents so both
+  // the order list and the receipt can show the breakdown.
+  const addDealToOrder = useCallback((product: Product, flavours: string[]) => {
+    const dealItems = buildDealLines(product.id, flavours);
+    const dealComponents = buildDealComponents(product.id, flavours);
+    addResolvedItem(
+      `${product.id}-${flavours.join('-')}`,
+      product.name,
+      product.price,
+      dealItems,
+      product.category,
+      product.name,
+      '',
+      dealComponents,
+    );
+    setDealProduct(null);
+    setDealFlavours([]);
+  }, [addResolvedItem]);
+
+  const removeFromOrder = useCallback((id: string) => {
+    updateOrder({
+      orderItems: unifiedOrder.orderItems.filter(item => item.id !== id)
+    });
+  }, [unifiedOrder.orderItems, updateOrder]);
+
+  const updateQuantity = useCallback((id: string, delta: number) => {
+    updateOrder({
+      orderItems: unifiedOrder.orderItems.map(item =>
+        item.id === id
+          ? {
+              ...item,
+              quantity: Math.max(1, item.quantity + delta),
+              total: Math.max(1, item.quantity + delta) * item.price
+            }
+          : item
+      )
+    });
+  }, [unifiedOrder.orderItems, updateOrder]);
+
+  const subtotal = unifiedOrder.orderItems.reduce((sum, item) => sum + item.total, 0);
+  let discountAmount = 0;
+  if (unifiedOrder.discount) {
+    if (unifiedOrder.discount.type === 'percentage') {
+      discountAmount = (subtotal * unifiedOrder.discount.value) / 100;
+    } else {
+      discountAmount = unifiedOrder.discount.value;
+    }
+  }
+  const total = Math.max(0, subtotal - discountAmount);
+
+  // ---- Live "No Recipe / Insufficient Stock" guard -----------------------
+  // Rebuilt from the current cart so the guard is always in sync with what's on
+  // screen. When it trips, Proceed to Payment is disabled AND an auto
+  // notification is raised — the operator never reaches Pay Now with an
+  // unsellable item.
+  const liveGuardOrder = useMemo<SaleOrder>(
+    () => ({
+      id: 'guard-live',
+      items: unifiedOrder.orderItems.map((item) => {
+        // The cart type omits the recipe-resolution fields that the guard
+        // needs; the runtime objects carry them (same access the old on-click
+        // guard used), so read them through a narrow cast.
+        const guardItem = item as unknown as {
+          productName?: string;
+          name: string;
+          variant?: string;
+          quantity: number;
+          dealItems?: string[];
+          dealComponents?: { productName?: string; name: string; variant?: string; quantity: number }[];
+        };
+        return {
+          productName: guardItem.productName,
+          name: guardItem.name,
+          variant: guardItem.variant,
+          quantity: guardItem.quantity,
+          isDeal: !!(guardItem.dealItems && guardItem.dealItems.length > 0),
+          dealComponents: guardItem.dealComponents,
+        };
+      }),
+    }),
+    [unifiedOrder.orderItems],
+  );
+
+  const liveGuardPreview = useMemo(() => {
+    if (unifiedOrder.orderItems.length === 0 || total <= 0) return null;
+    return previewSaleDeduction(liveGuardOrder);
+  }, [liveGuardOrder, unifiedOrder.orderItems.length, total]);
+
+  const guardBlocked =
+    !!liveGuardPreview &&
+    (liveGuardPreview.hasMissingRecipe || liveGuardPreview.hasShortage);
+
+  // Drive the live per-item guard toasts, rebuilt from the CURRENT cart on
+  // every change:
+  //   • one toast per missing-recipe product/variant (recipe reason)
+  //   • one toast per insufficient-stock ingredient (stock reason)
+  // Each entry keeps the SAME identity (and stack position) while its item
+  // stays blocked, so it stays solidly visible in front persist-until-removed.
+  // The moment an offending item leaves the order screen it stops tripping the
+  // preview and its toast is retired right here. The bell-drawer block
+  // notification stays deduped by signature — one entry per configuration.
+  const guardToastSignatureRef = useRef('');
+  useEffect(() => {
+    // No order on screen (or nothing blocked anymore) → retire all toasts.
+    if (!guardBlocked || !liveGuardPreview) {
+      // Retire every sileo guard toast — nothing is blocked anymore.
+      for (const { sid } of guardSileoToastsRef.current.values()) sileo.dismiss(sid);
+      guardSileoToastsRef.current.clear();
+      return;
+    }
+
+    const next: {
+      id: string;
+      reason: 'recipe' | 'stock';
+      title: string;
+      message: string;
+      hint: string;
+    }[] = [];
+    if (liveGuardPreview.hasMissingRecipe) {
+      for (const m of liveGuardPreview.missingRecipes) {
+        const name = m.name || 'Item';
+        next.push({
+          id: `recipe|${name}`,
+          reason: 'recipe',
+          title: 'No Recipe Found',
+          // Only the product name — no hint line ("else no other line").
+          message: `There is no recipe is added for "${name}"`,
+          hint: '',
+        });
+      }
+    }
+    if (liveGuardPreview.hasShortage) {
+      // One toast PER PRODUCT (one variety / flavour) listing ALL ingredients
+      // missing in that product — e.g. a burger short on chicken AND cheese
+      // shows a single toast naming both, instead of one toast per ingredient.
+      // Reuses previewSaleDeduction on just that product's cart lines, so the
+      // FIFO shortage math is the exact engine the checkout block uses.
+      const seenProducts = new Set<string>();
+      const productShortages: { key: string; label: string; items: typeof liveGuardPreview.shortages }[] = [];
+      for (const line of liveGuardOrder.items ?? []) {
+        const key = `${line.productName ?? line.name}|${line.variant ?? ''}`;
+        if (seenProducts.has(key)) continue;
+        seenProducts.add(key);
+        const ownLines = (liveGuardOrder.items ?? []).filter(
+          (l) => `${l.productName ?? l.name}|${l.variant ?? ''}` === key,
+        );
+        const own = previewSaleDeduction({ ...liveGuardOrder, items: ownLines });
+        if (own.hasShortage) {
+          productShortages.push({
+            key,
+            // `name` usually already embeds the variant ("Cheese Lover (Small)"),
+            // so only suffix it when it's missing — never "(Small) (Small)".
+            label: line.variant && !line.name.toLowerCase().includes(String(line.variant).toLowerCase())
+              ? `${line.name} (${line.variant})`
+              : line.name,
+            items: own.shortages,
+          });
+        }
+      }
+      for (const p of productShortages) {
+        next.push({
+          id: `stock|${p.key}`,
+          reason: 'stock',
+          title: 'Insufficient Inventory',
+          // Only the product-name line — the detailed per-ingredient list and
+          // the hint are gone so the toast matches the no-recipe single line.
+          message: `There is some missing ingredients for "${p.label}"`,
+          hint: '',
+        });
+      }
+      // ponytail: two DIFFERENT products sharing one ingredient can be short
+      // together while each alone is fine — those cross-product leftovers fall
+      // back to the old per-ingredient toast so nothing is ever hidden.
+      const covered = new Set(productShortages.flatMap((p) => p.items.map((s) => s.itemId)));
+      const leftovers = liveGuardPreview.shortages.filter((s) => !covered.has(s.itemId));
+      if (leftovers.length > 0) {
+        const missing = leftovers
+          .map((s) => `${s.itemName} — short by ${s.shortBy.toFixed(2)} ${s.unit}`)
+          .join('\n');
+        next.push({
+          id: 'stock|combined',
+          reason: 'stock',
+          title: 'Insufficient Inventory',
+          message: `Missing ingredients across the order:\n${missing}`,
+          hint: 'So please restock before selling this item.',
+        });
+      }
+    }
+    // Sync sileo with the current breach set: keep each existing toast (same
+    // sileo id) while the same problem still exists, re-fire when the message
+    // changes (e.g. a bigger quantity deepens a shortage), add new problems,
+    // and retire resolved ones. sileo has no update-in-place API, so a changed
+    // message is dismissed and re-shown under the same breach id.
+    const liveIds = new Set(next.map((t) => t.id));
+    for (const t of next) {
+      const existing = guardSileoToastsRef.current.get(t.id);
+      if (existing && existing.message === t.message) continue;
+      if (existing) {
+        sileo.dismiss(existing.sid);
+        guardSileoToastsRef.current.delete(t.id);
+      }
+      const sid = sileo.error({
+        title: t.title,
+        description: (
+          <span>
+            {t.message.split('\n').map((ln, i) => (
+              <span key={i} className="block">{ln}</span>
+            ))}
+            {/* Recipe toasts carry no hint (only the product-name line). */}
+            {t.hint ? <span className="block">{t.hint}</span> : null}
+          </span>
+        ),
+        // Icon — Insufficient Inventory shows the boxes-stacked shipping glyph
+        // (public/icons/insufficient.svg); the no-recipe toast keeps the project
+        // chef glyph (public/icons/chef.png). BOTH forced black on the <img> so
+        // the browser's cached (white-filled) SVG copy can never win. No badge
+        // circle on either.
+        icon: t.reason === 'stock' ? (
+          <img
+            src="/icons/insufficient.svg"
+            alt=""
+            aria-hidden="true"
+            className="h-4 w-4"
+            style={{ filter: 'brightness(0)' }}
+          />
+        ) : (
+          <img
+            src="/icons/chef.png"
+            alt=""
+            aria-hidden="true"
+            className="h-6 w-6"
+            style={{ filter: 'brightness(0)' }}
+          />
+        ),
+        // Stock toast = solid yellow card with white text; no-recipe = solid
+        // red card, white text, no circle around its icon.
+        fill: t.reason === 'stock' ? '#eab308' : '#dc2626',
+        styles: t.reason === 'stock' ? {
+          badge: 'sileo-stock-badge',
+          title: 'sileo-stock-title',
+          description: 'sileo-stock-desc',
+        } : {
+          badge: 'sileo-norecipe-badge',
+          title: 'sileo-norecipe-title',
+          description: 'sileo-norecipe-desc',
+        },
+        // Content only opens on hover (no auto-expand timer). sileo already
+        // skips autopilot when duration is null — this makes it explicit.
+        autopilot: false,
+        duration: null,
+      });
+      guardSileoToastsRef.current.set(t.id, { sid, message: t.message });
+    }
+    for (const [id, { sid }] of guardSileoToastsRef.current) {
+      if (!liveIds.has(id)) {
+        sileo.dismiss(sid);
+        guardSileoToastsRef.current.delete(id);
+      }
+    }
+
+    // Bell-drawer notification — still raised ONCE per blocked configuration.
+    const reason: 'recipe' | 'stock' = liveGuardPreview.hasMissingRecipe ? 'recipe' : 'stock';
+    const names =
+      reason === 'recipe'
+        ? liveGuardPreview.missingRecipes.map((m) => m.name)
+        : liveGuardPreview.shortages.map((s) => `${s.itemName} — short by ${s.shortBy.toFixed(2)} ${s.unit}`);
+    const signature = `${reason}|${names.join('|')}|${unifiedOrder.orderItems.length}`;
+    if (guardToastSignatureRef.current === signature) return;
+    guardToastSignatureRef.current = signature;
+    if (reason === 'recipe') {
+      addNotification('blocked', 'Recipe Missing', `Cannot proceed — add a recipe first: ${names.join(', ')}`);
+    } else {
+      addNotification('blocked', 'Insufficient Stock', `Cannot proceed — restock required: ${names.join(', ')}`);
+    }
+  }, [guardBlocked, liveGuardPreview, unifiedOrder.orderItems.length, addNotification]);
+
+  // Orders only appear on the Live Orders board when "Pay Now" is clicked.
+  // The liveDraftRef tracks the stable identity (invoice/token) for the current
+  // cart so Hold → Recall → Pay preserves the same number.
+  const liveDraftRef = useRef<{
+    orderNumber: number;
+    tokenNumber: number;
+    createdAt: number;
+    businessDate: string;
+  } | null>(null);
+
+  // Assign identity when cart first becomes a valid ticket (has items, total > 0,
+  // required info per type). This preserves the same invoice/token across
+  // Hold → Recall → Pay without mirroring to the live board.
+  useEffect(() => {
+    if (liveDraftRef.current) return; // Already assigned
+
+    const isValid =
+      unifiedOrder.orderItems.length > 0 &&
+      total > 0 &&
+      (unifiedOrder.orderType !== 'dine-in' ||
+        (!!unifiedOrder.waiterName && !!unifiedOrder.tableNumber)) &&
+      (unifiedOrder.orderType !== 'delivery' ||
+        (!!unifiedOrder.riderName && !!unifiedOrder.deliveryPhone && !!unifiedOrder.deliveryAddress));
+
+    if (isValid) {
+      const currentDate = computeBusinessDate(Date.now());
+      const { orderNumber, tokenNumber } = nextOrderIdentity(
+        ordersRef.current,
+        heldOrdersRef.current,
+        currentDate,
+      );
+      liveDraftRef.current = { orderNumber, tokenNumber, createdAt: Date.now(), businessDate: currentDate };
+    }
+  }, [unifiedOrder.orderItems.length, total, unifiedOrder.orderType, unifiedOrder.waiterName, unifiedOrder.tableNumber, unifiedOrder.riderName, unifiedOrder.deliveryPhone, unifiedOrder.deliveryAddress]);
+
+  // Reactive invoice/token to SHOW for the ticket currently on screen.
+  // If this cart already has an assigned draft, show its number; otherwise show
+  // the number the next ticket will be handed — both derived from the persisted
+  // store so the header never shows a stale or reset value after a reload.
+  const previewIdentity = useMemo(() => {
+    const draft = liveDraftRef.current;
+    if (draft) return { orderNumber: draft.orderNumber, tokenNumber: draft.tokenNumber };
+    return nextOrderIdentity(completedOrders, heldOrders);
+  }, [completedOrders, heldOrders]);
+
+  // Discount rules currently applicable at the till: active, in-window, under
+  // their usage cap, meeting any min-order requirement, and of a type the
+  // cashier's discount model can apply (percentage / fixed). Read live from the
+  // shared store so admin changes reflect here instantly.
+  const availableDiscountRules = discountRules.filter(
+    (r) =>
+      (r.type === 'percentage' || r.type === 'fixed') &&
+      isDiscountAvailable(r) &&
+      (r.minOrderAmount == null || subtotal >= r.minOrderAmount),
+  );
+
+  // Apply a managed rule to the current order, tagging it with the rule id/name
+  // so the finalized order links back to the rule (and the admin Usage tab).
+  const applyDiscountRule = (rule: PosDiscount) => {
+    const type = rule.type as 'percentage' | 'fixed';
+    setDiscountType(type);
+    setDiscountInput(String(rule.value));
+    updateOrder({ discount: { type, value: rule.value, id: rule.id, name: rule.name } });
+    addNotification('discount', 'Discount Applied', `${rule.name} applied to the current order.`);
+    setShowDiscountModal(false);
+  };
+
+  // Manager-gated rules route through the SAME PIN prompt used for other
+  // manager-approved actions; only after approval is the rule applied.
+  const chooseDiscountRule = (rule: PosDiscount) => {
+    if (rule.requiresManagerApproval) {
+      setPinRule(rule);
+    } else {
+      applyDiscountRule(rule);
+    }
+  };
+
+  // The order currently shown in the receipt panel: a selected history order
+  // takes priority, otherwise the just-completed order (so its receipt stays
+  // visible after payment), otherwise the live order being built.
+  const displayOrder = selectedHistoryOrder ?? lastCompletedOrder ?? null;
+  const isBuildingOrder = !displayOrder;
+
+  // Direct print to the system thermal printer (SPEEDX-200 / 80mm). Sends the
+  // receipt straight to the OS default printer with no separate preview screen,
+  // matching the "Brothers Food" FBR-style layout shown in the reference image.
+  const handlePrintReceipt = useCallback(async () => {
+    const order = displayOrder ?? lastCompletedOrder;
+    if (!order) return;
+    const items = (order.items as Array<{ name: string; quantity: number; price: number; total: number; notes?: string; category?: string }>).map((it) => ({
+      name: it.name,
+      quantity: it.quantity,
+      price: it.price,
+      total: it.total,
+      notes: it.notes,
+      category: it.category,
+    }));
+await directPrintReceipt({
+  orderNumber: (order as any).orderNumber,
+  businessDate: (order as any).businessDate,
+  items,
+  subtotal: (order as any).subtotal,
+  discount: (order as any).discount,
+  total: (order as any).total,
+  cash: (order as any).cash,
+  online: (order as any).online,
+  card: (order as any).card,
+  credit: (order as any).credit,
+  change: (order as any).change,
+  orderType: (order as any).orderType,
+  paymentMethod: (order as any).paymentMethod,
+  status: (order as any).status,
+  timestamp: (order as any).timestamp || new Date().toLocaleString(),
+  tableNumber: (order as any).tableNumber,
+  waiterName: (order as any).waiterName,
+  customerName: (order as any).customerName,
+  riderName: (order as any).riderName,
+  deliveryFee: (order as any).deliveryFee,
+  deliveryAddress: (order as any).deliveryAddress,
+});
+  }, [displayOrder, lastCompletedOrder]);
+
+  // Print category-wise tokens (one token per category)
+  const handlePrintCategoryTokens = useCallback(async () => {
+    const order = displayOrder ?? lastCompletedOrder;
+    if (!order) return;
+    // Carry the deal metadata so the printed slips itemize each deal line into
+    // its components — every component lands under its OWN catalog category,
+    // the same category-wise token the bill shows for ordinary items.
+    const items = (order.items as Array<{ name: string; quantity: number; price: number; total: number; notes?: string; category?: string; dealItems?: string[]; dealComponents?: { productName?: string; name: string; variant?: string; quantity: number }[] }>).map((it) => ({
+      name: it.name,
+      quantity: it.quantity,
+      price: it.price,
+      total: it.total,
+      notes: it.notes,
+      category: it.category,
+      dealItems: it.dealItems,
+      dealComponents: it.dealComponents,
+    }));
+    await printCategoryTokens({
+      orderNumber: (order as any).orderNumber,
+      tokenNumber: (order as any).tokenNumber,
+      businessDate: (order as any).businessDate,
+      items,
+      subtotal: (order as any).subtotal,
+      discount: (order as any).discount,
+      total: (order as any).total,
+      cash: (order as any).cash,
+      online: (order as any).online,
+      card: (order as any).card,
+      credit: (order as any).credit,
+      change: (order as any).change,
+      orderType: (order as any).orderType,
+      paymentMethod: (order as any).paymentMethod,
+      status: (order as any).status,
+      timestamp: (order as any).timestamp || new Date().toISOString(),
+      tableNumber: (order as any).tableNumber,
+      waiterName: (order as any).waiterName,
+      customerName: (order as any).customerName,
+      riderName: (order as any).riderName,
+      deliveryFee: (order as any).deliveryFee,
+      deliveryAddress: (order as any).deliveryAddress,
+      deliveryPhone: (order as any).deliveryPhone,
+    });
+  }, [displayOrder, lastCompletedOrder]);
+
+  // Auto-detect SPEEDX-200 / 80mm thermal printer on mount. The result is
+  // stored in localStorage so subsequent prints use the same paper size.
+  useEffect(() => {
+    detectAndStorePrinter();
+  }, []);
+
+  // ---- Accessibility settings -> live UI effects ----
+  // Text Scale sets a base zoom; Tablet Mode bumps it further for bigger touch targets.
+  const baseScale = textScale === 'small' ? 1 : textScale === 'medium' ? 1.02 : 1.05;
+  const accessScale = tabletMode ? baseScale + 0.12 : baseScale;
+  // Final zoom = responsive fit-to-viewport scale * accessibility preference.
+  // The UI renders at its true designed size (no arbitrary shrink) so type and
+  // touch targets stay at their intended, legible sizes on every screen.
+  // COMPONENT_SHRINK renders every component 10% smaller (0.9x) while keeping
+  // all layout/proportions otherwise unchanged.
+  const COMPONENT_SHRINK = 0.9;
+  const finalScale = viewportScale * accessScale * COMPONENT_SHRINK;
+
+  // Wrapper classes toggled by the accessibility switches. Actual styling lives
+  // in the injected <style> block below so it can reach deeply nested elements.
+  const accessRootClass = [
+    'access-root',
+    highContrast ? 'access-contrast' : '',
+    dyslexiaFont ? 'access-dyslexia' : '',
+    reduceMotion ? 'access-reduce-motion' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  // CSS that applies the accessibility preferences across the whole screen.
+  const accessStyle = `
+    .access-root {
+      zoom: ${finalScale};
+      height: calc(100vh / ${finalScale});
+      overflow: hidden;
+    }
+    .access-dyslexia, .access-dyslexia * {
+      font-family: 'Comic Sans MS', 'Trebuchet MS', 'Segoe UI', Verdana, sans-serif !important;
+      letter-spacing: 0.02em;
+      word-spacing: 0.06em;
+    }
+    .access-contrast { background: #ffffff !important; }
+    .access-contrast .text-gray-400,
+    .access-contrast .text-gray-500,
+    .access-contrast .text-gray-600,
+    .access-contrast .text-gray-700 { color: #000000 !important; }
+    .access-contrast .border-gray-100,
+    .access-contrast .border-gray-200,
+    .access-contrast .border-gray-300 { border-color: #000000 !important; }
+    .access-contrast .bg-gray-50,
+    .access-contrast .bg-gray-100 { background-color: #ffffff !important; }
+    .access-reduce-motion, .access-reduce-motion * {
+      transition: none !important;
+      animation: none !important;
+      scroll-behavior: auto !important;
+    }
+    /* Remove font weight from the cashier's key inputs so they render at a
+       plain normal weight instead of semibold/bold. */
+    .access-root input,
+    .access-root select,
+    .access-root textarea {
+      font-weight: 400 !important;
+    }
+  `;
+
+  return (
+    <div className={accessRootClass}>
+      <style>{accessStyle}</style>
+      <style>{selectStyle}</style>
+      <div className="flex flex-col h-full bg-gray-50">
+      {/* Over-time detection, the buzzer and the on-screen popup live in the
+          always-mounted <OverdueAlertWatcher /> (mounted at the app root) so the
+          alert fires on every screen. The cashier only renders the same shared
+          over-time alerts inside the bell drawer below. */}
+      {/* HEADER - Unified Top Bar */}
+      <header className="bg-black text-white px-4 py-2 flex flex-wrap items-center justify-end gap-y-1.5">
+        {/* Right: Action Buttons */}
+        <div className="flex items-center gap-1.5">
+          {onBackToDashboard && (
+            <button
+              onClick={onBackToDashboard}
+              aria-label="Back to Dashboard"
+              className="flex items-center justify-center p-2 bg-white text-black rounded-lg border border-gray-200 shadow-sm transition-all duration-200 hover:bg-gray-50 hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 active:shadow-sm">
+              <img src="/images/analysis.png" alt="" aria-hidden="true" className="w-5 h-5" />
+            </button>
+          )}
+          <div className="relative">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  onClick={() => setShowAlertsModal((prev) => !prev)}
+                  className="relative flex items-center gap-1.5 h-10 px-2.5 bg-white text-black rounded-lg font-semibold text-xs border border-gray-200 shadow-sm transition-all duration-200 hover:bg-gray-50 hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 active:shadow-sm">
+                  <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/image-5FbI7BCUPWph7sixzOL34kOJ5XoNLf.png" alt="Alert" className="w-4 h-4" />
+                  Alerts
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 flex items-center justify-center rounded-full bg-red-500 text-white text-[10px] font-bold">
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </span>
+                  )}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>
+                <p>System Alert & Notification</p>
+              </TooltipContent>
+            </Tooltip>
+
+            {/* Alerts Drawer */}
+            {showAlertsModal && (
+              <>
+                {/* Overlay */}
+                <div
+                  className="fixed inset-0 bg-black/40 z-40"
+                  onClick={() => setShowAlertsModal(false)}
+                />
+
+                {/* Drawer - Left Side */}
+                <div className="fixed inset-0 z-50 flex" onClick={() => setShowAlertsModal(false)}>
+                  <style>{`
+                    .scrollbar-hide::-webkit-scrollbar {
+                      display: none;
+                    }
+                    .scrollbar-hide {
+                      -ms-overflow-style: none;
+                      scrollbar-width: none;
+                    }
+                    @keyframes slideInFromLeft {
+                      from {
+                        transform: translateX(-100%);
+                      }
+                      to {
+                        transform: translateX(0);
+                      }
+                    }
+                    .drawer-slide-in {
+                      animation: slideInFromLeft 0.3s ease-out;
+                    }
+                  `}</style>
+                  <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: '10px' }} onClick={(e) => e.stopPropagation()}>
+                    {/* Drawer Header */}
+                    <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
+                      <h2 className="font-bold text-[14px] ml-[4px]">Alerts &amp; Notifications ({regularNotifications.length})</h2>
+                      <div className="flex items-center gap-3">
+                        {unreadCount > 0 && (
+                          <button
+                            onClick={markAllNotificationsRead}
+                            className="text-white/70 hover:text-white text-[11px] font-semibold transition-colors"
+                          >
+                            Mark all read ({unreadCount})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Drawer Content */}
+                    {regularNotifications.length === 0 ? (
+                      <div className="flex-1 px-8 pt-2 pb-4 flex flex-col items-center justify-center text-center h-full">
+                        <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-1">
+                          <img src="/bell.png" alt="Notifications" className="w-7 h-7" />
+                        </div>
+                        <h3 className="text-[16px] font-bold text-slate-900 mb-1">No Notification Yet</h3>
+                        <p className="text-[13px] text-slate-600 leading-relaxed">
+                          Order updates and payment activity will appear here.
+                          <br />
+                          Nothing to show yet.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3 scrollbar-hide">
+                        {regularNotifications.map((notif) => (
+                          <div
+                            key={notif.id}
+                            onClick={() => markNotificationRead(notif.id)}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                markNotificationRead(notif.id);
+                              }
+                            }}
+                            className={`group relative flex-shrink-0 overflow-hidden rounded-lg border p-3 pl-4 shadow-sm hover:shadow-md transition-all cursor-pointer ${
+                              notif.read
+                                ? 'border-gray-200 bg-white hover:border-gray-300'
+                                : 'border-red-200 bg-red-50/60 hover:border-red-300'
+                            }`}
+                          >
+                            {!notif.read && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute left-0 top-0 h-full w-1 bg-red-500"
+                              />
+                            )}
+                            {notif.overdue ? (
+                              <div className="flex items-start gap-2.5">
+                                {/* Icon column — matched to the order type */}
+                                <img
+                                  src={
+                                    notif.overdue.orderType === 'delivery'
+                                      ? '/icons/delivery.png'
+                                      : notif.overdue.orderType === 'takeaway'
+                                        ? '/icons/takeaway.png'
+                                        : '/icons/dine-in.png'
+                                  }
+                                  alt={notif.overdue.orderType}
+                                  className="flex-shrink-0 w-9 h-9 self-center mix-blend-multiply"
+                                />
+                                {/* Text column */}
+                                <div className="flex-1 min-w-0">
+                                  {/* Layer 1: title + OVERDUE chip, timestamp pinned right */}
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      {!notif.read && (
+                                        <span aria-hidden="true" className="flex-shrink-0 h-1.5 w-1.5 rounded-full bg-red-500" />
+                                      )}
+                                      <h4 className={`text-[11px] truncate ${notif.read ? 'font-semibold text-slate-700' : 'font-bold text-slate-900'}`}>{notif.title}</h4>
+                                      <span className={`flex-shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold ${notificationChipClass(notif.type)}`}>
+                                        {notificationTypeLabel(notif.type)}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                                      <span
+                                        className="text-[10px] font-medium text-gray-400 tabular-nums text-right"
+                                        title={new Date(notif.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                      >
+                                        {formatRelativeTime(notif.timestamp)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  {/* Layer 2: order identity — resolve the table from the LIVE
+                                      order in the shared store first. `notif.overdue.tableNumber`
+                                      is frozen at the instant the alert was raised, so an alert
+                                      stored before the table was picked (or before that field
+                                      existed) has none — which is why a dine-in buzzer could show
+                                      a bare "ORD-00045". Looking the ticket up by
+                                      orderNumber+createdAt always yields its current table. */}
+                                  {(() => {
+                                    const baseLabel = notif.invoiceLabel
+                                      ? notif.invoiceLabel.split(' • ')[0]
+                                      : notif.overdue
+                                        ? `BP-${String(notif.overdue.orderNumber).padStart(5, '0')}`
+                                        : '';
+                                    if (!baseLabel) return null;
+                                    const liveOrder = notif.overdue
+                                      ? completedOrders.find(
+                                          (o) =>
+                                            o.orderNumber === notif.overdue!.orderNumber &&
+                                            o.createdAt === notif.overdue!.createdAt,
+                                        )
+                                      : undefined;
+                                    const label = invoiceLabelWithTable(
+                                      baseLabel,
+                                      liveOrder?.orderType ?? notif.overdue?.orderType,
+                                      (typeof liveOrder?.tableNumber === 'string'
+                                        ? liveOrder.tableNumber
+                                        : undefined) ?? notif.overdue?.tableNumber,
+                                    );
+                                    return (
+                                      <div className="mt-1 flex items-center gap-2 text-[10px] font-medium text-gray-400">
+                                        <span className="text-gray-500">{label}</span>
+                                      </div>
+                                    );
+                                  })()}
+                                  {/* Layer 3: action buttons — resolve (per order type) or dismiss.
+                                      The long message is dropped so the card keeps the same
+                                      minimal height as every other notification. */}
+                                  <div className="mt-1.5 flex items-center gap-2">
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        resolveOverdueOrder(notif.id, notif.overdue!);
+                                      }}
+                                      className="px-2 py-1 rounded-md bg-green-600 text-white text-[10px] font-bold hover:bg-green-700 transition-colors"
+                                    >
+                                      Mark {overdueActionLabel(notif.overdue!.orderType)}
+                                    </button>
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        cancelOverdueOrder(notif.id, notif.overdue!);
+                                      }}
+                                      className="px-2 py-1 rounded-md bg-white text-slate-700 text-[10px] font-bold border border-gray-300 hover:bg-gray-100 transition-colors"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            ) : notif.meta ? (
+                              <div className="flex items-start gap-2.5">
+                                {/* Icon column — dine-in/takeaway/delivery orders get their glyph, everything else the cart icon */}
+                                <img
+                                  src={
+                                    notif.meta.orderTypeLabel.toLowerCase().includes('takeaway')
+                                      ? '/icons/takeaway.png'
+                                      : notif.meta.orderTypeLabel.toLowerCase().includes('delivery')
+                                        ? '/icons/delivery.png'
+                                        : notif.meta.orderTypeLabel.toLowerCase().includes('dine')
+                                          ? '/icons/dine-in.png'
+                                          : 'https://hebbkx1anhila5yf.public.blob.vercel-storage.com/BCart-HtTIC7DEBxHkifZROvV3DeCzygdjyQ.png'
+                                  }
+                                  alt={notif.meta.orderTypeLabel}
+                                  className="flex-shrink-0 w-9 h-9 self-center mix-blend-multiply"
+                                />
+                                {/* Text column */}
+                                <div className="flex-1 min-w-0">
+                                  {/* Layer 1: title + status pill, timestamp pinned right */}
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      {!notif.read && (
+                                        <span aria-hidden="true" className="flex-shrink-0 h-1.5 w-1.5 rounded-full bg-red-500" />
+                                      )}
+                                      <h4 className={`text-[11px] truncate ${notif.read ? 'font-semibold text-slate-700' : 'font-bold text-slate-900'}`}>{notif.meta.orderTypeLabel}</h4>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                                      <span
+                                        className="text-[10px] font-medium text-gray-400 tabular-nums text-right"
+                                        title={new Date(notif.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                      >
+                                        {formatRelativeTime(notif.timestamp)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  {/* Layer 2: order number only — the table lives in the metrics
+                                      row below for these order notifications. (The overdue/buzzer
+                                      card above keeps the table appended to its order number.) */}
+                                  <div className="mt-1 flex items-center gap-2 text-[10px] font-medium text-gray-400">
+                                    <span className="text-gray-500">{notif.meta.orderNoLabel}</span>
+                                  </div>
+                                  {/* Layer 3: table (dine-in only), items, total, amount paid */}
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-medium text-slate-600">
+                                    {notif.meta.tableLabel && (
+                                      <>
+                                        <span className="font-semibold text-slate-900">{notif.meta.tableLabel}</span>
+                                        <span className="text-gray-300">|</span>
+                                      </>
+                                    )}
+                                    <span className="text-slate-500">{notif.meta.itemCount} {notif.meta.itemCount === 1 ? 'item' : 'items'}</span>
+                                    <span className="text-gray-300">|</span>
+                                    <span>Total: <span className="font-semibold text-slate-900">Rs {notif.meta.total.toFixed(0)}</span></span>
+                                    <span className="text-gray-300">|</span>
+                                    <span>Paid: <span className="font-semibold text-green-600">Rs {(notif.meta.total - notif.meta.pending).toFixed(0)}</span></span>
+                                  </div>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex items-start gap-2.5">
+                                {/* Icon column — refunds use the black delete icon, everything else the cart icon */}
+                                {notif.type === 'refunded' ? (
+                                  <span className="flex-shrink-0 w-9 h-9 self-center flex items-center justify-center">
+                                    <img
+                                      src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
+                                      alt="Refund"
+                                      className="w-6 h-6 brightness-0"
+                                    />
+                                  </span>
+                                ) : (
+                                  <img
+                                    src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/BCart-HtTIC7DEBxHkifZROvV3DeCzygdjyQ.png"
+                                    alt="Order"
+                                    className="flex-shrink-0 w-9 h-9 self-center mix-blend-multiply"
+                                  />
+                                )}
+                                {/* Text column */}
+                                <div className="flex-1 min-w-0">
+                                  {/* Layer 1: title + type chip, timestamp pinned right */}
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      {!notif.read && (
+                                        <span aria-hidden="true" className="flex-shrink-0 h-1.5 w-1.5 rounded-full bg-red-500" />
+                                      )}
+                                      <h4 className={`text-[11px] truncate ${notif.read ? 'font-semibold text-slate-700' : 'font-bold text-slate-900'}`}>{notif.title}</h4>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                                      <span
+                                        className="text-[10px] font-medium text-gray-400 tabular-nums text-right"
+                                        title={new Date(notif.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                      >
+                                        {formatRelativeTime(notif.timestamp)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  {/* Layer 2: invoice number (order-number position) */}
+                                  {notif.invoiceLabel && (
+                                    <div className="mt-1 flex items-center gap-2 text-[10px] font-medium text-gray-400">
+                                      <span className="text-gray-500">{notif.invoiceLabel}</span>
+                                    </div>
+                                  )}
+                                  {/* Layer 3: message */}
+                                  <p className="mt-1 text-[10px] text-gray-600 leading-relaxed">{notif.message}</p>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Live Order Buzzer — dedicated drawer for over-time order alerts */}
+          <div className="relative">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  onClick={() => setShowBuzzerModal((prev) => !prev)}
+                  className="relative flex items-center gap-1.5 h-10 px-2.5 bg-white text-black rounded-lg font-semibold text-xs border border-gray-200 shadow-sm transition-all duration-200 hover:bg-gray-50 hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 active:shadow-sm">
+                  <BellRing className={`w-4 h-4 ${buzzerNotifications.length > 0 ? 'text-red-600 animate-pulse' : 'text-black'}`} />
+                  Live Orders
+                  {buzzerNotifications.length > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 flex items-center justify-center rounded-full bg-red-500 text-white text-[10px] font-bold">
+                      {buzzerNotifications.length > 99 ? '99+' : buzzerNotifications.length}
+                    </span>
+                  )}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>
+                <p>Live Order Buzzer</p>
+              </TooltipContent>
+            </Tooltip>
+
+            {/* Buzzer Drawer */}
+            {showBuzzerModal && (
+              <>
+                {/* Overlay */}
+                <div
+                  className="fixed inset-0 bg-black/40 z-40"
+                  onClick={() => setShowBuzzerModal(false)}
+                />
+
+                {/* Drawer - Left Side */}
+                <div className="fixed inset-0 z-50 flex" onClick={() => setShowBuzzerModal(false)}>
+                  <style>{`
+                    .scrollbar-hide::-webkit-scrollbar {
+                      display: none;
+                    }
+                    .scrollbar-hide {
+                      -ms-overflow-style: none;
+                      scrollbar-width: none;
+                    }
+                    @keyframes slideInFromLeft {
+                      from {
+                        transform: translateX(-100%);
+                      }
+                      to {
+                        transform: translateX(0);
+                      }
+                    }
+                    .drawer-slide-in {
+                      animation: slideInFromLeft 0.3s ease-out;
+                    }
+                  `}</style>
+                  <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: '10px' }} onClick={(e) => e.stopPropagation()}>
+                    {/* Drawer Header */}
+                    <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
+                      <h2 className="font-bold text-[14px] ml-[4px] flex items-center gap-2">
+                        <BellRing className="w-4 h-4" />
+                        Live Order Buzzer ({buzzerNotifications.length})
+                      </h2>
+                      <div className="flex items-center gap-3">
+                        {buzzerUnreadCount > 0 && (
+                          <button
+                            onClick={markAllBuzzerNotificationsRead}
+                            className="text-white/80 hover:text-white text-[11px] font-semibold transition-colors"
+                          >
+                            Mark all read ({buzzerUnreadCount})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Drawer Content */}
+                    {buzzerNotifications.length === 0 ? (
+                      <div className="flex-1 px-8 pt-2 pb-4 flex flex-col items-center justify-center text-center h-full">
+                        <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-red-100 to-red-200 flex items-center justify-center mb-1">
+                          <BellRing className="w-7 h-7 text-red-500" />
+                        </div>
+                        <h3 className="text-[16px] font-bold text-slate-900 mb-1">No Live Order Alerts</h3>
+                        <p className="text-[13px] text-slate-600 leading-relaxed">
+                          Orders that run over the time limit will buzz and appear here.
+                          <br />
+                          Nothing to show yet.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3 scrollbar-hide">
+                        {buzzerNotifications.map((notif) => (
+                          <div
+                            key={notif.id}
+                            onClick={() => markNotificationRead(notif.id)}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                markNotificationRead(notif.id);
+                              }
+                            }}
+                            className={`group relative flex-shrink-0 overflow-hidden rounded-lg border p-3 pl-4 shadow-sm hover:shadow-md transition-all cursor-pointer ${
+                              notif.read
+                                ? 'border-gray-200 bg-white hover:border-gray-300'
+                                : 'border-red-200 bg-red-50/60 hover:border-red-300'
+                            }`}
+                          >
+                            {!notif.read && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute left-0 top-0 h-full w-1 bg-red-500"
+                              />
+                            )}
+                            <div className="flex items-start gap-2.5">
+                              {/* Icon column — matched to the order type */}
+                              <img
+                                src={
+                                  notif.overdue!.orderType === 'delivery'
+                                    ? '/icons/delivery.png'
+                                    : notif.overdue!.orderType === 'takeaway'
+                                      ? '/icons/takeaway.png'
+                                      : '/icons/dine-in.png'
+                                }
+                                alt={notif.overdue!.orderType}
+                                className="flex-shrink-0 w-9 h-9 self-center mix-blend-multiply"
+                              />
+                              {/* Text column */}
+                              <div className="flex-1 min-w-0">
+                                {/* Layer 1: title + OVERDUE chip, timestamp pinned right */}
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {!notif.read && (
+                                      <span aria-hidden="true" className="flex-shrink-0 h-1.5 w-1.5 rounded-full bg-red-500" />
+                                    )}
+                                    <h4 className={`text-[11px] truncate ${notif.read ? 'font-semibold text-slate-700' : 'font-bold text-slate-900'}`}>{notif.title}</h4>
+                                    <span className={`flex-shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold ${notificationChipClass(notif.type)}`}>
+                                      {notificationTypeLabel(notif.type)}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                                    <span
+                                      className="text-[10px] font-medium text-gray-400 tabular-nums text-right"
+                                      title={new Date(notif.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                    >
+                                      {formatRelativeTime(notif.timestamp)}
+                                    </span>
+                                  </div>
+                                </div>
+                                {/* Layer 2: order identity — resolve the table from the LIVE order first */}
+                                {(() => {
+                                  const baseLabel = notif.invoiceLabel
+                                    ? notif.invoiceLabel.split(' • ')[0]
+                                    : `BP-${String(notif.overdue!.orderNumber).padStart(5, '0')}`;
+                                  const liveOrder = completedOrders.find(
+                                    (o) =>
+                                      o.orderNumber === notif.overdue!.orderNumber &&
+                                      o.createdAt === notif.overdue!.createdAt,
+                                  );
+                                  const label = invoiceLabelWithTable(
+                                    baseLabel,
+                                    liveOrder?.orderType ?? notif.overdue!.orderType,
+                                    (typeof liveOrder?.tableNumber === 'string'
+                                      ? liveOrder.tableNumber
+                                      : undefined) ?? notif.overdue!.tableNumber,
+                                  );
+                                  return (
+                                    <div className="mt-1 flex items-center gap-2 text-[10px] font-medium text-gray-400">
+                                      <span className="text-gray-500">{label}</span>
+                                    </div>
+                                  );
+                                })()}
+                                {/* Layer 3: action buttons — resolve (per order type) or dismiss */}
+                                <div className="mt-1.5 flex items-center gap-2">
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      resolveOverdueOrder(notif.id, notif.overdue!);
+                                    }}
+                                    className="px-2 py-1 rounded-md bg-green-600 text-white text-[10px] font-bold hover:bg-green-700 transition-colors"
+                                  >
+                                    Mark {overdueActionLabel(notif.overdue!.orderType)}
+                                  </button>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      cancelOverdueOrder(notif.id, notif.overdue!);
+                                    }}
+                                    className="px-2 py-1 rounded-md bg-white text-slate-700 text-[10px] font-bold border border-gray-300 hover:bg-gray-100 transition-colors"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button 
+                onClick={() => setShowHeldOrdersModal(true)}
+                className="flex items-center gap-1.5 h-10 px-2.5 bg-white text-black rounded-lg font-semibold text-xs border border-gray-200 shadow-sm transition-all duration-200 hover:bg-gray-50 hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 active:shadow-sm">
+                <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/pause-SEE5CZnCe3Sk9jjrfzePQ1pnD5jnzC.png" alt="Pause" className="w-3 h-3" />
+                Held Orders
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>
+              <p>View Paused /Held Orders</p>
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button 
+                onClick={() => setShowHistoryModal(true)}
+                className="flex items-center gap-1.5 h-10 px-2.5 bg-white text-black rounded-lg font-semibold text-xs border border-gray-200 shadow-sm transition-all duration-200 hover:bg-gray-50 hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 active:shadow-sm">
+                <img src="/history.png" alt="History" className="w-4 h-4" />
+                History
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>
+              <p>View Past Orders</p>
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <div className="relative" data-cashier-dropdown>
+                <button 
+                  onClick={() => setMenuDropdownOpen(!menuDropdownOpen)}
+                  className="flex items-center justify-center h-10 px-2 rounded-lg bg-white border border-gray-200 shadow-sm transition-all duration-200 hover:bg-gray-50 hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 active:shadow-sm"
+                >
+                  <svg className="w-4 h-4 text-black" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="5" r="2" />
+                    <circle cx="12" cy="12" r="2" />
+                    <circle cx="12" cy="19" r="2" />
+                  </svg>
+                </button>
+            
+                {menuDropdownOpen && (
+                  <div className="absolute right-2 mt-3 w-40 bg-white border border-gray-200 rounded-lg shadow-xl z-50 origin-top-right animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200">
+                    <div className="p-2">
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            onClick={() => {
+                              setMenuDropdownOpen(false);
+                              setShowAccessibilityModal(true);
+                            }}
+                            className="w-full flex items-center gap-3 px-4 py-2.5 text-gray-700 hover:bg-gray-100 rounded-lg transition-colors text-sm">
+                            <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 512 512" aria-hidden="true">
+                              <path d="M256 16a48 48 0 100 96 48 48 0 000-96zm181 121c-3-14-16-22-30-19l-89 20a205 205 0 01-124 0l-89-20c-14-3-27 5-30 19s5 27 19 30l90 20v53l-46 152c-4 14 4 28 18 32s28-4 32-18l45-135 45 135c4 14 18 22 32 18s22-18 18-32l-46-152v-53l90-20c14-3 22-16 19-30z" />
+                            </svg>
+                            Accessibility
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <p>Settings</p>
+                        </TooltipContent>
+                      </Tooltip>
+                      <div className="border-t border-gray-200 my-1"></div>
+                      <button 
+                        onClick={() => {
+                          resetToDefault();
+                          onLogout();
+                        }}
+                        className="w-full flex items-center gap-3 px-4 py-2.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors text-sm"
+                      >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                    <polyline points="16 17 21 12 16 7" />
+                    <line x1="21" y1="12" x2="9" y2="12" />
+                  </svg>
+                  Logout
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </TooltipTrigger>
+            <TooltipContent>
+              <p>Settings</p>
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      </header>
+
+      {/* MAIN CONTENT - Three Sections (stacks vertically on small screens, 3-across from lg up) */}
+      <div className="flex flex-col flex-1 gap-2 py-4 px-1 overflow-y-auto lg:flex-row lg:overflow-hidden lg:pr-4">
+      {/* LEFT SECTION - Product Grid */}
+      <div className="flex-1 min-h-[55vh] lg:min-h-0 flex flex-col bg-white rounded-lg border border-gray-200 overflow-hidden">
+        {/* Search Bar */}
+        <div className="p-3">
+          <div className="flex gap-1.5 mb-3 items-center border border-gray-300 px-3 py-2 focus-within:ring-1 focus-within:ring-black rounded-lg">
+            <Search className="w-4 h-4 text-gray-400" />
+            <input 
+              type="text" 
+              placeholder="Search products... (Press '/' to focus)"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="flex-1 text-sm focus:outline-none bg-transparent"
+            />
+          </div>
+
+          {/* Category Tabs with Horizontal Scroll */}
+          <div className="flex items-center gap-2">
+            {/* Left Arrow Button */}
+            <button
+              onClick={() => scrollCategories('left')}
+              className="flex-shrink-0 w-8 h-8 rounded-lg bg-black hover:bg-gray-900 border border-black shadow-sm flex items-center justify-center transition-all hover:shadow-md active:scale-95"
+            >
+              <ChevronLeft className="w-4 h-4 text-white" />
+            </button>
+
+            {/* Scrollable Container */}
+            <div 
+              ref={categoryScrollRef}
+              className="overflow-x-auto flex gap-2 scrollbar-hide flex-1"
+              style={{ scrollBehavior: 'smooth', scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+            >
+              {categories.map((cat) => (
+                <button
+                  key={cat}
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`px-3 py-2 text-xs font-medium whitespace-nowrap transition-all flex-shrink-0 border rounded-lg ${
+                    selectedCategory === cat
+                      ? 'bg-black text-white border-black shadow-md'
+                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 hover:border-gray-400'
+                  }`}
+                >
+                  {cat === 'Deals' ? '% ' + cat : cat}
+                </button>
+              ))}
+            </div>
+
+            {/* Right Arrow Button */}
+            <button
+              onClick={() => scrollCategories('right')}
+              className="flex-shrink-0 w-8 h-8 rounded-lg bg-black hover:bg-gray-900 border border-black shadow-sm flex items-center justify-center transition-all hover:shadow-md active:scale-95"
+            >
+              <ChevronRight className="w-4 h-4 text-white" />
+            </button>
+          </div>
+        </div>
+
+            {/* Products Grid */}
+            <div className="flex-1 overflow-y-auto p-3 scrollbar-hide" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+          <div className="grid gap-x-[7px] gap-y-11 pt-12" style={{ gridTemplateColumns: `repeat(${productColumns}, minmax(0, 1fr))` }}>
+            {filteredProducts.map((product) => (
+              <button
+                key={product.id}
+                onClick={() => handleProductClick(product)}
+                className="group relative text-white text-left transition-transform duration-300 ease-out scale-[0.98] active:translate-y-0 active:scale-[0.93]"
+                >
+                {/* Black card with sloped top and rounded corners */}
+                <div className="relative h-[9.5rem]">
+                  <svg
+                    viewBox="0 0 200 160"
+                    preserveAspectRatio="none"
+                    className="absolute inset-0 h-full w-full drop-shadow-[0_12px_34px_rgba(0,0,0,0.22)]"
+                  >
+                    <defs>
+                      <linearGradient id={`card-grad-${product.id}`} x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#232323" />
+                        <stop offset="55%" stopColor="#161616" />
+                        <stop offset="100%" stopColor="#0c0c0c" />
+                      </linearGradient>
+                    </defs>
+                    <path
+                      d="M 8.2,18.35 L 191.8,45.99 Q 200,47.2 200,62.2 L 200,145 Q 200,160 191.8,160 L 8.2,160 Q 0,160 0,145 L 0,32 Q 0,17 8.2,18.35 Z"
+                      fill={`url(#card-grad-${product.id})`}
+                      stroke="rgba(255,255,255,0.08)"
+                      strokeWidth="1"
+                    />
+                  </svg>
+                  <img
+                    src={product.image ?? `/products/p${product.id}.png?v=11`}
+                    alt={product.name}
+                    onError={(e) => {
+                      // Deals created in admin have no bundled image; fall back
+                      // to a generic deal image instead of showing a broken one.
+                      const img = e.currentTarget;
+                      if (product.category === 'deals' && !img.dataset.fallback) {
+                        img.dataset.fallback = '1';
+                        img.src = '/products/p41.png?v=11';
+                      }
+                    }}
+                    className={`pointer-events-none absolute object-contain drop-shadow-[0_10px_20px_rgba(0,0,0,0.35)] ${
+                      product.id === 40
+                        ? '-left-[1.5rem] -top-[3.9rem] h-[10rem] w-[10rem]'
+                        : product.category === 'deals'
+                          ? 'left-[0.5rem] -top-[3.15rem] h-[8.6rem] w-[8.6rem]'
+                          : 'left-0 -top-[3.15rem] h-[8.6rem] w-[8.6rem]'
+                    }`}
+                  />
+                  {/* Name + description grouped in one container */}
+                  <div className="absolute bottom-3 left-3 right-[44px] flex flex-col gap-1">
+                    {/* Sub-div: product name */}
+                    <div className="flex items-center h-[18px]">
+                    <span
+                      className={`w-full truncate text-[13.5px] font-bold leading-tight tracking-tight text-white ${
+                        product.name === 'Malai boti' ? '-mt-1' : ''
+                      }`}
+                    >
+                      {product.name}
+                    </span>
+                    </div>
+                    {/* Sub-div: description */}
+                  <div className="flex h-[30px]">
+                    <span className="text-[10px] leading-snug text-white/55 line-clamp-2 text-pretty">
+                        {product.description ?? ''}
+                      </span>
+                    </div>
+                  </div>
+                  {/* Price bubble + bag icon grouped in one container */}
+                  <div className="absolute bottom-1 right-1 flex flex-col items-center gap-1">
+                    {/* Sub-div: price speech bubble */}
+                    <div className="relative">
+                      <div className="rounded-[3px] bg-white px-2 py-[3px] text-[10px] font-bold tracking-tight text-neutral-900 whitespace-nowrap shadow-[0_2px_8px_rgba(0,0,0,0.45)]">
+                        Rs {product.price}
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="absolute -bottom-[3px] left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 rounded-[2px] bg-white"
+                      />
+                    </div>
+                    {/* Sub-div: bag icon */}
+                    <div>
+                      <img
+                        src="/products/cart-bag.png"
+                        alt=""
+                        aria-hidden="true"
+                        className="pointer-events-none h-10 w-10 object-contain"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* MIDDLE SECTION - Order Management */}
+        <div className="w-full shrink-0 lg:w-[335px] lg:h-full bg-white rounded-lg border border-gray-200 flex flex-col overflow-hidden">
+        {/* Order Type Selection */}
+        <div className="p-3 flex gap-2">
+          {(['dine-in', 'takeaway', 'delivery'] as const).map((type) => (
+            <button
+              key={type}
+              onClick={() => {
+                updateOrder({ orderType: type });
+                updatePreference(type);
+              }}
+              style={{ fontSize: '11.7px' }}
+              className={`flex-1 px-3 py-2 font-semibold transition-colors flex items-center justify-center rounded-lg ${
+                unifiedOrder.orderType === type
+                  ? 'bg-black text-white hover:bg-gray-900'
+                  : 'text-gray-700 bg-white border border-gray-300 hover:border-gray-400 hover:bg-gray-50'
+              }`}
+            >
+              {type === 'dine-in' ? 'Dine In' : type === 'takeaway' ? 'Takeaway' : 'Delivery'}
+            </button>
+          ))}
+        </div>
+
+        {/* Customer Name & Delivery Fee / Waiter Name */}
+        <div className="space-y-2 p-3 -mt-1 mb-[18px] h-[130px]">
+          {/* Dine-In Controls */}
+          {unifiedOrder.orderType === 'dine-in' && (
+            <div className="flex flex-col gap-2.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">Waiter Name</label>
+                  <FloatingSelect
+                    value={unifiedOrder.waiterName || ''}
+                    placeholder="Select Waiter"
+                    clearLabel="Select Waiter"
+                    emptyMessage="No waiters configured."
+                    size="sm"
+                    hideCheck
+                    hideChevron
+                    weightless
+                    options={waiters.map((waiter) => ({ value: waiter, label: waiter }))}
+                    onChange={(val) => updateOrder({ waiterName: val })}
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">Table Number</label>
+                  <FloatingSelect
+                    value={unifiedOrder.tableNumber || ''}
+                    placeholder="Choose table"
+                    clearLabel="Choose table"
+                    hideCheck
+                    hideChevron
+                    weightless
+                    emptyMessage="No tables configured. Add tables in Admin → Tables."
+                    options={dineInTables.map((table) => {
+                      const isOccupied = heldOrders.some(order => order.tableNumber === table.name);
+                      return {
+                        value: table.name,
+                        label: table.name,
+                        meta: `${table.area} · ${table.seats} seats`,
+                        disabled: isOccupied,
+                        tag: isOccupied ? 'On Hold' : undefined,
+                      };
+                    })}
+                    onChange={(val) => updateOrder({ tableNumber: val })}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">Customer Phone</label>
+                <div className="relative">
+                  <input 
+                    type="tel" 
+                    value={unifiedOrder.dineInPhone || ''}
+                    onChange={(e) => handlePhoneInputChange(e.target.value, 'dine-in')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const ph = (e.currentTarget.value || '').trim();
+                        if (ph.length >= 3) {
+                          e.preventDefault();
+                          const c = findCustomerByPhone(ph);
+                          if (c) setDrawerCustomer(c);
+                          setShowCustomerDrawer(true);
+                        }
+                      }
+                    }}
+                    onFocus={() => {
+                      if ((unifiedOrder.dineInPhone || '').trim().length >= 3) {
+                        handlePhoneInputChange(unifiedOrder.dineInPhone || '', 'dine-in');
+                      }
+                    }}
+                    placeholder="Enter phone"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors"
+                  />
+                  {showCustomerDropdown && customerSuggestions.length > 0 && (
+                    <div
+                      ref={customerDropdownRef}
+                      className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl"
+                    >
+                      {customerSuggestions.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleSelectCustomer(c, 'dine-in');
+                          }}
+                          onClick={() => handleSelectCustomer(c, 'dine-in')}
+                          className="flex w-full items-center px-3 py-2 text-left text-xs font-bold text-gray-900 transition-colors hover:bg-gray-100 cursor-pointer"
+                        >
+                          {c.phone}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Delivery Controls */}
+          {unifiedOrder.orderType === 'delivery' && (
+            <div className="flex flex-col gap-2.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">Rider Name</label>
+                  <FloatingSelect
+                    value={unifiedOrder.riderName || ''}
+                    placeholder="Select Rider"
+                    clearLabel="Select Rider"
+                    emptyMessage="No riders configured."
+                    size="sm"
+                    hideCheck
+                    hideChevron
+                    weightless
+                    options={riders.map((rider) => ({ value: rider, label: rider }))}
+                    onChange={(val) => updateOrder({ riderName: val })}
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">Delivery Fee</label>
+                  <input 
+                    type="text" 
+                    value={unifiedOrder.deliveryFee}
+                    onChange={(e) => updateOrder({ deliveryFee: e.target.value })}
+                    placeholder="0"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-gray-600 block uppercase text-[10px] mb-1.5">Customer Phone</label>
+                  <div className="relative">
+                    <input 
+                      type="text" 
+                      placeholder="Enter phone"
+                      value={unifiedOrder.deliveryPhone}
+                      onChange={(e) => handlePhoneInputChange(e.target.value, 'delivery')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          const ph = (e.currentTarget.value || '').trim();
+                          if (ph.length >= 3) {
+                            e.preventDefault();
+                            const c = findCustomerByPhone(ph);
+                            if (c) setDrawerCustomer(c);
+                            setShowCustomerDrawer(true);
+                          }
+                        }
+                      }}
+                      onFocus={() => {
+                        if ((unifiedOrder.deliveryPhone || '').trim().length >= 3) {
+                          handlePhoneInputChange(unifiedOrder.deliveryPhone || '', 'delivery');
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors"
+                    />
+                    {showCustomerDropdown && customerSuggestions.length > 0 && (
+                      <div
+                        ref={customerDropdownRef}
+                        className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl"
+                      >
+                        {customerSuggestions.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectCustomer(c, 'delivery');
+                            }}
+                            onClick={() => handleSelectCustomer(c, 'delivery')}
+                            className="flex w-full items-center px-3 py-2 text-left text-xs font-bold text-gray-900 transition-colors hover:bg-gray-100 cursor-pointer"
+                          >
+                            {c.phone}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="font-semibold text-gray-600 block uppercase text-[10px] mb-1.5">Delivery Address</label>
+                  <input 
+                    type="text" 
+                    placeholder="Delivery address"
+                    value={unifiedOrder.deliveryAddress}
+                    onChange={(e) => updateOrder({ deliveryAddress: e.target.value })}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Takeaway Controls */}
+          {unifiedOrder.orderType === 'takeaway' && (
+            <div className="flex flex-col gap-2.5">
+              <div>
+                <label className="font-semibold text-gray-600 block uppercase text-[10px] mb-1.5">Customer Phone</label>
+                <div className="relative">
+                  <input 
+                    type="text" 
+                    placeholder="Enter phone"
+                    value={unifiedOrder.takeawayPhone}
+                    onChange={(e) => handlePhoneInputChange(e.target.value, 'takeaway')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const ph = (e.currentTarget.value || '').trim();
+                        if (ph.length >= 3) {
+                          e.preventDefault();
+                          const c = findCustomerByPhone(ph);
+                          if (c) setDrawerCustomer(c);
+                          setShowCustomerDrawer(true);
+                        }
+                      }
+                    }}
+                    onFocus={() => {
+                      if ((unifiedOrder.takeawayPhone || '').trim().length >= 3) {
+                        handlePhoneInputChange(unifiedOrder.takeawayPhone || '', 'takeaway');
+                      }
+                    }}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors"
+                  />
+                  {showCustomerDropdown && customerSuggestions.length > 0 && (
+                    <div
+                      ref={customerDropdownRef}
+                      className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl"
+                    >
+                      {customerSuggestions.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleSelectCustomer(c, 'takeaway');
+                          }}
+                          onClick={() => handleSelectCustomer(c, 'takeaway')}
+                          className="flex w-full items-center px-3 py-2 text-left text-xs font-bold text-gray-900 transition-colors hover:bg-gray-100 cursor-pointer"
+                        >
+                          {c.phone}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-gray-600 block uppercase text-[10px] mb-1.5">Address (Optional)</label>
+                <input 
+                  type="text" 
+                  placeholder="Takeaway address"
+                  value={unifiedOrder.takeawayAddress}
+                  onChange={(e) => updateOrder({ takeawayAddress: e.target.value })}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Current Order */}
+        <div className="flex-1 flex flex-col overflow-y-auto">
+          <div className="flex items-center justify-between mb-3 border-t-2 border-b-2 border-black px-4 py-2 w-full">
+            <div className="flex items-center gap-2">
+              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/BCart-HtTIC7DEBxHkifZROvV3DeCzygdjyQ.png" alt="Order" className="w-8 h-8" />
+              <div>
+                <h3 className="font-semibold text-[10px] text-gray-900">Current Order</h3>
+                <p className="text-gray-600 text-[10px]">{unifiedOrder.orderItems.length} items</p>
+              </div>
+            </div>
+            <div className="flex gap-0.5">
+              <button 
+                onClick={() => {
+                  if (unifiedOrder.orderItems.length > 0) {
+                    // If this cart was already live-mirrored, holding it reuses
+                    // the number the mirror consumed and pulls the draft off the
+                    // live board (a held ticket is parked, not live).
+                    const heldDraft = liveDraftRef.current;
+                    // Identity for the held ticket: reuse the live-mirrored
+                    // draft's if it had one, otherwise derive the next from the
+                    // persisted store. Either way the number/token are carried
+                    // onto the held record so recall → pay reuses them and
+                    // `nextOrderIdentity` counts them while parked.
+                    const heldIdentity = heldDraft
+                      ? { orderNumber: heldDraft.orderNumber, tokenNumber: heldDraft.tokenNumber, businessDate: heldDraft.businessDate }
+                      : nextOrderIdentity(completedOrders, heldOrders);
+                    const heldNumber = heldIdentity.orderNumber;
+                    // Save the COMPLETE unified order state, including all customer info and settings
+                    const heldInvoiceLabel = `BP-${String(heldNumber).padStart(5, '0')}`;
+                    const newHeldOrder = {
+                      id: `order_${Date.now()}`,
+                      ...unifiedOrder,  // Spread entire unified order state to preserve all fields
+                      type: unifiedOrder.orderType === 'dine-in' ? 'Dine-in' : unifiedOrder.orderType === 'takeaway' ? 'Takeaway' : 'Delivery',
+                      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                      createdAt: Date.now(),
+                      // Hold metadata read by the admin "Held Orders" screen.
+                      heldAt: Date.now(),
+                      heldBy: operatorName,
+                      total: subtotal - (unifiedOrder.discount ? (unifiedOrder.discount.type === 'percentage' ? (subtotal * unifiedOrder.discount.value) / 100 : unifiedOrder.discount.value) : 0),
+                      subtotal: subtotal,
+                      discountAmount: discountAmount,
+                      invoiceLabel: heldInvoiceLabel,
+                      // Preserve the ticket's number/token across the hold.
+                      tokenNumber: heldIdentity.tokenNumber,
+                      businessDate: heldIdentity.businessDate,
+                    };
+                    setHeldOrders([newHeldOrder, ...heldOrders]);
+                    addNotification('hold', 'Order Held', `${newHeldOrder.type} order with ${unifiedOrder.orderItems.length} ${unifiedOrder.orderItems.length === 1 ? 'item' : 'items'} placed on hold.`, undefined, invoiceLabelWithTable(heldInvoiceLabel, unifiedOrder.orderType, unifiedOrder.tableNumber));
+                    // A held ticket keeps its number/token on its `invoiceLabel`
+                    // + fields (set above), so the sequence stays continuous
+                    // without any volatile counter. If the cart was live-
+                    // mirrored, pull that draft off the live board — a held
+                    // ticket is parked, not live.
+                    if (heldDraft) {
+                      setCompletedOrders((prev) =>
+                        prev.filter(
+                          (o) =>
+                            !(
+                              o.orderNumber === heldDraft.orderNumber &&
+                              o.createdAt === heldDraft.createdAt &&
+                              o.status === 'UNPAID'
+                            ),
+                        ),
+                      );
+                      liveDraftRef.current = null;
+                    }
+                    // Reset entire order state after holding
+                    resetOrder();
+                  }
+                }}
+                className="p-1.5 hover:p-2 hover:bg-gray-100 active:bg-gray-200 rounded-lg transition-all duration-200 ease-in-out h-8 w-8 flex items-center justify-center">
+                <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/pause-SEE5CZnCe3Sk9jjrfzePQ1pnD5jnzC.png" alt="Pause" className="w-3 h-3" />
+              </button>
+              <button 
+                onClick={() => setShowDiscountModal(true)}
+                className="p-1.5 hover:p-2 hover:bg-gray-100 active:bg-gray-200 rounded-lg transition-all duration-200 ease-in-out h-8 w-8 flex items-center justify-center">
+                <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/discount-tUACjIrq9OaTSF7tDHt5gs76iAO6bo.png" alt="Discount" className="w-3 h-3" />
+              </button>
+<button
+  onClick={() => {
+    const clearedCount = unifiedOrder.orderItems.length;
+    // Clear items but PRESERVE discount and delivery fee - they're sticky properties
+    updateOrder({ orderItems: [] });
+    // Reset live draft identity so next order gets a fresh invoice/token
+    liveDraftRef.current = null;
+    if (clearedCount > 0) {
+      addNotification('clear', 'Order Cleared', `${clearedCount} ${clearedCount === 1 ? 'item' : 'items'} removed from the current order.`);
+    }
+  }}
+  className="p-1 rounded-lg hover:opacity-75 transition-opacity">
+  <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="Delete" className="w-4 h-4" />
+</button>
+            </div>
+          </div>
+
+          <div className="space-y-2 overflow-y-auto px-4 flex flex-col scrollbar-hide pb-4" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none', minHeight: '0', flex: '1 1 auto' }}>
+            {unifiedOrder.orderItems.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-full py-8">
+                <div className="mb-3">
+                  <img 
+                    src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/BCart-6cD662N67v6g4wRnTMoExqnhbk3Wcm.png"
+                    alt="Shopping bag"
+                    className="w-12 h-12"
+                    style={{ filter: 'grayscale(100%) opacity(0.5)' }}
+                  />
+                </div>
+                <p className="text-[11px] font-medium text-gray-700">No items yet</p>
+                <p className="text-[10px] text-gray-400 mt-1">Tap products to add them here</p>
+              </div>
+            ) : (
+              unifiedOrder.orderItems.map((item) => (
+                <div key={item.id} className={`w-full border border-gray-300 ${expandedNoteItemId === item.id ? 'rounded-t-lg rounded-b-lg' : 'rounded-lg'} overflow-hidden flex-shrink-0`}>
+                  <div className="w-full p-3 flex items-end gap-3 relative">
+                    <div className="w-12 h-12 rounded-lg flex-shrink-0 self-center">
+                      <img
+                        src={`/products/p${item.id.split('-')[0]}.png?v=11`}
+                        alt={item.name}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                    
+  <div className="flex-1 min-w-0 space-y-0">
+  <h4 className="font-semibold text-black" style={{ fontSize: '10px' }}>{item.name}</h4>
+  {item.category && (
+  <p className="text-gray-500 capitalize" style={{ fontSize: '9px' }}>{item.category}</p>
+  )}
+  <p className="font-semibold text-black" style={{ fontSize: '10px' }}>Rs {item.price}</p>
+  </div>
+
+                    <div className="absolute top-2 right-2 flex items-center gap-1">
+                      <button 
+                        onClick={() => setExpandedNoteItemId(expandedNoteItemId === item.id ? null : item.id)}
+                        className="p-1 hover:bg-gray-200 rounded-lg"
+                      >
+                        <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/notes-jpgg5p4v7voVb5jbolDX9QjtLBq1uM.png" alt="Notes" className="w-4 h-4" />
+                      </button>
+                      <button 
+                        onClick={() => removeFromOrder(item.id)}
+                        className="p-1 hover:bg-gray-200 rounded-lg"
+                      >
+                <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="Delete" className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <button 
+                      onClick={() => updateQuantity(item.id, -1)}
+                      className="bg-black text-white hover:bg-gray-800 w-5 h-5 flex items-center justify-center rounded-lg"
+                      style={{ fontSize: '12px' }}
+                    >
+                      −
+                    </button>
+                    <span className="w-6 text-center font-semibold" style={{ fontSize: '11px' }}>{String(item.quantity).padStart(2, '0')}</span>
+                    <button 
+                      onClick={() => updateQuantity(item.id, 1)}
+                      className="bg-black text-white hover:bg-gray-800 w-5 h-5 flex items-center justify-center rounded-lg"
+                      style={{ fontSize: '12px' }}
+                    >
+                      +
+                    </button>
+                  </div>
+
+                  {expandedNoteItemId === item.id && (
+                    <div className="w-full p-3 bg-white flex gap-2 rounded-b-lg">
+                      <input
+                        type="text"
+                        placeholder="e.g. no onions, extra sauce"
+                        value={itemNotes[item.id] || ''}
+                        onChange={(e) => setItemNotes({ ...itemNotes, [item.id]: e.target.value })}
+                        className="flex-1 border border-gray-300 px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-gray-400 rounded-lg"
+                      />
+                      <button
+                        onClick={() => setExpandedNoteItemId(null)}
+                        className="bg-black text-white hover:bg-gray-800 px-3 py-1 rounded-lg text-xs font-semibold"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Totals Section */}
+        <div className="border-t border-gray-200" style={{ borderTopWidth: '0.5px' }}>
+          <div className="p-1.5 space-y-1">
+            <div className="space-y-0.5">
+              <div className="flex justify-between text-gray-600 font-semibold" style={{ fontSize: '10px' }}>
+                <span>Subtotal</span>
+                <span>Rs {subtotal.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between text-gray-600 font-semibold" style={{ fontSize: '10px' }}>
+                <span>GST (0%)</span>
+                <span>Rs 0</span>
+              </div>
+              {creditBalance > 0 && (
+                <div className="flex justify-between text-gray-600 font-semibold" style={{ fontSize: '10px' }}>
+                  <span>Credit</span>
+                  <span>Rs {creditBalance.toFixed(2)}</span>
+                </div>
+              )}
+              {unifiedOrder.discount && (
+                <div className="flex justify-between text-green-600 font-semibold" style={{ fontSize: '10px' }}>
+                  <span>Discount {unifiedOrder.discount.type === 'percentage' ? `(${unifiedOrder.discount.value}%)` : ''}</span>
+                  <span>- Rs {discountAmount.toFixed(2)}</span>
+                </div>
+              )}
+            </div>
+            <div className="border-t border-black" style={{ borderTopWidth: '0.5px', marginLeft: '-6px', marginRight: '-6px', paddingLeft: '6px', paddingRight: '6px' }}>
+              <div className="flex justify-between font-black text-black uppercase p-1.5 w-full" style={{ fontSize: '11px' }}>
+                <span>Total</span>
+                <span>Rs {total}</span>
+              </div>
+            </div>
+
+{/* Action Buttons — the cart live-mirrors onto the Live Orders board
+                automatically (no manual "Send to Kitchen"), so Proceed to Payment
+                is the only action and spans the row. */}
+            <div className="flex gap-2">
+              <button
+                onClick={() => {
+                  // Validate dine-in requirements
+                  if (unifiedOrder.orderType === 'dine-in' && (!unifiedOrder.waiterName || !unifiedOrder.tableNumber)) {
+                    alert('Please select waiter and table number for dine-in orders');
+                    return;
+                  }
+                  // Validate delivery requirements
+                  if (unifiedOrder.orderType === 'delivery' && (!unifiedOrder.riderName || !unifiedOrder.deliveryPhone || !unifiedOrder.deliveryAddress)) {
+                    alert('Please select rider, enter phone number and address for delivery orders');
+                    return;
+                  }
+                  if (unifiedOrder.orderItems.length > 0 && total > 0) {
+                    // INVENTORY GUARD — only block when a recipe IS defined for a
+                    // product but stock is insufficient. Products with no recipe
+                    // pass through freely (recipe linking is optional per product).
+                    const guardOrder = {
+                      id: 'guard-preview',
+                      items: unifiedOrder.orderItems.map((item) => ({
+                        productName: item.productName,
+                        name: item.name,
+                        variant: item.variant,
+                        quantity: item.quantity,
+                        isDeal: !!(item.dealItems && item.dealItems.length > 0),
+                        dealComponents: item.dealComponents,
+                      })),
+                    };
+                    const guardPreview = previewSaleDeduction(guardOrder);
+                    // Lock the sale unless EVERY recipe ingredient's exact
+                    // quantity is covered by stock. Missing recipe first, then
+                    // any single short ingredient blocks Proceed to Payment.
+                    if (guardPreview.hasMissingRecipe) {
+                      blockSale('recipe', guardPreview.missingRecipes.map((m) => m.name));
+                      return;
+                    }
+                    if (guardPreview.hasShortage) {
+                      blockSale(
+                        'stock',
+                        guardPreview.shortages.map((s) => `${s.itemName} — short by ${s.shortBy.toFixed(2)} ${s.unit}`),
+                      );
+                      return;
+                    }
+                    // Clear previous payment state
+                    setPaymentMethod('cash');
+                    setCashReceived('');
+                    setSplitCash('');
+                    setSplitOnline('');
+                    setSplitCard('');
+                    setCreditBalance(0);
+                    setShowPaymentModal(true);
+                  }
+                }}
+                disabled={unifiedOrder.orderItems.length === 0 || total <= 0 || guardBlocked || (unifiedOrder.orderType === 'dine-in' && (!unifiedOrder.waiterName || !unifiedOrder.tableNumber)) || (unifiedOrder.orderType === 'delivery' && (!unifiedOrder.riderName || !unifiedOrder.deliveryPhone || !unifiedOrder.deliveryAddress))}
+                className={`flex-1 py-2 rounded-lg font-semibold transition-colors ${
+                  unifiedOrder.orderItems.length === 0 || total <= 0 || guardBlocked || (unifiedOrder.orderType === 'dine-in' && (!unifiedOrder.waiterName || !unifiedOrder.tableNumber)) || (unifiedOrder.orderType === 'delivery' && (!unifiedOrder.riderName || !unifiedOrder.deliveryPhone || !unifiedOrder.deliveryAddress))
+                    ? 'bg-gray-400 text-gray-600 cursor-not-allowed'
+                    : 'bg-black text-white hover:bg-gray-900'
+                }`} 
+                style={{ fontSize: '13px' }}
+              >
+                Proceed to Payment
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* RIGHT SECTION - Receipt/Invoice */}
+        <div className="w-full shrink-0 lg:w-[335px] bg-white rounded-lg border border-gray-200 flex flex-col relative">
+        {selectedHistoryOrder && (
+          <button
+            onClick={() => setSelectedHistoryOrder(null)}
+            className="absolute top-2 right-2 z-10 p-1 hover:bg-gray-200 rounded-lg transition-colors"
+            title="Close order details"
+          >
+            <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/cross-OaIvggShPVCWZ4opBH0xKaiQQPJOkG.png" alt="Close" className="w-4 h-4" />
+          </button>
+        )}
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto scrollbar-hide" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+          {/* Store Branding */}
+        <div className="p-2 text-center border-b-2 border-black mx-2 mt-2 px-2">
+          <div className="mb-1">
+            <Image
+              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/bro%20food-lpfl4fSz3d69nbbkHys7noMoXxbSvE.png"
+              alt="Logo"
+              width={40}
+              height={40}
+              className="mx-auto"
+            />
+          </div>
+          <h2 className="font-bold text-[10px]">BROTHERS FOOD</h2>
+          <p className="text-[10px] text-black">&quot;Halal Affordable Quality&quot;</p>
+        </div>
+
+        {/* Invoice Header Section - Shows the displayed order (history or just-completed) OR the live order being built */}
+        {displayOrder ? (
+          // Show displayed order details
+          <div className="p-2 border-b-2 border-black mb-0.5 mt-1 mx-2">
+            <div className="text-[11px] space-y-1 font-semibold">
+              <div className="flex justify-between">
+                <span>Invoice #</span>
+                <span className="font-semibold tabular-nums">
+                  {`BP-${String(displayOrder.orderNumber).padStart(5, '0')}`}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Date</span>
+                <span className="font-semibold tabular-nums">
+                  {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Time</span>
+                <span className="font-semibold tabular-nums">
+                  {new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Status</span>
+                <span className="font-semibold tabular-nums">
+                  {displayOrder.status}
+                </span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          // Show current order being built details
+          <div className="p-2 border-b-2 border-black mb-0.5 mt-1 mx-2">
+            <div className="text-[11px] space-y-1 font-semibold">
+              <div className="flex justify-between">
+                <span>Invoice #</span>
+                <span className="font-semibold tabular-nums">
+                  {`BP-${String(previewIdentity.orderNumber).padStart(5, '0')}`}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Date</span>
+                <span className="font-semibold tabular-nums">
+                  {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Time</span>
+                <span className="font-semibold tabular-nums">
+                  {new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Status</span>
+                <span className="font-semibold tabular-nums">
+                  {unifiedOrder.orderItems.length > 0 ? 'UNPAID' : 'IDLE'}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Token Number - Shows current order token or history order token if selected */}
+        <div className="border-b-2 border-black mb-0.5 mx-2">
+          <div className="p-1 text-center pb-1 pt-1">
+            <p className="text-[11px] text-black font-semibold mb-0">TOKEN NUMBER</p>
+            <p className="text-[11px] font-bold">
+              {String(displayOrder ? displayOrder.tokenNumber : previewIdentity.tokenNumber).padStart(2, '0')}
+            </p>
+          </div>
+        </div>
+        {/* Order Type & Customer Info - Shows the displayed order or the live order being built */}
+        {displayOrder ? (
+          <div className="p-2 mx-2 space-y-1 border-b-2 border-black">
+            <div className="flex justify-between text-[11px] text-black font-semibold">
+              <span>Type: {displayOrder.orderType === 'dine-in' ? 'Dine In' : displayOrder.orderType === 'takeaway' ? 'Takeaway' : 'Delivery'}</span>
+              {displayOrder.orderType === 'delivery' && (
+                <span>Rider: {displayOrder.riderName || '-'}</span>
+              )}
+              {displayOrder.orderType === 'dine-in' && (
+                <span>Table # {displayOrder.tableNumber ? String(displayOrder.tableNumber.replace(/\D/g, '')).padStart(2, '0') : '-'}</span>
+              )}
+            </div>
+            {displayOrder.orderType === 'dine-in' && (
+              <div className="flex justify-between text-[11px] text-black font-semibold">
+                <span>Waiter: {displayOrder.waiterName || '-'}</span>
+                {(displayOrder.customerName || displayOrder.dineInPhone) && (
+                  <span>Customer: {displayOrder.dineInPhone ? `...${displayOrder.dineInPhone.slice(-4)}` : displayOrder.customerName}</span>
+                )}
+              </div>
+            )}
+            {displayOrder.orderType === 'delivery' && (
+              <div className="flex justify-between text-[11px] text-black font-semibold">
+                <span>Address: {displayOrder.deliveryAddress || '-'}</span>
+                <span>Ph No: {displayOrder.deliveryPhone || '-'}</span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="p-2 mx-2 space-y-1 border-b-2 border-black">
+            <div className="flex justify-between text-[11px] text-black font-semibold">
+              <span>Type: {unifiedOrder.orderType === 'dine-in' ? 'Dine In' : unifiedOrder.orderType === 'takeaway' ? 'Takeaway' : 'Delivery'}</span>
+              <span>{unifiedOrder.orderType === 'delivery' ? `Rider : ${unifiedOrder.riderName}` : unifiedOrder.orderType === 'dine-in' ? `Table # ${unifiedOrder.tableNumber ? String(unifiedOrder.tableNumber.replace(/\D/g, '')).padStart(2, '0') : '-'}` : `Customer: ${unifiedOrder.takeawayPhone ? (unifiedOrder.takeawayPhone.length >= 4 ? `...${unifiedOrder.takeawayPhone.slice(-4)}` : unifiedOrder.takeawayPhone) : '-'}`}</span>
+            </div>
+            {unifiedOrder.orderType === 'delivery' && (
+              <div className="flex justify-between text-[11px] text-black font-semibold">
+                <span>Address: {unifiedOrder.deliveryAddress || '-'}</span>
+                <span>Ph No: {unifiedOrder.deliveryPhone || '-'}</span>
+              </div>
+            )}
+            {unifiedOrder.orderType === 'takeaway' && unifiedOrder.takeawayPhone && (
+              <div className="flex justify-between text-[11px] text-black font-semibold">
+                <span>Ph No: {unifiedOrder.takeawayPhone}</span>
+                {unifiedOrder.takeawayAddress && <span>Address: {unifiedOrder.takeawayAddress}</span>}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Product Header */}
+        <div className="p-2 border-b-2 border-black mx-2">
+          <div className="text-[11px] font-semibold text-black grid gap-1" style={{ gridTemplateColumns: '2fr 0.5fr 0.75fr 0.75fr' }}>
+            <span>PRODUCT</span>
+            <span className="text-center">QTY</span>
+            <span className="text-center">RATE</span>
+            <span className="text-right">TOTAL</span>
+          </div>
+        </div>
+
+        {/* Product Items - Show ONLY the displayed order OR the live order being built, never both */}
+        {displayOrder ? (
+          // Show displayed order items
+          displayOrder.items && displayOrder.items.length > 0 ? (
+            <div className="border-b-2 border-black flex-1 overflow-y-auto mx-2">
+              {displayOrder.items.map((item, index) => (
+                <div key={item.id}>
+                  <div className={`py-1 px-2 ${index < displayOrder.items.length - 1 ? 'border-b-2 border-black' : ''}`}>
+                    <div className="text-[11px] font-semibold grid gap-1" style={{ gridTemplateColumns: '2fr 0.5fr 0.75fr 0.75fr' }}>
+                      <span className="font-semibold">{item.name}</span>
+                      <span className="text-center font-semibold">{item.quantity}</span>
+                      <span className="text-center font-semibold">Rs{item.price}</span>
+                      <span className="text-right font-semibold">Rs{item.total}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null
+        ) : (
+          // Show current order items
+          unifiedOrder.orderItems.length > 0 ? (
+            <div className="space-y-0 mb-2 mx-2">
+              {unifiedOrder.orderItems.map((item, index) => (
+                <div key={item.id}>
+                  <div className={`py-1 px-2 ${index < unifiedOrder.orderItems.length - 1 ? 'border-b-2 border-black' : ''}`}>
+                    <div className="text-[11px] font-semibold grid gap-1" style={{ gridTemplateColumns: '2fr 0.5fr 0.75fr 0.75fr' }}>
+                      <span className="font-semibold">{item.name}</span>
+                      <span className="text-center font-semibold">{item.quantity}</span>
+                      <span className="text-center font-semibold">Rs{item.price}</span>
+                      <span className="text-right font-semibold">Rs{item.total}</span>
+                    </div>
+                    {itemNotes[item.id] && (
+                      <div className="text-[11px] text-gray-600 mt-0.5">
+                        Notes({itemNotes[item.id]})
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null
+        )}
+
+        {/* Subtotal - Show ONLY for the displayed order or the live order being built */}
+        {displayOrder && displayOrder.items && displayOrder.items.length > 0 ? (
+          <div className="py-0.5 px-2 mx-2 space-y-1">
+            <div className="text-[11px] font-semibold flex justify-between">
+              <span>Subtotal</span>
+              <span>Rs {Math.floor(displayOrder.subtotal)}</span>
+            </div>
+          </div>
+        ) : isBuildingOrder && unifiedOrder.orderItems.length > 0 ? (
+          <div className="py-0.5 px-2 mx-2 border-t-2 border-black">
+            <div className="text-[11px] font-semibold flex justify-between">
+              <span>Subtotal</span>
+              <span>Rs {Math.floor(subtotal)}</span>
+            </div>
+          </div>
+        ) : null}
+
+        {/* GST */}
+        <div className="py-0.5 px-2 mx-2">
+          <div className="text-[11px] font-semibold flex justify-between">
+            <span>GST (0%)</span>
+            <span>Rs 0</span>
+          </div>
+        </div>
+
+        {/* Delivery Fee - Show ONLY for the displayed order or the live order being built */}
+        {displayOrder && displayOrder.deliveryFee && displayOrder.deliveryFee > 0 ? (
+          <div className="py-0.5 px-2 mx-2">
+            <div className="text-[11px] font-semibold flex justify-between">
+              <span>Delivery Fee</span>
+              <span>Rs {displayOrder.deliveryFee}</span>
+            </div>
+          </div>
+        ) : isBuildingOrder && unifiedOrder.deliveryFee && parseFloat(unifiedOrder.deliveryFee) > 0 ? (
+          <div className="py-0.5 px-2 mx-2">
+            <div className="text-[11px] font-semibold flex justify-between">
+              <span>Delivery Fee</span>
+              <span>Rs {unifiedOrder.deliveryFee}</span>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Discount - Show ONLY for the displayed order or the live order being built */}
+        {displayOrder && displayOrder.discount ? (
+          <div className="py-0.5 px-2 mx-2">
+            <div className="text-[11px] font-semibold flex justify-between text-black">
+              <span>Discount {displayOrder.discount.type === 'percentage' ? `(${displayOrder.discount.value}%)` : ''}</span>
+              <span>- Rs {Math.floor(displayOrder.discount.amount)}</span>
+            </div>
+          </div>
+        ) : isBuildingOrder && unifiedOrder.discount ? (
+          <div className="py-0.5 px-2 mx-2">
+            <div className="text-[11px] font-semibold flex justify-between text-black">
+              <span>Discount {unifiedOrder.discount.type === 'percentage' ? `(${unifiedOrder.discount.value}%)` : ''}</span>
+              <span>- Rs {Math.floor(discountAmount)}</span>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Grand Total - Show ONLY for the displayed order or the live order being built */}
+        {(displayOrder && displayOrder.items && displayOrder.items.length > 0) || (isBuildingOrder && unifiedOrder.orderItems.length > 0) ? (
+          <div className="p-2 border-t-2 border-b-2 border-black mx-2">
+            <div className="text-[11px] font-semibold flex justify-between">
+              <span>Grand Total</span>
+              <span>Rs {Math.floor(displayOrder ? displayOrder.total : total)}</span>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Payment Method - Unified Receipt Display Component (shown for the displayed order) */}
+        {displayOrder && <ReceiptPaymentDisplay order={displayOrder} />}
+
+        {/* Footer Message */}
+        <div className="px-2 py-0.5 text-[10px] space-y-1 flex flex-col justify-center">
+          <p className="font-semibold mt-0.5 text-center">Thank you for choosing Brother Food!</p>
+          <p className="text-gray-600 text-[10px] mt-0.5 text-center">Powered by <span className="text-black font-semibold">dev2desk</span></p>
+          <div className="flex gap-8 items-center justify-center py-1">
+            <Image
+              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/FBR-WCHjbTsMc0rZz30ntwRzrcstACibPX.png"
+              alt="FBR Logo"
+              width={90}
+              height={90}
+            />
+            <Image
+              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/QR%20SCAN-BVxVyNTiL42DSz5nW6yoeICQoODhdH.png"
+              alt="QR Code"
+              width={110}
+              height={110}
+            />
+          </div>
+          {/* Category Tokens - show one token per category in printed-slip style */}
+          {displayOrder && (() => {
+            const orderItems = displayOrder.items as Array<{ name: string; quantity: number; price: number; total: number; notes?: string; category?: string; dealItems?: string[]; dealComponents?: { productName?: string; name: string; variant?: string; quantity: number }[] }>;
+            // Itemize every DEAL line into its components so deals also get
+            // category-wise tokens, matching the printed slips.
+            const tokenItems = expandCategoryTokenItems(orderItems);
+            const categoryGroups = new Map<string, typeof tokenItems>();
+            for (const it of tokenItems) {
+              const cat = it.category || 'General';
+              if (!categoryGroups.has(cat)) categoryGroups.set(cat, []);
+              categoryGroups.get(cat)!.push(it);
+            }
+            const categories = [...categoryGroups.keys()];
+            const orderBP = `BP-${String(displayOrder.orderNumber).padStart(5, '0')}`;
+            return (
+              <div className="mt-2 pt-2 border-t-2 border-dashed border-gray-400 mx-3">
+                <p className="text-[11px] font-bold text-center mb-1">CATEGORY TOKENS</p>
+                {categories.map((cat, idx) => {
+                  const items = categoryGroups.get(cat)!;
+                  return (
+                    <div key={cat}>
+                      {idx > 0 && (
+                        <div className="border-t-2 border-dashed border-gray-400 mx-3"></div>
+                      )}
+                      <div className="rounded p-3 mt-3 mb-3 bg-gray-50">
+                        <p className="text-center font-bold text-[13px] text-black">BROTHERS FOOD</p>
+                        <p className="text-center text-[10px] font-bold text-red-600">PICKUP TOKEN</p>
+                        <p className="text-center font-bold text-[13px] text-black">{orderBP}-{cat.toUpperCase()}</p>
+                        <div className="border border-gray-500 rounded px-2 py-0.5 mt-1 text-center">
+                          <p className="text-[10px] font-bold">{cat.toUpperCase()}</p>
+                        </div>
+                        <div className="flex justify-between mt-1 text-[11px] font-semibold border-b border-gray-400 pb-0.5">
+                          <span>ITEM</span><span>QTY</span>
+                        </div>
+                        {items.map((it, i) => (
+                          <div key={i} className="flex justify-between text-[11px] font-semibold">
+                            <span>{it.name}</span><span>{it.quantity}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </div>
+        </div>
+
+        {/* Payment Status Box - Fixed at Bottom (Print for the displayed order, else awaiting payment) */}
+        {displayOrder ? (
+          <div className="p-2 space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={handlePrintCategoryTokens}
+                className="bg-red-600 text-white py-2 rounded-lg font-semibold hover:bg-red-700 transition-colors"
+                style={{ fontSize: '13px' }}
+              >
+                Print Token
+              </button>
+              <button
+                onClick={handlePrintReceipt}
+                className="bg-black text-white py-2 rounded-lg font-semibold hover:bg-gray-900 transition-colors"
+                style={{ fontSize: '13px' }}
+              >
+                Print Slip
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="p-2 bg-pink-100">
+            <p className="font-semibold text-red-600 text-[10px] text-center">AWAITING PAYMENT</p>
+            <p className="text-red-600 text-[10px] text-center">{unifiedOrder.orderItems.length} items in order</p>
+            <p className="text-red-600 text-[10px] text-center">Due: Rs {Math.floor(total)}</p>
+          </div>
+        )}
+      </div>
+      </div>
+    </div>
+
+  {/* Sale Blocked Notice — shown when guard fires at Proceed to Payment */}
+  {saleBlockNotice && (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center"
+      style={{ background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(6px)' }}
+      onClick={() => setSaleBlockNotice(null)}
+    >
+      <div
+        className="relative w-full max-w-sm overflow-hidden rounded-2xl shadow-2xl"
+        style={{ background: '#fff' }}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="sale-blocked-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Coloured top accent bar */}
+        <div
+          style={{
+            height: 4,
+            background: saleBlockNotice.reason === 'recipe'
+              ? 'linear-gradient(90deg,#f59e0b,#fcd34d)'
+              : 'linear-gradient(90deg,#ef4444,#fca5a5)',
+          }}
+        />
+        {/* Body */}
+        <div className="px-6 pt-5 pb-2">
+          {/* Icon + title row */}
+          <div className="flex items-center gap-3 mb-3">
+            <div
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xl"
+              style={{
+                background: saleBlockNotice.reason === 'recipe' ? '#fef3c7' : '#fee2e2',
+              }}
+            >
+              {saleBlockNotice.reason === 'recipe' ? '📋' : '📦'}
+            </div>
+            <div>
+              <h2 id="sale-blocked-title" className="text-[14px] font-bold text-gray-900 leading-tight">
+                {saleBlockNotice.reason === 'recipe' ? 'Recipe Missing' : 'Insufficient Stock'}
+              </h2>
+              <p className="text-[11px] text-gray-400 mt-0.5">
+                {saleBlockNotice.reason === 'recipe'
+                  ? 'Cannot proceed — add a recipe first'
+                  : 'Cannot proceed — restock required'}
+              </p>
+            </div>
+          </div>
+          {/* Items list */}
+          <ul className="space-y-1.5 mb-4">
+            {saleBlockNotice.items.map((label) => (
+              <li
+                key={label}
+                className="flex items-center gap-2.5 rounded-lg px-3 py-2"
+                style={{ background: saleBlockNotice.reason === 'recipe' ? '#fffbeb' : '#fef2f2' }}
+              >
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ background: saleBlockNotice.reason === 'recipe' ? '#f59e0b' : '#ef4444' }}
+                />
+                <span className="text-[12px] font-medium text-gray-800">{label}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        {/* Footer */}
+        <div className="flex items-center justify-between gap-3 border-t border-gray-100 px-6 py-3">
+          <p className="text-[11px] text-gray-400">
+            {saleBlockNotice.reason === 'recipe' ? 'Catalog → Recipes' : 'Inventory → Stock Levels'}
+          </p>
+          <button
+            id="sale-block-ok"
+            onClick={() => setSaleBlockNotice(null)}
+            className="rounded-xl px-5 py-2 text-[12px] font-semibold text-white transition-all hover:opacity-90 active:scale-95"
+            style={{
+              background: saleBlockNotice.reason === 'recipe'
+                ? 'linear-gradient(135deg,#f59e0b,#d97706)'
+                : 'linear-gradient(135deg,#ef4444,#dc2626)',
+            }}
+          >
+            Got it
+          </button>
+        </div>
+      </div>
+    </div>
+  )}
+
+  {/* sileo guard toasts — Insufficient Inventory + No Recipe Found, styled by
+      sileo's own UI (physics-based card, motion, icon). One toast per blocked
+      product/variant, persist-until-retired: the guard effect owns show /
+      dismiss via sileo.error / sileo.dismiss (fired with duration: null). */}
+  {toasterPortalReady &&
+    createPortal(<Toaster position="top-center" theme="light" />, document.body)}
+
+  {/* Customer Profile & Credit History Drawer */}
+  {showCustomerDrawer && (drawerCustomer || matchedCustomer || activeCustomerPhone) && (() => {
+    const activeTargetPhone = (drawerCustomer && drawerCustomer.phone) || (matchedCustomer && matchedCustomer.phone) || activeCustomerPhone || '';
+    const liveCrmCust = activeTargetPhone ? findCustomerByPhone(activeTargetPhone) : undefined;
+    const targetCust = liveCrmCust || drawerCustomer || matchedCustomer || {
+      id: 0,
+      name: `Customer (...${activeTargetPhone.slice(-4)})`,
+      email: '',
+      phone: activeTargetPhone,
+      avatar: 'CP',
+      dateOfBirth: null,
+      anniversary: null,
+      address: '',
+      city: '',
+      zipCode: '',
+      segment: 'New' as const,
+      totalOrders: 0,
+      totalSpent: 0,
+      averageOrderValue: 0,
+      lastOrderDate: null,
+      lastVisitDate: null,
+      favoriteItems: [],
+      dietaryPreferences: [],
+      allergies: [],
+      creditBalance: 0,
+      creditLimit: 200,
+      loyaltyPoints: 0,
+      referralCount: 0,
+      notes: '',
+      tags: [],
+      createdAt: new Date().toISOString().split('T')[0],
+      status: 'Active' as const,
+    };
+    const custNorm = normalizePhone(targetCust.phone);
+    const custOrders = completedOrders
+      .filter(o => {
+        const p1 = normalizePhone((o as any).dineInPhone || '');
+        const p2 = normalizePhone((o as any).deliveryPhone || '');
+        const p3 = normalizePhone((o as any).takeawayPhone || '');
+        const p4 = normalizePhone((o as any).customerPhone || '');
+        return [p1, p2, p3, p4].some(p => p && (p === custNorm || p.endsWith(custNorm) || custNorm.endsWith(p)));
+      })
+      .slice(0, 50);
+    const custTxns = getCreditTransactions()
+      .filter(t => (targetCust.id > 0 && t.customerId === targetCust.id) || (custNorm && normalizePhone(t.description || '').includes(custNorm)))
+      .slice(0, 50);
+    return (
+      <>
+        <div className="fixed inset-0 bg-black/40 z-[65]" onClick={() => { setShowCustomerDrawer(false); setDrawerCustomer(null); }} />
+        <div className="fixed inset-0 z-[70] flex justify-start" onClick={() => { setShowCustomerDrawer(false); setDrawerCustomer(null); }}>
+          <style>{`
+            @keyframes custDrawerSlideIn { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+            .cust-drawer-in { animation: custDrawerSlideIn 0.28s ease-out; }
+            .cust-drawer-scroll::-webkit-scrollbar { display: none; }
+            .cust-drawer-scroll { -ms-overflow-style: none; scrollbar-width: none; }
+          `}</style>
+          <div
+            className="bg-white shadow-2xl flex flex-col cust-drawer-in"
+            style={{ width: '400px', maxWidth: 'calc(100vw - 16px)', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', borderRadius: '10px', overflow: 'hidden' }}
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white shrink-0">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center text-[11px] font-bold">
+                  {targetCust.avatar || 'CP'}
+                </div>
+                <div>
+                  <h2 className="font-bold text-[13px] leading-tight">Customer (...{targetCust.phone.slice(-4)})</h2>
+                  <p className="text-[10px] text-white/60">Phone: {targetCust.phone}</p>
+                </div>
+              </div>
+              <button onClick={() => { setShowCustomerDrawer(false); setDrawerCustomer(null); }} className="text-white/70 hover:text-white text-lg transition-colors">✕</button>
+            </div>
+
+            {/* Customer Stats Card */}
+            <div className={`px-4 py-3 border-b shrink-0 ${
+              targetCust.creditBalance < 0 ? 'bg-red-50' :
+              targetCust.creditBalance > 0 ? 'bg-emerald-50' : 'bg-gray-50'
+            }`}>
+              {/* Segment + address */}
+              <div className="flex items-center gap-2 mb-2.5">
+                <span className={`rounded px-2 py-0.5 text-[9px] font-bold uppercase ${
+                  targetCust.segment === 'VIP' ? 'bg-purple-100 text-purple-700' :
+                  targetCust.segment === 'Regular' ? 'bg-blue-100 text-blue-700' :
+                  targetCust.segment === 'At Risk' ? 'bg-amber-100 text-amber-700' :
+                  'bg-emerald-100 text-emerald-700'
+                }`}>{targetCust.segment}</span>
+                {targetCust.address && (
+                  <span className="text-[10px] text-gray-400 truncate">{targetCust.address}</span>
+                )}
+              </div>
+              {/* 3-stat row */}
+              <div className="grid grid-cols-3 gap-2">
+                <div className="bg-white rounded-lg px-2 py-1.5 text-center border border-gray-100">
+                  <p className="text-[9px] text-gray-400 uppercase tracking-wide">Orders</p>
+                  <p className="font-bold text-[14px] text-gray-900">{targetCust.totalOrders}</p>
+                </div>
+                <div className="bg-white rounded-lg px-2 py-1.5 text-center border border-gray-100">
+                  <p className="text-[9px] text-gray-400 uppercase tracking-wide">Spent</p>
+                  <p className="font-bold text-[13px] text-gray-900">Rs {Math.floor(targetCust.totalSpent)}</p>
+                </div>
+                <div className={`rounded-lg px-2 py-1.5 text-center border ${
+                  targetCust.creditBalance < 0 ? 'bg-red-100 border-red-200' :
+                  targetCust.creditBalance > 0 ? 'bg-emerald-100 border-emerald-200' : 'bg-white border-gray-100'
+                }`}>
+                  <p className="text-[9px] text-gray-500 uppercase tracking-wide">Balance</p>
+                  <p className={`font-bold text-[13px] ${
+                    targetCust.creditBalance < 0 ? 'text-red-600' :
+                    targetCust.creditBalance > 0 ? 'text-emerald-600' : 'text-gray-500'
+                  }`}>
+                    {targetCust.creditBalance < 0 ? '−' : '+'} Rs {Math.abs(targetCust.creditBalance).toFixed(0)}
+                  </p>
+                </div>
+              </div>
+              {/* Fav items */}
+              {targetCust.favoriteItems && targetCust.favoriteItems.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {targetCust.favoriteItems.slice(0, 4).map(item => (
+                    <span key={item} className="text-[10px] bg-white border border-gray-200 rounded px-1.5 py-0.5 text-gray-600">★ {item}</span>
+                  ))}
+                </div>
+              )}
+
+              {/* Confirm Credited Order (Udhaar) from Drawer */}
+              {unifiedOrder.orderItems.length > 0 && total > 0 && (
+                <div className="mt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCustomerDrawer(false);
+                      const settleBtn = document.getElementById('btn-confirm-credit-settle');
+                      if (settleBtn) {
+                        (settleBtn as HTMLButtonElement).click();
+                      }
+                    }}
+                    className="w-full py-2.5 px-3 bg-black hover:bg-gray-900 text-white rounded-lg font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5"
+                  >
+                    <span>Confirm Credited Order (Udhaar) • Rs {total.toFixed(0)}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Scrollable body */}
+            <div className="flex-1 overflow-y-auto cust-drawer-scroll">
+              {/* Orders section */}
+              <div className="px-4 pt-3 pb-2">
+                <p className="text-[10px] font-bold uppercase text-gray-400 tracking-wider mb-2">Recent Orders ({custOrders.length})</p>
+                {custOrders.length === 0 ? (
+                  <div className="text-center py-6">
+                    <p className="text-[12px] text-gray-400">No orders found for this customer</p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {custOrders.map((o, idx) => {
+                      const bp = `BP-${String(o.orderNumber).padStart(5, '0')}`;
+                      const typeLabel = o.orderType === 'dine-in' ? 'Dine-In' : o.orderType === 'delivery' ? 'Delivery' : 'Takeaway';
+                      const statusCls = o.status === 'PAID' ? 'text-emerald-600 bg-emerald-50 border-emerald-200'
+                        : o.status === 'PARTIAL' ? 'text-amber-600 bg-amber-50 border-amber-200'
+                        : 'text-red-600 bg-red-50 border-red-200';
+                      return (
+                        <div key={idx} className="rounded-lg border border-gray-100 bg-gray-50/80 px-3 py-2">
+                          <div className="flex items-center justify-between mb-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-[11px] text-gray-900">{bp}</span>
+                              <span className="text-[9px] text-gray-500 bg-gray-200 rounded px-1.5 py-0.5">{typeLabel}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <span className={`text-[9px] font-bold rounded px-1.5 py-0.5 border ${statusCls}`}>{o.status}</span>
+                              <span className="font-bold text-[11px] text-gray-900">Rs {Math.floor(o.total)}</span>
+                            </div>
+                          </div>
+                          {o.items && o.items.length > 0 && (
+                            <p className="text-[10px] text-gray-500 truncate">
+                              {(o.items as any[]).slice(0, 3).map((it: any) => `${it.quantity}× ${it.name}`).join(', ')}
+                              {o.items.length > 3 ? ` +${o.items.length - 3} more` : ''}
+                            </p>
+                          )}
+                          {Number((o as any).credit || 0) > 0 && (
+                            <p className="text-[10px] text-red-500 font-semibold mt-0.5">Udhaar (Credited): Rs {Number((o as any).credit).toFixed(2)}</p>
+                          )}
+                          <p className="text-[9px] text-gray-300 mt-0.5">{o.timestamp || new Date(o.createdAt).toLocaleString()}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Credit Ledger section */}
+              {custTxns.length > 0 && (
+                <div className="px-4 pt-1 pb-4">
+                  <p className="text-[10px] font-bold uppercase text-gray-400 tracking-wider mb-2">Credit Ledger ({custTxns.length})</p>
+                  <div className="space-y-1.5">
+                    {custTxns.map(txn => (
+                      <div key={txn.id} className="flex items-start justify-between rounded-lg border border-gray-100 px-3 py-2 bg-white">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[11px] font-semibold text-gray-800">
+                            {txn.orderId ? `Invoice #BP-${String(txn.orderId).padStart(5, '0')}` : txn.type}
+                          </p>
+                          <p className="text-[10px] text-gray-400 truncate">{txn.date} · {txn.description}</p>
+                        </div>
+                        <div className="text-right shrink-0 ml-2">
+                          <p className={`text-[11px] font-bold ${txn.amount < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                            {txn.amount < 0 ? '−' : '+'} Rs {Math.abs(txn.amount).toFixed(0)}
+                          </p>
+                          <p className="text-[10px] text-gray-400">Bal Rs {txn.balanceAfter.toFixed(0)}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  })()}
+
+  {/* Payment Modal */}
+  {showPaymentModal && (
+      <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setShowPaymentModal(false)}>
+        <div className="bg-white rounded-lg shadow-2xl w-full max-w-md h-auto overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+          {/* Modal Header */}
+            <div className="flex items-center justify-between px-4 py-[15px] rounded-t-lg bg-black text-white">
+            <h2 className="font-bold text-[14px] ml-[4px] text-white">Payment</h2>
+            <button 
+                onClick={() => setShowPaymentModal(false)}
+                className="text-white hover:text-gray-300 text-lg transition-colors"
+            >
+              ✕
+            </button>
+          </div>
+
+          {/* Modal Content */}
+          <div className="px-6 pt-5 pb-2 space-y-3 min-h-96">
+            {/* Bill Summary */}
+            <div className="bg-white rounded-lg py-2 px-5 text-black text-center mb-2 -mt-2">
+              <p className="text-gray-600 text-[11px] font-semibold tracking-widest mb-1">TOTAL AMOUNT</p>
+              <p className="text-xl font-bold">Rs {total.toFixed(2)}</p>
+            </div>
+
+            {/* Payment Method Tabs — styled like the customer drawer's tab pills */}
+            <div className="flex gap-2 rounded-lg border border-gray-200 p-2">
+              {(['split', 'cash', 'online', 'card'] as const).map((method) => (
+                <button
+                  key={method}
+                  onClick={() => setPaymentMethod(method)}
+                  className={`flex flex-1 items-center justify-center rounded-lg px-3 py-1.5 text-center text-[12px] font-normal transition-all duration-200 ${
+                    paymentMethod === method
+                      ? 'bg-black text-white shadow-sm hover:bg-gray-900'
+                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                  }`}
+                >
+                  {method === 'cash' ? 'Cash' : method === 'card' ? 'Card' : method === 'online' ? 'Online' : 'Split'}
+                </button>
+              ))}
+            </div>
+
+            {/* Quick Amount Buttons */}
+            {paymentMethod === 'cash' && (
+              <div>
+                <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
+                <div className="grid grid-cols-3 gap-2">
+                <button 
+                  onClick={() => setCashReceived(total.toFixed(2))}
+                  className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                >
+                  Rs {total.toFixed(2)}
+                </button>
+                <button 
+                  onClick={() => setCashReceived('500')}
+                  className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                >
+                  Rs 500.00
+                </button>
+                <button 
+                  onClick={() => setCashReceived('1000')}
+                  className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                >
+                  Rs 1,000.00
+                </button>
+              </div>
+              </div>
+            )}
+
+            {/* Cash Received Input */}
+            {paymentMethod === 'cash' && (
+              <div>
+                <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2 flex items-center justify-between">
+                  <span>CASH RECEIVED</span>
+                  {cashReceived && (
+                    <span className={parseFloat(cashReceived) > total ? 'text-green-600' : parseFloat(cashReceived) < total ? 'text-red-600' : 'text-gray-600'}>
+                      {parseFloat(cashReceived) > total 
+                        ? `(Change: Rs ${(parseFloat(cashReceived) - total).toFixed(2)})` 
+                        : parseFloat(cashReceived) < total 
+                        ? `(Credit: Rs ${(total - parseFloat(cashReceived)).toFixed(2)})` 
+                        : ''}
+                    </span>
+                  )}
+                </p>
+                <input 
+                  type="number"
+                  value={cashReceived}
+                  onChange={(e) => setCashReceived(e.target.value)}
+                  placeholder="Or enter custom (e.g. 440)"
+                  className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                />
+              </div>
+            )}
+
+            {/* Split Payment Inputs */}
+            {paymentMethod === 'split' && (
+              <div className="space-y-3">
+                <div className="flex gap-3">
+                  <div className="flex-1">
+                    <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">CASH</p>
+                    <input 
+                      type="number"
+                      value={splitCash}
+                      onChange={(e) => setSplitCash(e.target.value)}
+                      placeholder="Enter cash amount"
+                      className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                    />
+                  </div>
+                  <div className="flex-1">
+                    <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">ONLINE</p>
+                    <input 
+                      type="number"
+                      value={splitOnline}
+                      onChange={(e) => setSplitOnline(e.target.value)}
+                      placeholder="Enter online amount"
+                      className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                    />
+                  </div>
+                </div>
+                {(() => {
+                  const cash = parseFloat(splitCash) || 0;
+                  const online = parseFloat(splitOnline) || 0;
+                  const paid = cash + online;
+                  const remaining = total - paid;
+                  return (
+                    <div className={`p-[11px] rounded-lg border-2 ${remaining > 0 ? 'bg-orange-50 border-orange-200' : 'bg-green-50 border-green-200'}`}>
+                      <div className="text-[11px] flex justify-between mb-[7px] text-gray-700">
+                        <span className="font-medium">Total Paid</span>
+                        <span className="font-semibold">Rs {paid.toFixed(2)}</span>
+                      </div>
+                      <div className={`text-[11px] flex justify-between font-bold ${remaining > 0 ? 'text-orange-700' : 'text-green-700'}`}>
+                        <span>{remaining > 0 ? 'Credit' : 'Excess'}</span>
+                        <span>Rs {Math.abs(remaining).toFixed(2)}</span>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            {/* Online Payment Input */}
+            {paymentMethod === 'online' && (
+              <div className="space-y-3">
+                <div>
+                  <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button 
+                      onClick={() => setCashReceived(total.toFixed(2))}
+                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                    >
+                      Rs {total.toFixed(2)}
+                    </button>
+                    <button 
+                      onClick={() => setCashReceived('500')}
+                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                    >
+                      Rs 500.00
+                    </button>
+                    <button 
+                      onClick={() => setCashReceived('1000')}
+                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                    >
+                      Rs 1,000.00
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2 flex items-center justify-between">
+                    <span>ONLINE AMOUNT</span>
+                    {cashReceived && (
+                      <span className={parseFloat(cashReceived) > total ? 'text-green-600' : parseFloat(cashReceived) < total ? 'text-red-600' : 'text-gray-600'}>
+                        {parseFloat(cashReceived) > total 
+                          ? `(Refund: Rs ${(parseFloat(cashReceived) - total).toFixed(2)})` 
+                          : parseFloat(cashReceived) < total 
+                          ? `(Pending: Rs ${(total - parseFloat(cashReceived)).toFixed(2)})` 
+                          : ''}
+                      </span>
+                    )}
+                  </p>
+                  <input 
+                    type="number"
+                    value={cashReceived}
+                    onChange={(e) => setCashReceived(e.target.value)}
+                    placeholder="Enter amount (e.g. 920)"
+                    className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Card Payment Input */}
+            {paymentMethod === 'card' && (
+              <div className="space-y-3">
+                <div>
+                  <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button 
+                      onClick={() => setCashReceived(total.toFixed(2))}
+                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                    >
+                      Rs {total.toFixed(2)}
+                    </button>
+                    <button 
+                      onClick={() => setCashReceived('500')}
+                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                    >
+                      Rs 500.00
+                    </button>
+                    <button 
+                      onClick={() => setCashReceived('1000')}
+                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                    >
+                      Rs 1,000.00
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2 flex items-center justify-between">
+                    <span>CARD AMOUNT</span>
+                    {cashReceived && (
+                      <span className={parseFloat(cashReceived) > total ? 'text-green-600' : parseFloat(cashReceived) < total ? 'text-red-600' : 'text-gray-600'}>
+                        {parseFloat(cashReceived) > total 
+                          ? `(Refund: Rs ${(parseFloat(cashReceived) - total).toFixed(2)})` 
+                          : parseFloat(cashReceived) < total 
+                          ? `(Pending: Rs ${(total - parseFloat(cashReceived)).toFixed(2)})` 
+                          : ''}
+                      </span>
+                    )}
+                  </p>
+                  <input 
+                    type="number"
+                    value={cashReceived}
+                    onChange={(e) => setCashReceived(e.target.value)}
+                    placeholder="Enter amount (e.g. 920)"
+                    className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            {(() => {
+              const handleSettleOrder = (isCredited: boolean = false) => {
+                // Validate order before punching
+                const validationResult = validateOrderBeforePunch(
+                  unifiedOrder.orderItems,
+                  unifiedOrder.orderType,
+                  unifiedOrder.customerName,
+                  unifiedOrder.tableNumber,
+                  unifiedOrder.riderName,
+                  unifiedOrder.deliveryAddress,
+                  unifiedOrder.takeawayPhone,
+                  unifiedOrder.deliveryPhone
+                );
+
+                // Block save if validation fails
+                if (!validationResult.isValid) {
+                  alert(formatValidationErrors(validationResult.errors));
+                  return;
+                }
+
+                // Resolve the identity to SETTLE, reusing an existing number
+                // wherever one already exists so paying never renumbers or
+                // leaves a gap:
+                const liveDraft = liveDraftRef.current;
+                let finalOrderNumber: number;
+                let settleToken: number;
+                let settleBusinessDate: string;
+                if (liveDraft) {
+                  finalOrderNumber = liveDraft.orderNumber;
+                  settleToken = liveDraft.tokenNumber;
+                  settleBusinessDate = liveDraft.businessDate;
+                } else if (pendingLiveKey) {
+                  const existing = completedOrders.find(
+                    (o) => `${o.orderNumber}-${o.createdAt}` === pendingLiveKey,
+                  );
+                  const parsedNo = Number(pendingLiveKey.split('-')[0]);
+                  settleBusinessDate =
+                    existing && typeof existing.businessDate === 'string'
+                      ? existing.businessDate
+                      : computeBusinessDate(Date.now());
+                  const derived = nextOrderIdentity(completedOrders, heldOrders, settleBusinessDate);
+                  finalOrderNumber =
+                    existing && Number.isFinite(existing.orderNumber)
+                      ? existing.orderNumber
+                      : Number.isFinite(parsedNo) && parsedNo > 0
+                        ? parsedNo
+                        : derived.orderNumber;
+                  settleToken =
+                    existing && typeof existing.tokenNumber === 'number' && existing.tokenNumber > 0
+                      ? existing.tokenNumber
+                      : derived.tokenNumber;
+                } else {
+                  const derived = nextOrderIdentity(completedOrders, heldOrders);
+                  finalOrderNumber = derived.orderNumber;
+                  settleToken = derived.tokenNumber;
+                  settleBusinessDate = derived.businessDate;
+                }
+
+                // Build the deduction order applied on successful payment.
+                const deductionOrderId = `BP-${String(finalOrderNumber).padStart(5, '0')}`;
+                const saleOrderForDeduction = {
+                  id: deductionOrderId,
+                  items: unifiedOrder.orderItems.map((item) => ({
+                    productName: item.productName,
+                    name: item.name,
+                    variant: item.variant,
+                    quantity: item.quantity,
+                    isDeal: !!(item.dealItems && item.dealItems.length > 0),
+                    dealComponents: item.dealComponents,
+                  })),
+                };
+
+                let cashAmount = 0;
+                let onlineAmount = 0;
+                let cardAmount = 0;
+                let creditAmount = 0;
+                let changeAmount = 0;
+
+                if (isCredited) {
+                  // Credited button pressed: if partial cash was entered, credit the rest; otherwise full credit
+                  const enteredCash = paymentMethod === 'cash' ? (parseFloat(cashReceived) || 0) : paymentMethod === 'split' ? (parseFloat(splitCash) || 0) : 0;
+                  if (enteredCash > 0 && enteredCash < total) {
+                    cashAmount = enteredCash;
+                    creditAmount = total - enteredCash;
+                  } else {
+                    cashAmount = 0;
+                    creditAmount = total;
+                  }
+                  onlineAmount = 0;
+                  cardAmount = 0;
+                  changeAmount = 0;
+                } else {
+                  cashAmount = paymentMethod === 'cash' ? (parseFloat(cashReceived) || 0) : paymentMethod === 'split' ? (parseFloat(splitCash) || 0) : 0;
+                  onlineAmount = paymentMethod === 'online' ? (parseFloat(cashReceived) || 0) : paymentMethod === 'split' ? (parseFloat(splitOnline) || 0) : 0;
+                  cardAmount = paymentMethod === 'card' ? (parseFloat(cashReceived) || 0) : paymentMethod === 'split' ? (parseFloat(splitCard) || 0) : 0;
+
+                  const totalPaid = cashAmount + onlineAmount + cardAmount;
+                  const remaining = total - totalPaid;
+                  creditAmount = remaining > 0 ? remaining : 0;
+                  changeAmount = remaining < 0 ? Math.abs(remaining) : 0;
+                }
+
+                if ((creditAmount > 0 || isCredited) && (!activeCustomerPhone || activeCustomerPhone.trim().length < 3)) {
+                  alert('Please enter customer phone before completing a credited order.');
+                  return;
+                }
+
+                const currentDate = settleBusinessDate;
+                const finalToken = settleToken;
+
+                const orderCreatedAt = pendingLiveKey
+                  ? completedOrders.find((o) => `${o.orderNumber}-${o.createdAt}` === pendingLiveKey)?.createdAt ?? Date.now()
+                  : Date.now();
+
+                const completedSnapshot = {
+                  businessDate: currentDate,
+                  id: deductionOrderId,
+                  items: unifiedOrder.orderItems.map(item => ({
+                    id: item.id,
+                    name: item.name,
+                    category: item.category,
+                    price: item.price,
+                    quantity: item.quantity,
+                    total: item.total,
+                    notes: item.notes,
+                    dealItems: item.dealItems,
+                    dealComponents: item.dealComponents,
+                    productName: item.productName,
+                    variant: item.variant,
+                  })),
+                  total: total,
+                  subtotal: subtotal,
+                  createdAt: orderCreatedAt,
+                  discount: unifiedOrder.discount ? {
+                    type: unifiedOrder.discount.type,
+                    value: unifiedOrder.discount.value,
+                    amount: discountAmount
+                  } : undefined,
+                  discountId: unifiedOrder.discount?.id,
+                  cash: cashAmount,
+                  online: onlineAmount,
+                  card: cardAmount,
+                  credit: creditAmount,
+                  change: changeAmount,
+                  timestamp: new Date().toLocaleString(),
+                  orderNumber: finalOrderNumber,
+                  tokenNumber: finalToken,
+                  orderType: unifiedOrder.orderType,
+                  paymentMethod: isCredited && creditAmount === total ? 'cash' : paymentMethod,
+                  status: (creditAmount === 0 && changeAmount >= 0 && (cashAmount + onlineAmount + cardAmount) >= total)
+                    ? 'PAID'
+                    : (cashAmount + onlineAmount + cardAmount === 0)
+                    ? 'UNPAID'
+                    : 'PARTIAL',
+                  kitchenStatus: 'new' as const,
+                  tableNumber:
+                    unifiedOrder.orderType === 'dine-in'
+                      ? unifiedOrder.tableNumber || undefined
+                      : undefined,
+                  waiterName: unifiedOrder.waiterName || undefined,
+                  customerName: unifiedOrder.customerName || undefined,
+                  customerPhone: activeCustomerPhone || undefined,
+                  dineInPhone:
+                    unifiedOrder.orderType === 'dine-in'
+                      ? unifiedOrder.dineInPhone || undefined
+                      : undefined,
+                  takeawayPhone:
+                    unifiedOrder.orderType === 'takeaway'
+                      ? unifiedOrder.takeawayPhone || undefined
+                      : undefined,
+                  takeawayAddress:
+                    unifiedOrder.orderType === 'takeaway'
+                      ? unifiedOrder.takeawayAddress || undefined
+                      : undefined,
+                  riderName:
+                    unifiedOrder.orderType === 'delivery'
+                      ? unifiedOrder.riderName || undefined
+                      : undefined,
+                  deliveryFee:
+                    unifiedOrder.orderType === 'delivery'
+                      ? parseFloat(unifiedOrder.deliveryFee) || 0
+                      : undefined,
+                  deliveryPhone:
+                    unifiedOrder.orderType === 'delivery'
+                      ? unifiedOrder.deliveryPhone || undefined
+                      : undefined,
+                  deliveryAddress:
+                    unifiedOrder.orderType === 'delivery'
+                      ? unifiedOrder.deliveryAddress || undefined
+                      : undefined,
+                };
+
+                setLastCompletedOrder(completedSnapshot);
+                try {
+                  applySaleDeduction(
+                    { id: deductionOrderId, items: saleOrderForDeduction.items },
+                    operatorName,
+                  );
+                } catch (err) {
+                  console.error('[inventory] applySaleDeduction failed:', err);
+                }
+
+                const activePhone =
+                  unifiedOrder.orderType === 'dine-in'
+                    ? unifiedOrder.dineInPhone
+                    : unifiedOrder.orderType === 'delivery'
+                    ? unifiedOrder.deliveryPhone
+                    : unifiedOrder.takeawayPhone;
+
+                if (activePhone) {
+                  try {
+                    recordCustomerOrder({
+                      orderNumber: finalOrderNumber,
+                      phone: activePhone,
+                      customerName: unifiedOrder.customerName || undefined,
+                      address:
+                        unifiedOrder.orderType === 'delivery'
+                          ? unifiedOrder.deliveryAddress
+                          : unifiedOrder.orderType === 'takeaway'
+                          ? unifiedOrder.takeawayAddress
+                          : undefined,
+                      total: total,
+                      credit: creditAmount,
+                      items: unifiedOrder.orderItems.map((it) => ({
+                        name: it.name,
+                        quantity: it.quantity,
+                      })),
+                      orderType: unifiedOrder.orderType || 'till',
+                      staffName: operatorName,
+                    });
+                  } catch (err) {
+                    console.error('[crm] recordCustomerOrder failed:', err);
+                  }
+                }
+
+                setCompletedOrders((prev) => {
+                  if (pendingLiveKey) {
+                    return prev.map((o) =>
+                      `${o.orderNumber}-${o.createdAt}` === pendingLiveKey
+                        ? {
+                            ...completedSnapshot,
+                            kitchenStatus:
+                              typeof o.kitchenStatus === 'string' ? o.kitchenStatus : completedSnapshot.kitchenStatus,
+                            completedAt: o.completedAt,
+                            tableNumber:
+                              completedSnapshot.tableNumber ??
+                              (typeof o.tableNumber === 'string' ? o.tableNumber : undefined),
+                          }
+                        : o,
+                    );
+                  }
+                  return [completedSnapshot, ...prev];
+                });
+                setPendingLiveKey(null);
+                liveDraftRef.current = null;
+                {
+                  const typeLabel = unifiedOrder.orderType === 'dine-in' ? 'Dine In' : unifiedOrder.orderType === 'takeaway' ? 'Takeaway' : 'Delivery';
+                  const statusLabel = completedSnapshot.status === 'PAID' ? 'Paid' : completedSnapshot.status === 'UNPAID' ? 'Unpaid' : 'Partial';
+                  const methodLabel = isCredited && creditAmount === total ? 'Credit' : paymentMethod.charAt(0).toUpperCase() + paymentMethod.slice(1);
+                  const itemCount = unifiedOrder.orderItems.length;
+                  let extra = '';
+                  if (changeAmount > 0) extra = ` • Refund Rs ${changeAmount.toFixed(0)}`;
+                  else if (creditAmount > 0) extra = ` • Pending Rs ${creditAmount.toFixed(0)}`;
+                  const notifType = completedSnapshot.status === 'PAID' ? 'paid' : completedSnapshot.status === 'UNPAID' ? 'unpaid' : 'partial';
+                  const pendingForMeta = completedSnapshot.status === 'PAID' ? 0 : creditAmount;
+                  addNotification(
+                    notifType,
+                    `${typeLabel} Order • ${statusLabel}`,
+                    `Order BP-${String(finalOrderNumber).padStart(5, '0')} • ${itemCount} item${itemCount === 1 ? '' : 's'} • Rs ${total.toFixed(0)} • ${methodLabel}${extra}`,
+                    {
+                      orderTypeLabel: `${typeLabel} Order`,
+                      orderNoLabel: `BP-${String(finalOrderNumber).padStart(5, '0')}`,
+                      orderNumber: finalOrderNumber,
+                      itemCount,
+                      methodLabel: `${methodLabel} Payment`,
+                      total,
+                      pending: pendingForMeta,
+                      status: completedSnapshot.status,
+                      tableLabel:
+                        unifiedOrder.orderType === 'dine-in'
+                          ? formatTableLabel(unifiedOrder.tableNumber) || undefined
+                          : undefined,
+                    },
+                  );
+                }
+
+                setCashReceived('');
+                setSplitCash('');
+                setSplitOnline('');
+                setSplitCard('');
+                setCreditBalance(0);
+                setPaymentMethod('cash');
+                setDiscountType('percentage');
+                setDiscountInput('');
+
+                setShowPaymentModal(false);
+                resetOrder();
+              };
+
+              return (
+                <div className="flex gap-3 pt-[9px] mb-[9px]">
+                  <button 
+                    id="btn-confirm-credit-settle"
+                    type="button"
+                    style={{ display: 'none' }}
+                    onClick={() => handleSettleOrder(true)}
+                  />
+                  <button 
+                    type="button"
+                    onClick={() => {
+                      if (!activeCustomerPhone || activeCustomerPhone.trim().length < 3) {
+                        alert('Please enter customer phone before viewing credit record / completing credited order.');
+                        return;
+                      }
+                      const c = matchedCustomer || findCustomerByPhone(activeCustomerPhone);
+                      if (c) {
+                        setDrawerCustomer(c);
+                      } else {
+                        setDrawerCustomer({
+                          id: 0,
+                          name: `Customer (...${activeCustomerPhone.slice(-4)})`,
+                          email: '',
+                          phone: activeCustomerPhone,
+                          avatar: 'CP',
+                          dateOfBirth: null,
+                          anniversary: null,
+                          address: '',
+                          city: '',
+                          zipCode: '',
+                          segment: 'New',
+                          totalOrders: 0,
+                          totalSpent: 0,
+                          averageOrderValue: 0,
+                          lastOrderDate: null,
+                          lastVisitDate: null,
+                          favoriteItems: [],
+                          dietaryPreferences: [],
+                          allergies: [],
+                          creditBalance: 0,
+                          creditLimit: 200,
+                          loyaltyPoints: 0,
+                          referralCount: 0,
+                          notes: '',
+                          tags: [],
+                          createdAt: new Date().toISOString().split('T')[0],
+                          status: 'Active',
+                        });
+                      }
+                      setShowCustomerDrawer(true);
+                    }}
+                    className="flex-1 py-2.5 px-3 border-2 border-gray-200 hover:border-black rounded-lg font-semibold text-xs transition-all duration-150 text-black hover:bg-gray-50"
+                  >
+                    Credited
+                  </button>
+                  <button 
+                    type="button"
+                    onClick={() => handleSettleOrder(false)}
+                    className="flex-1 py-2.5 px-3 bg-black text-white rounded-lg font-semibold text-xs hover:bg-gray-900 transition-all duration-150"
+                  >
+                    Pay Now
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      </div>
+    )}
+
+  {/* Discount Modal */}
+  {showDiscountModal && (
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setShowDiscountModal(false)}>
+      <div className="bg-white rounded-lg shadow-2xl w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+        {/* Modal Header */}
+          <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white rounded-t-lg">
+          <h2 className="font-bold text-[14px] ml-[4px] text-white">Apply Discount</h2>
+          <button 
+            onClick={() => setShowDiscountModal(false)}
+            className="text-white hover:text-gray-300 text-lg transition-colors"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Modal Content */}
+        <div className="p-6 space-y-4">
+          {/* Tabs */}
+          <div className="flex gap-3">
+            <button
+              onClick={() => {
+                setDiscountType('percentage');
+                setDiscountInput('');
+              }}
+              className={`flex-1 py-[11px] rounded-lg font-semibold text-xs transition-all ${
+                discountType === 'percentage'
+                  ? 'bg-gray-200 text-black'
+                  : 'bg-gray-100 text-gray-600'
+              }`}
+            >
+              Percentage (%)
+            </button>
+            <button
+              onClick={() => {
+                setDiscountType('fixed');
+                setDiscountInput('');
+              }}
+              className={`flex-1 py-[11px] rounded-lg font-semibold text-xs transition-all ${
+                discountType === 'fixed'
+                  ? 'bg-gray-200 text-black'
+                  : 'bg-gray-100 text-gray-600'
+              }`}
+            >
+              Fixed Amount
+            </button>
+          </div>
+
+          {/* Input Field */}
+          <input
+            type="number"
+            value={discountInput}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (discountType === 'percentage') {
+                // Cap percentage discount at 100%
+                const numValue = parseFloat(value);
+                if (numValue > 100) {
+                  setDiscountInput('100');
+                } else if (value === '' || numValue >= 0) {
+                  setDiscountInput(value);
+                }
+              } else {
+                // For fixed amount, cap at subtotal
+                const numValue = parseFloat(value);
+                if (numValue > subtotal) {
+                  setDiscountInput(subtotal.toFixed(2));
+                } else if (value === '' || numValue >= 0) {
+                  setDiscountInput(value);
+                }
+              }
+            }}
+            placeholder={discountType === 'percentage' ? 'Enter % (e.g. 15)' : 'Enter amount (e.g. 50)'}
+            className="w-full px-3 py-[11px] border border-gray-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-black bg-white text-[13px]"
+          />
+
+          {/* Quick Buttons */}
+          <div className="grid grid-cols-4 gap-2">
+            {discountType === 'percentage' ? (
+              <>
+                <button
+                  onClick={() => setDiscountInput('5')}
+                  className="py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+                >
+                  5%
+                </button>
+                <button
+                  onClick={() => setDiscountInput('10')}
+                  className="py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+                >
+                  10%
+                </button>
+                <button
+                  onClick={() => setDiscountInput('15')}
+                  className="py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+                >
+                  15%
+                </button>
+                <button
+                  onClick={() => setDiscountInput('20')}
+                  className="py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+                >
+                  20%
+                </button>
+                <button
+                  onClick={() => setDiscountInput('25')}
+                  className="py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+                >
+                  25%
+                </button>
+                <button
+                  onClick={() => setDiscountInput('30')}
+                  className="py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+                >
+                  30%
+                </button>
+                <button
+                  onClick={() => setDiscountInput('50')}
+                  className="py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+                >
+                  50%
+                </button>
+                <button
+                  onClick={() => setDiscountInput('100')}
+                  className="py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+                >
+                  100%
+                </button>
+              </>
+            ) : (
+              <>
+                {[50, 100, 150, 200, 250, 300, 500, subtotal].map((amount) => (
+                  <button
+                    key={amount}
+                    onClick={() => setDiscountInput(amount.toFixed(2))}
+                    className="py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+                  >
+                    {amount.toFixed(0)}
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex gap-3 pt-2">
+            <button
+              onClick={() => {
+                const hadDiscount = !!unifiedOrder.discount;
+                setDiscountInput('');
+                updateOrder({ discount: null });
+                setShowDiscountModal(false);
+                if (hadDiscount) {
+                  addNotification('discount-removed', 'Discount Removed', 'The discount was removed from the current order.');
+                }
+              }}
+              className="flex-1 py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+            >
+              Clear
+            </button>
+            <button
+              onClick={() => {
+                if (discountInput) {
+                  updateOrder({
+                    discount: {
+                      type: discountType,
+                      value: parseFloat(discountInput)
+                    }
+                  });
+                  addNotification('discount', 'Discount Applied', `${discountType === 'percentage' ? `${discountInput}%` : `���${discountInput}`} discount applied to the current order.`);
+                }
+                setDiscountInput('');
+                setShowDiscountModal(false);
+              }}
+              className="flex-1 py-2.5 bg-black text-white rounded-lg font-semibold text-xs hover:bg-gray-900 transition-colors"
+            >
+              Apply
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )}
+
+  {/* Held Orders Drawer */}
+  {showHeldOrdersModal && (
+    <>
+      {/* Overlay */}
+      <div
+        className="fixed inset-0 bg-black/40 z-40"
+        onClick={() => setShowHeldOrdersModal(false)}
+      />
+
+      {/* Drawer - Left Side */}
+      <div className="fixed inset-0 z-50 flex" onClick={() => setShowHeldOrdersModal(false)}>
+        <style>{`
+          .scrollbar-hide::-webkit-scrollbar {
+            display: none;
+          }
+          .scrollbar-hide {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+          }
+          @keyframes slideInFromLeft {
+            from {
+              transform: translateX(-100%);
+            }
+            to {
+              transform: translateX(0);
+            }
+          }
+          .drawer-slide-in {
+            animation: slideInFromLeft 0.3s ease-out;
+          }
+        `}</style>
+        <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: '10px' }} onClick={(e) => e.stopPropagation()}>
+        {/* Modal Header */}
+        <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
+          <h2 className="font-bold text-[14px] ml-[4px]">Held Orders ({heldOrders.length})</h2>
+          <button 
+                onClick={() => setShowHeldOrdersModal(false)}
+                className="text-white hover:text-gray-300 text-lg transition-colors"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Modal Content */}
+        {heldOrders.length === 0 ? (
+          <div className="px-8 py-16 flex flex-1 flex-col items-center justify-center text-center">
+            <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-3 mt-2">
+              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/pause-AsrvknlqZE406W5Gxur0JEzKJTYaaF.png" alt="Pause" className="w-6 h-[24px]" />
+            </div>
+            <h3 className="text-[16px] font-bold text-slate-900 mb-2">No held orders yet</h3>
+            <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
+              Pause table orders and save them as active sessions.
+              <br />
+              Resume anytime to continue billing.
+            </p>
+          </div>
+        ) : (
+                  <div className="px-6 py-4 space-y-3 flex-1 overflow-y-auto scrollbar-hide" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+            {heldOrders.map((order) => (
+              <div key={order.id} className="p-4 border border-gray-200 rounded-lg bg-gray-50 hover:bg-gray-100 transition-colors">
+                <div className="flex items-start justify-between mb-3">
+                  <div className="flex-1">
+                    <h4 className="font-semibold text-[13px] text-slate-900">{order.type}</h4>
+                    <div className="flex items-center gap-3 mt-1 text-[11px] text-gray-600">
+                      <span>{order.time}</span>
+                      <span>•</span>
+                      <span>{order.orderItems.length} {order.orderItems.length === 1 ? 'item' : 'items'}</span>
+                      {order.type === 'Dine-in' && order.tableNumber && (
+                        <>
+                          <span>•</span>
+                          <span>{order.tableNumber}</span>
+                        </>
+                      )}
+                      {order.customerName && (
+                        <>
+                          <span>•</span>
+                          <span className="truncate">{order.customerName}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                  onClick={() => {
+                  // Atomically restore the ENTIRE unified order state exactly as it was held
+                  const { id, type, time, total, subtotal, discountAmount, invoiceLabel, ...orderState } = order;
+                  updateOrder(orderState);
+                  // CRITICAL: re-attach the held ticket's ORIGINAL identity to the
+                  // live draft so recall → edit → pay reuses the same invoice
+                  // number and token instead of minting a fresh one (which would
+                  // orphan the held number and leave a permanent gap). The
+                  // live-mirror effect re-inserts the board row from this draft.
+                  const recalledOrderNumber = invoiceNumberOf(invoiceLabel);
+                  if (recalledOrderNumber > 0) {
+                    liveDraftRef.current = {
+                      orderNumber: recalledOrderNumber,
+                      tokenNumber:
+                        typeof order.tokenNumber === 'number' && order.tokenNumber > 0
+                          ? order.tokenNumber
+                          : nextOrderIdentity(completedOrders, heldOrders).tokenNumber,
+                      createdAt: Date.now(),
+                      businessDate:
+                        typeof order.businessDate === 'string'
+                          ? order.businessDate
+                          : computeBusinessDate(Date.now()),
+                    };
+                  }
+                  setHeldOrders(heldOrders.filter(o => o.id !== order.id));
+                  setShowHeldOrdersModal(false);
+                  addNotification('recall', 'Order Recalled', `${order.type} order with ${order.orderItems.length} ${order.orderItems.length === 1 ? 'item' : 'items'} restored from hold.`, undefined, invoiceLabelWithTable(invoiceLabel, order.orderType, order.tableNumber));
+                  }}
+                      className="px-3 py-1.5 bg-black text-white text-[11px] font-semibold rounded-lg hover:bg-gray-800 transition-colors"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => {
+                        setHeldOrders(heldOrders.filter(o => o.id !== order.id));
+                        addNotification('delete-hold', 'Held Order Deleted', `${order.type} order with ${order.orderItems.length} ${order.orderItems.length === 1 ? 'item' : 'items'} was discarded.`);
+                      }}
+                      className="px-3 py-1.5 bg-gray-300 text-gray-700 text-[11px] font-semibold rounded-lg hover:bg-gray-400 transition-colors"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+        <div className="pt-2 border-t border-gray-200">
+          <p className="text-[11px] text-gray-700">
+            {order.orderItems.map((item, idx) => (
+              <span key={item.id}>
+                {idx > 0 && ', '}
+                ({item.quantity}x) {item.name}
+              </span>
+            ))}
+                  </p>
+                  {order.discount && (
+                    <p className="text-[10px] text-gray-600 mt-1">
+                      Discount: {order.discount.type === 'percentage' ? `${order.discount.value}%` : `₹${order.discount.value}`}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        </div>
+      </div>
+    </>
+  )}
+
+  {/* Accessibility Settings Panel */}
+  {showAccessibilityModal && (
+    <>
+      {/* Overlay */}
+      <div
+        className="fixed inset-0 bg-black/40 z-40"
+        onClick={() => setShowAccessibilityModal(false)}
+      />
+      {/* Panel */}
+      <div className="fixed right-4 top-16 z-50 w-80 max-w-[calc(100vw-2rem)] bg-white rounded-lg shadow-2xl overflow-hidden">
+        {/* Modal Header */}
+        <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
+          <h2 className="font-bold text-[14px] ml-[4px]">Accessibility Settings</h2>
+        </div>
+
+        <div className="p-4">
+          {/* Text Scale */}
+          <div>
+            <p className="text-[10px] font-bold tracking-wide text-gray-400 uppercase mb-2">Text Scale</p>
+            <div className="flex bg-gray-100 rounded-lg p-1">
+              {(['small', 'medium', 'large'] as const).map((scale) => (
+                <button
+                  key={scale}
+                  onClick={() => setTextScale(scale)}
+                  className={`flex-1 py-1.5 rounded-lg text-[12px] font-semibold capitalize transition-colors ${
+                    textScale === scale
+                      ? 'bg-black text-white shadow-sm'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  {scale}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Toggles */}
+          <div className="mt-4 border-t border-gray-200 pt-2 space-y-1">
+            {([
+              { label: 'High Contrast Mode', value: highContrast, set: setHighContrast },
+              { label: 'Dyslexia-Friendly Font', value: dyslexiaFont, set: setDyslexiaFont },
+              { label: 'Reduce Interface Motion', value: reduceMotion, set: setReduceMotion },
+              { label: 'Turn On Tablet Mode', value: tabletMode, set: setTabletMode },
+            ] as const).map(({ label, value, set }) => (
+              <div key={label} className="flex items-center justify-between py-2">
+                <span className="text-[12px] font-semibold text-gray-900">{label}</span>
+                <button
+                  role="switch"
+                  aria-checked={value}
+                  aria-label={label}
+                  onClick={() => set(!value)}
+                  className={`relative w-10 h-5 rounded-full transition-colors flex-shrink-0 ${
+                    value ? 'bg-black' : 'bg-gray-200'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                      value ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </>
+  )}
+
+  {/* History Modal - Delivery Time Picker */}
+  {showHistoryModal && (
+    <>
+      {/* Overlay */}
+      <div 
+        className="fixed inset-0 bg-black/40 z-40"
+        onClick={() => setShowHistoryModal(false)}
+      />
+      
+      {/* Drawer - Left Side */}
+      <div className="fixed inset-0 z-50 flex" onClick={() => setShowHistoryModal(false)}>
+        <style>{`
+          .scrollbar-hide::-webkit-scrollbar {
+            display: none;
+          }
+          .scrollbar-hide {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+          }
+          @keyframes slideInFromLeft {
+            from {
+              transform: translateX(-100%);
+            }
+            to {
+              transform: translateX(0);
+            }
+          }
+          .drawer-slide-in {
+            animation: slideInFromLeft 0.3s ease-out;
+          }
+        `}</style>
+        <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: '10px' }} onClick={(e) => e.stopPropagation()}>
+          {/* Modal Header */}
+          <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
+            <h2 className="font-bold text-[14px] ml-[4px]">Order History ({completedOrders.length})</h2>
+            <button 
+              onClick={() => setShowHistoryModal(false)}
+              className="text-white hover:text-gray-300 text-lg transition-colors"
+            >
+              ✕
+            </button>
+          </div>
+
+          {/* Search and Filters */}
+          <div className="px-4 py-3 border-b border-gray-200 bg-white">
+            <div className="mb-3">
+              <div className="relative">
+                <svg className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-600 pointer-events-none" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
+                <input 
+                  type="text" 
+                  placeholder="Search by order ID..." 
+                  value={historySearchTerm}
+                  onChange={(e) => setHistorySearchTerm(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-black focus:border-transparent bg-white hover:border-gray-400 transition-colors placeholder:text-gray-500 placeholder:font-medium"
+                />
+              </div>
+            </div>
+            
+            <div className="flex gap-2">
+              <button 
+                onClick={() => setHistoryFilter('ALL')}
+                className={`flex-1 px-3 py-1.5 text-xs font-bold rounded-lg transition-all duration-200 ${
+                  historyFilter === 'ALL' 
+                    ? 'bg-black text-white shadow-sm hover:bg-gray-900' 
+                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                }`}>
+                ALL
+              </button>
+              <button 
+                onClick={() => setHistoryFilter('POS')}
+                className={`flex-1 px-3 py-1.5 text-xs font-bold rounded-lg transition-all duration-200 ${
+                  historyFilter === 'POS' 
+                    ? 'bg-black text-white shadow-sm hover:bg-gray-900' 
+                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                }`}>
+                POS
+              </button>
+              <button 
+                onClick={() => setHistoryFilter('ONLINE')}
+                className={`flex-1 px-3 py-1.5 text-xs font-bold rounded-lg transition-all duration-200 ${
+                  historyFilter === 'ONLINE' 
+                    ? 'bg-black text-white shadow-sm hover:bg-gray-900' 
+                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                }`}>
+                ONLINE
+              </button>
+            </div>
+          </div>
+
+          {/* History Content */}
+          <div className="flex-1 overflow-y-auto px-5 py-4 scrollbar-hide flex flex-col gap-2 h-full">
+            {completedOrders.length === 0 ? (
+  <div className="px-8 pt-2 pb-4 flex flex-col items-center justify-center text-center h-full">
+    <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-1">
+      <img src="/history.png" alt="History" className="w-7 h-7" />
+    </div>
+    <h3 className="text-[16px] font-bold text-slate-900 mb-1">No Order History Yet</h3>
+    <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
+      Your completed orders & transactions history.<br />All records will appear here.
+    </p>
+  </div>
+            ) : (
+              <>
+                {completedOrders
+                  .filter(order => {
+                    // Filter by order type. POS covers everything rung up at the
+                    // till (dine-in AND takeaway); ONLINE is delivery. The old
+                    // mapping compared against 'dine-in' only, so takeaway tickets
+                    // matched NEITHER tab and disappeared from the drawer entirely —
+                    // meaning a cancelled takeaway order could never be reached to
+                    // be reversed or refunded.
+                    if (historyFilter !== 'ALL') {
+                      const isOnline = order.orderType === 'delivery';
+                      if (historyFilter === 'ONLINE' ? !isOnline : isOnline) return false;
+                    }
+                    // Filter by search term
+                    if (historySearchTerm && !String(order.orderNumber).padStart(5, '0').includes(historySearchTerm)) {
+                      return false;
+                    }
+                    return true;
+                  })
+                  .map((order, index) => (
+                  <div 
+                    key={index} 
+                    onClick={() => {
+                      setSelectedHistoryOrder(order);
+                    }}
+                    className="p-3 rounded-lg w-full flex justify-between items-start gap-4 transition-all hover:bg-gray-50 cursor-pointer hover:shadow-md border border-gray-200">
+                    <div className="flex-1 flex flex-col gap-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <p className="font-bold text-gray-900 text-[11px]">BP-{String(order.orderNumber).padStart(5, '0')}</p>
+                          {(order.status === 'UNPAID' || order.status === 'PARTIAL') && (() => {
+                            const leftToPay = order.credit ?? Math.max(
+                              0,
+                              order.total - ((order.cash ?? 0) + (order.card ?? 0) + (order.online ?? 0)),
+                            );
+                            return (
+                              <p className="text-[10px] font-bold text-orange-600 whitespace-nowrap">
+                                (Left: Rs {leftToPay.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                              </p>
+                            );
+                          })()}
+                        </div>
+                        {/* Secondary line shows the real identity of the order.
+                            It used to print CUST-{orderNumber} padded to 4, which
+                            was just the ORD- invoice number above reprinted with
+                            different padding (ORD-00001 / CUST-0001) — never an
+                            actual customer id. Show token + who the order is for
+                            instead, so it carries information the invoice line
+                            doesn't already. */}
+                        <p className="text-[10px] text-gray-600">
+                          {(() => {
+                            // customerName / riderName reach PosOrder through its
+                            // open index signature, so they are `unknown` — narrow
+                            // to a printable string before using them.
+                            const asText = (v: unknown) =>
+                              typeof v === 'string' && v.trim() ? v.trim() : null;
+                            const rawWho =
+                              asText(order.customerName) ??
+                              (order.orderType === 'delivery' ? asText(order.riderName) : null);
+                            const who = rawWho && !/^Customer\b/i.test(rawWho) ? rawWho : null;
+                            return [
+                              order.tokenNumber
+                                ? `Token ${String(order.tokenNumber).padStart(2, '0')}`
+                                : null,
+                              order.orderType === 'dine-in' && order.tableNumber
+                                ? `Table ${String(order.tableNumber).replace(/\D/g, '') || order.tableNumber}`
+                                : null,
+                              who,
+                              `${order.items.length} item${order.items.length > 1 ? 's' : ''}`,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ');
+                          })()}
+                        </p>
+                      </div>
+                      <div className="flex gap-1 w-fit" style={{ marginBottom: '-0.2px' }}>
+                  <span className="px-2.5 py-1.5 bg-black text-white text-[10px] font-semibold rounded-lg uppercase">
+                    {order.orderType === 'dine-in' ? 'DINE-IN' : order.orderType === 'takeaway' ? 'TAKEAWAY' : 'DELIVERY'}
+                  </span>
+                  {order.status !== 'REVERSED' && order.status !== 'REFUNDED' && (
+                    <span className="px-2.5 py-1.5 bg-black text-white text-[10px] font-semibold rounded-lg uppercase">
+                      {order.paymentMethod === 'cash' ? 'CASH' : order.paymentMethod === 'card' ? 'CARD' : order.paymentMethod === 'online' ? 'ONLINE' : 'SPLIT'}
+                    </span>
+                  )}
+                  {(() => {
+                    const isCredited = order.status === 'UNPAID' || (Number((order as any).credit ?? 0) > 0 && order.status !== 'PAID' && order.status !== 'REVERSED' && order.status !== 'REFUNDED' && order.status !== 'CANCELLED');
+                    const statusLabel = isCredited ? 'CREDITED' : order.status;
+                    const statusBg =
+                      order.status === 'REFUNDED' || order.status === 'CANCELLED'
+                        ? 'bg-red-600'
+                        : order.status === 'PAID'
+                        ? 'bg-green-600'
+                        : order.status === 'REVERSED'
+                        ? 'bg-orange-600'
+                        : isCredited
+                        ? 'bg-orange-600'
+                        : 'bg-yellow-600';
+
+                    return (
+                      <span className={`px-2.5 py-1.5 text-white text-[10px] font-semibold rounded-lg uppercase ${statusBg}`}>
+                        {statusLabel}
+                      </span>
+                    );
+                  })()}
+                      </div>
+                    </div>
+                    
+                    <div className="flex-1 flex flex-col gap-2 items-end">
+                      <div className="text-right space-y-1">
+                        <p className="font-bold text-gray-900 text-[11px]">₨{order.total.toLocaleString()}</p>
+                        <p className="text-[10px] text-gray-500">{new Date(order.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
+                      </div>
+                  {/* Action buttons container - only show if not REVERSED or REFUNDED */}
+                  {order.status !== 'REVERSED' && order.status !== 'REFUNDED' && (
+                    <div className="flex gap-1 items-center flex-wrap justify-end">
+
+                      {/* Pay Button - only show for UNPAID or PARTIAL */}
+                      {(order.status === 'UNPAID' || order.status === 'PARTIAL') && (
+                        <button 
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPaymentHistoryOrder({ ...order, index });
+                            setShowPaymentHistoryModal(true);
+                            setHistoryPaymentAmount('');
+                            setHistoryPaymentMethod('cash');
+                          }}
+                          className="px-2 py-1.5 bg-green-600 text-white text-[10px] font-semibold rounded-lg uppercase hover:bg-green-700 transition-colors">
+                          Pay Now
+                        </button>
+                      )}
+                      
+                      {/* Reverse Button - only show for UNPAID or PARTIAL */}
+                      {canReverseOrder(order) && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button 
+                              onClick={async (e) => {
+                                // Without this the click ALSO bubbles to the row's
+                                // onClick and opens the receipt detail view, which
+                                // hid the fact that the reversal below had failed.
+                                e.stopPropagation();
+                                const result = reverseOrder(order, 'cashier-001');
+                                if (!result.success) {
+                                  alert(result.message);
+                                  return;
+                                }
+                                // REVERSAL RETURNS STOCK: put the exact consumed
+                                // ingredient quantities back into their original
+                                // FIFO batches (refunds deliberately do NOT do
+                                // this — refunded food is assumed already made).
+                                  if (order.id != null) {
+                                    try {
+                                      reverseSaleDeduction(order.id, operatorName);
+                                    } catch (error) {
+                                      console.error('[v0] Stock return skipped on reverse:', error);
+                                    }
+                                  }
+                                  // Revert customer spend & credit in CRM
+                                  const custPhone = order.dineInPhone || (order as any).deliveryPhone || (order as any).takeawayPhone || (order as any).customerPhone;
+                                  if (custPhone) {
+                                    try {
+                                      reverseCustomerOrder({
+                                        orderNumber: order.orderNumber,
+                                        phone: custPhone,
+                                        total: order.total || 0,
+                                        credit: (order as any).credit || 0,
+                                        staffName: operatorName,
+                                      });
+                                    } catch (err) {
+                                      console.error('[crm] reverseCustomerOrder failed on reverse:', err);
+                                    }
+                                  }
+                                if (result.updatedOrder) {
+                                  // COMMIT FIRST, SYNC THE RECEIPT AFTER.
+                                  // This used to live inside the try/catch BELOW the
+                                  // awaited receipt update, so if that call threw the
+                                  // reversal was silently abandoned and the ticket
+                                  // stayed as it was. A ticket cancelled from the
+                                  // over-time / live-order drawer has no stored
+                                  // receipt to patch, so it threw every single time —
+                                  // which is exactly why a CANCELLED order could
+                                  // never be reversed from this drawer. The status
+                                  // write is the source of truth and must never
+                                  // depend on the receipt side-effect succeeding.
+                                  //
+                                  // Write back by ORDER IDENTITY, never by list
+                                  // position: `index` counts the FILTERED / searched
+                                  // rows rendered above, but the store is unfiltered,
+                                  // so using it rewrote a DIFFERENT order. Matching on
+                                  // orderNumber + createdAt is the same key the admin
+                                  // history table and the store's own cancelOrder /
+                                  // markOrderComplete use. Functional updater so it
+                                  // can't act on a stale array.
+                                  const settled = result.updatedOrder;
+                                  setCompletedOrders((prev) =>
+                                    prev.map((o) =>
+                                      o.orderNumber === order.orderNumber && o.createdAt === order.createdAt
+                                        ? (settled as unknown as typeof o)
+                                        : o,
+                                    ),
+                                  );
+                                  setSelectedHistoryOrder(settled);
+                                  {
+                                    const ru = settled;
+                                    const extentLabel = ru.reversalStatus === 'PARTIAL' ? 'Partial' : 'Full';
+                                    const amt = (ru.reversalAmount ?? 0).toFixed(0);
+                                    addNotification(
+                                      'reversed',
+                                      `${extentLabel} Reversal`,
+                                      `Rs ${amt} returned before settlement.`,
+                                      undefined,
+                                      invoiceLabelWithTable(
+                                        `BP-${String(ru.orderNumber ?? order.orderNumber).padStart(5, '0')}`,
+                                        ru.orderType ?? order.orderType,
+                                        ru.tableNumber ?? order.tableNumber,
+                                      ),
+                                    );
+                                  }
+
+                                  // Best-effort receipt sync. A cancelled ticket may
+                                  // have no receipt on file; that is not a failure of
+                                  // the reversal, so it only logs.
+                                  try {
+                                    const delay = ReceiptUpdateService.getRecommendedDelay(
+                                      order.status,
+                                      settled.status
+                                    );
+                                    await ReceiptUpdateService.updateReceiptWithDelay(
+                                      order,
+                                      settled,
+                                      { delayMs: delay }
+                                    );
+                                  } catch (error) {
+                                    console.error('[v0] Receipt sync failed after reverse (order still reversed):', error);
+                                  }
+                                }
+                              }}
+                              className="px-1.5 py-1.5 rounded-lg border border-gray-300 text-orange-600 hover:bg-orange-50 transition-all duration-150 cursor-pointer">
+                              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/reverse-blrLGrCSLfi9kHQ8MLmPG8Mt7iqjXE.png" alt="Reverse" className="w-4 h-4 brightness-0 saturate-200" style={{ filter: 'invert(42%) sepia(89%) saturate(1474%) hue-rotate(2deg) brightness(104%) contrast(104%)' }} />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            <p>Reverse Order</p>
+                          </TooltipContent>
+                        </Tooltip>
+                      )}
+                      
+                      {/* Refund Button - show for PAID and PARTIAL orders */}
+                      {canRefundOrder(order) && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button 
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                const result = refundOrder(order, 'cashier-001');
+                                if (!result.success) {
+                                  alert(result.message);
+                                  return;
+                                }
+                                if (result.updatedOrder && order.id != null) {
+                                  const paidAmount = order.amountReceived ?? ((order.cash ?? 0) + (order.online ?? 0) + (order.card ?? 0));
+                                  const refundRatio = paidAmount > 0
+                                    ? (result.updatedOrder.refundAmount ?? 0) / paidAmount
+                                    : 1;
+                                  // Guarded: a cancelled ticket may have no consumed
+                                  // stock on record; that must not block the refund.
+                                  try {
+                                    recordRefundWastage(
+                                      order.id,
+                                      `${order.id}-${result.updatedOrder.refundedAt instanceof Date ? result.updatedOrder.refundedAt.getTime() : Date.now()}`,
+                                      refundRatio,
+                                      operatorName,
+                                    );
+                                  } catch (error) {
+                                    console.error('[v0] Wastage record skipped on refund:', error);
+                                  }
+                                }
+                                if (result.updatedOrder) {
+                                  // COMMIT FIRST, SYNC THE RECEIPT AFTER — same fix
+                                  // as the Reverse handler above. The write-back used
+                                  // to sit after an awaited receipt patch, so a
+                                  // cancelled ticket (which has no stored receipt)
+                                  // threw and the refund was silently dropped.
+                                  // Identity-matched write-back: the filtered row
+                                  // index must never be used against the full store.
+                                  const settled = result.updatedOrder;
+                                  setCompletedOrders((prev) =>
+                                    prev.map((o) =>
+                                      o.orderNumber === order.orderNumber && o.createdAt === order.createdAt
+                                        ? (settled as unknown as typeof o)
+                                        : o,
+                                    ),
+                                  );
+                                  setSelectedHistoryOrder(settled);
+                                  {
+                                    const ru = settled;
+                                    const extentLabel = ru.refundStatus === 'PARTIAL' ? 'Partial' : 'Full';
+                                    const amt = (ru.refundAmount ?? 0).toFixed(0);
+                                    addNotification(
+                                      'refunded',
+                                      `${extentLabel} Refund`,
+                                      `Rs ${amt} returned to the customer.`,
+                                      undefined,
+                                      invoiceLabelWithTable(
+                                        `BP-${String(ru.orderNumber ?? order.orderNumber).padStart(5, '0')}`,
+                                        ru.orderType ?? order.orderType,
+                                        ru.tableNumber ?? order.tableNumber,
+                                      ),
+                                    );
+                                  }
+
+                                  // Best-effort receipt sync; never blocks the refund.
+                                  try {
+                                    const delay = ReceiptUpdateService.getRecommendedDelay(
+                                      order.status,
+                                      settled.status
+                                    );
+                                    await ReceiptUpdateService.updateReceiptWithDelay(
+                                      order,
+                                      settled,
+                                      { delayMs: delay }
+                                    );
+                                  } catch (error) {
+                                    console.error('[v0] Receipt sync failed after refund (order still refunded):', error);
+                                  }
+                                }
+                              }}
+                              className="px-1.5 py-1.5 rounded-lg border border-gray-300 text-red-600 hover:bg-red-50 transition-all duration-150 cursor-pointer">
+                              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="Refund" className="w-4 h-4" />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            <p>Refund Order (Rs {(order.status === 'PARTIAL' ? order.total - (order.credit || 0) : order.total).toFixed(2)})</p>
+                          </TooltipContent>
+                        </Tooltip>
+                      )}
+                    </div>
+                  )}
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Payment Modal for History Orders - Same UI as Main Payment Modal */}
+      {showPaymentHistoryModal && paymentHistoryOrder && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setShowPaymentHistoryModal(false)}>
+          <div className="bg-white rounded-lg shadow-2xl w-full max-w-md h-auto overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+            {/* Modal Header */}
+                <div className="flex items-center justify-between px-4 py-[15px] rounded-t-lg bg-black text-white">
+              <h2 className="font-bold text-[14px] ml-[4px] text-white">Payment</h2>
+              <button 
+                onClick={() => {
+                  setShowPaymentHistoryModal(false);
+                  setPaymentHistoryOrder(null);
+                }}
+                className="text-white hover:text-gray-300 text-lg transition-colors"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Modal Content */}
+          <div className="px-6 pt-5 pb-1 space-y-3 min-h-96">
+              {/* Bill Summary */}
+              <div className="bg-white rounded-lg py-2 px-5 text-black text-center mb-4 -mt-2">
+                <p className="text-gray-600 text-[11px] font-semibold tracking-widest mb-1">PENDING AMOUNT</p>
+                <p className="text-xl font-bold">Rs {paymentHistoryOrder.credit.toFixed(2)}</p>
+              </div>
+
+
+              {/* Payment Method Tabs */}
+              <div className="flex gap-2 border-2 border-gray-200 rounded-lg p-1">
+                {(['split', 'cash', 'online', 'card'] as const).map((method) => (
+                  <button
+                    key={method}
+                    onClick={() => setHistoryPaymentMethod(method)}
+                    className={`flex-1 py-2.5 px-3 rounded-lg font-semibold text-xs transition-all duration-200 ${
+                      historyPaymentMethod === method
+                        ? 'bg-black text-white'
+                        : 'bg-white text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    {method === 'cash' ? 'Cash' : method === 'card' ? 'Card' : method === 'split' ? 'Split' : 'Online'}
+                  </button>
+                ))}
+              </div>
+
+              {/* Quick Amount Buttons */}
+              {historyPaymentMethod === 'cash' && (
+                <div>
+                  <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button 
+                      onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.credit.toFixed(2))}
+                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                    >
+                      Rs {paymentHistoryOrder.credit.toFixed(2)}
+                    </button>
+                    <button 
+                      onClick={() => setHistoryPaymentAmount('500')}
+                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                    >
+                      Rs 500.00
+                    </button>
+                    <button 
+                      onClick={() => setHistoryPaymentAmount('1000')}
+                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                    >
+                      Rs 1,000.00
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Cash Received Input */}
+              {historyPaymentMethod === 'cash' && (
+                <div>
+                  <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2 flex items-center justify-between">
+                    <span>AMOUNT TO PAY</span>
+                    {historyPaymentAmount && (
+                      <span className={parseFloat(historyPaymentAmount) > paymentHistoryOrder.credit ? 'text-green-600' : parseFloat(historyPaymentAmount) < paymentHistoryOrder.credit ? 'text-red-600' : 'text-gray-600'}>
+                        {parseFloat(historyPaymentAmount) > paymentHistoryOrder.credit 
+                          ? `(Excess: Rs ${(parseFloat(historyPaymentAmount) - paymentHistoryOrder.credit).toFixed(2)})` 
+                          : parseFloat(historyPaymentAmount) < paymentHistoryOrder.credit 
+                          ? `(Remaining: Rs ${(paymentHistoryOrder.credit - parseFloat(historyPaymentAmount)).toFixed(2)})` 
+                          : ''}
+                      </span>
+                    )}
+                  </p>
+                  <input 
+                    type="number"
+                    value={historyPaymentAmount}
+                    onChange={(e) => setHistoryPaymentAmount(e.target.value)}
+                    placeholder={`Max: ${paymentHistoryOrder.credit.toFixed(2)}`}
+                    className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                  />
+                </div>
+              )}
+
+              {/* Online Payment Input */}
+              {historyPaymentMethod === 'online' && (
+                <div className="space-y-3">
+                  <div>
+                    <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
+                    <div className="grid grid-cols-3 gap-2">
+                      <button 
+                        onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.credit.toFixed(2))}
+                        className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                      >
+                        Rs {paymentHistoryOrder.credit.toFixed(2)}
+                      </button>
+                      <button 
+                        onClick={() => setHistoryPaymentAmount('500')}
+                        className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                      >
+                        Rs 500.00
+                      </button>
+                      <button 
+                        onClick={() => setHistoryPaymentAmount('1000')}
+                        className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                      >
+                        Rs 1,000.00
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">AMOUNT TO PAY</p>
+                    <input 
+                      type="number"
+                      value={historyPaymentAmount}
+                      onChange={(e) => setHistoryPaymentAmount(e.target.value)}
+                      placeholder={`Max: ${paymentHistoryOrder.credit.toFixed(2)}`}
+                      className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Card Payment Input */}
+              {historyPaymentMethod === 'card' && (
+                <div className="space-y-3">
+                  <div>
+                    <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
+                    <div className="grid grid-cols-3 gap-2">
+                      <button 
+                        onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.credit.toFixed(2))}
+                        className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                      >
+                        Rs {paymentHistoryOrder.credit.toFixed(2)}
+                      </button>
+                      <button 
+                        onClick={() => setHistoryPaymentAmount('500')}
+                        className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                      >
+                        Rs 500.00
+                      </button>
+                      <button 
+                        onClick={() => setHistoryPaymentAmount('1000')}
+                        className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
+                      >
+                        Rs 1,000.00
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">AMOUNT TO PAY</p>
+                    <input 
+                      type="number"
+                      value={historyPaymentAmount}
+                      onChange={(e) => setHistoryPaymentAmount(e.target.value)}
+                      placeholder={`Max: ${paymentHistoryOrder.credit.toFixed(2)}`}
+                      className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Split Payment Inputs */}
+              {historyPaymentMethod === 'split' && (
+                <div className="space-y-2">
+                  <div className="flex gap-3">
+                    <div className="flex-1">
+                      <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">CASH</p>
+                      <input 
+                        type="number"
+                        value={historySplitCash}
+                        onChange={(e) => setHistorySplitCash(e.target.value)}
+                        placeholder="Enter cash amount"
+                        className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                      />
+                    </div>
+                    <div className="flex-1">
+                      <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">ONLINE</p>
+                      <input 
+                        type="number"
+                        value={historySplitOnline}
+                        onChange={(e) => setHistorySplitOnline(e.target.value)}
+                        placeholder="Enter online amount"
+                        className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                      />
+                    </div>
+                  </div>
+                  {(() => {
+                    const cash = parseFloat(historySplitCash) || 0;
+                    const online = parseFloat(historySplitOnline) || 0;
+                    const paid = cash + online;
+                    const remaining = paymentHistoryOrder.credit - paid;
+                    return (
+                      <div className={`p-[11px] rounded-lg border-2 ${remaining > 0 ? 'bg-orange-50 border-orange-200' : 'bg-green-50 border-green-200'}`}>
+                        <div className="text-[11px] flex justify-between mb-[7px] text-gray-700">
+                          <span className="font-medium">Total Paid</span>
+                          <span className="font-semibold">Rs {paid.toFixed(2)}</span>
+                        </div>
+                        <div className={`text-[11px] flex justify-between font-bold ${remaining > 0 ? 'text-orange-700' : 'text-green-700'}`}>
+                          <span>{remaining > 0 ? 'Credit' : 'Excess'}</span>
+                          <span>Rs {Math.abs(remaining).toFixed(2)}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Action Buttons */}
+              <div className="flex gap-2 pt-4 pb-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPaymentHistoryModal(false);
+                    setPaymentHistoryOrder(null);
+                  }}
+                  className="flex-1 py-2.5 px-3 border-2 border-gray-200 hover:border-black rounded-lg font-semibold text-xs transition-all duration-150 text-black hover:bg-gray-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => {
+                    let paymentAmount = 0;
+                    const tender: { cash?: number; card?: number; online?: number } = {};
+
+                    if (historyPaymentMethod === 'split') {
+                      const cashAmount = parseFloat(historySplitCash) || 0;
+                      const onlineAmount = parseFloat(historySplitOnline) || 0;
+                      const cardAmount = parseFloat(historySplitCard) || 0;
+                      paymentAmount = cashAmount + onlineAmount + cardAmount;
+                      tender.cash = cashAmount;
+                      tender.online = onlineAmount;
+                      tender.card = cardAmount;
+                    } else {
+                      paymentAmount = parseFloat(historyPaymentAmount) || paymentHistoryOrder.credit;
+                      if (historyPaymentMethod === 'cash') tender.cash = paymentAmount;
+                      else if (historyPaymentMethod === 'card') tender.card = paymentAmount;
+                      else if (historyPaymentMethod === 'online') tender.online = paymentAmount;
+                    }
+
+                    // FIFO bulk settlement: the opened order takes its own pending
+                    // first, then the remainder pays the customer's OTHER credited
+                    // orders (oldest first). Only fully covered orders flip to
+                    // PAID — a bulk payment never auto-pays an under-covered order.
+                    const phoneOf = (o: PosOrder) =>
+                      (o as any).customerPhone || o.dineInPhone || (o as any).deliveryPhone || (o as any).takeawayPhone;
+                    const nextOrders = allocateCreditPayment(
+                      completedOrders,
+                      (_o, i) => i === paymentHistoryOrder.index,
+                      phoneOf,
+                      paymentAmount,
+                      tender,
+                    );
+                    const updatedOrder = nextOrders[paymentHistoryOrder.index];
+
+                    setCompletedOrders(nextOrders);
+                    setSelectedHistoryOrder(updatedOrder);
+                    setCreditBalance((updatedOrder as any).credit ?? 0);
+
+                    // Sync credit payment with CRM
+                    const histPhone = (updatedOrder as any).customerPhone || updatedOrder.dineInPhone || (updatedOrder as any).deliveryPhone || (updatedOrder as any).takeawayPhone;
+                    if (histPhone && paymentAmount > 0) {
+                      const histCust = findCustomerByPhone(histPhone);
+                      if (histCust) {
+                        try {
+                          addCreditTransaction({
+                            customerId: histCust.id,
+                            type: 'Payment Received',
+                            amount: paymentAmount,
+                            description: `Payment for Order #BP-${String(updatedOrder.orderNumber).padStart(5, '0')}`,
+                            orderId: updatedOrder.orderNumber,
+                            staffName: operatorName,
+                          });
+                        } catch (e) {
+                          console.error('[crm] addCreditTransaction failed:', e);
+                        }
+                      }
+                    }
+                    
+                    setShowPaymentHistoryModal(false);
+                    setPaymentHistoryOrder(null);
+                    setHistoryPaymentAmount('');
+                    setHistorySplitCash('');
+                    setHistorySplitOnline('');
+                    setHistorySplitCard('');
+                  }}
+                  className="flex-1 py-2.5 px-3 bg-black text-white rounded-lg font-semibold text-xs hover:bg-gray-900 transition-all duration-150"
+                >
+                  Pay Now
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  )}
+
+    {/* Variant / Size Selection Modal */}
+    {variantProduct && (
+      <div
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
+        onClick={() => setVariantProduct(null)}
+      >
+        <div
+          className="w-full max-w-sm rounded-lg bg-white shadow-2xl overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Modal Header */}
+          <div className="flex items-center justify-between bg-black px-4 py-3">
+            <div>
+              <h3 className="text-sm font-bold text-white">{variantProduct.name}</h3>
+              <p className="text-[11px] text-white/60">Select a size to add</p>
+            </div>
+            <button
+              onClick={() => setVariantProduct(null)}
+              className="flex h-7 w-7 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white transition-colors"
+              aria-label="Close"
+            >
+              &times;
+            </button>
+          </div>
+
+          {/* Modal Content */}
+          <div className="p-4 space-y-2">
+            {variantProduct.variants?.map((variant) => (
+              <button
+                key={variant.label}
+                onClick={() => addVariantToOrder(variantProduct, variant)}
+                className="flex w-full items-center justify-between rounded-lg border border-gray-200 px-4 py-3 text-left transition-colors hover:border-black hover:bg-gray-50"
+              >
+                <span className="text-sm font-semibold text-gray-900">{variant.label}</span>
+                <span className="rounded-full bg-black px-3 py-1 text-xs font-bold text-white">
+                  Rs {variant.price}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    )}
+
+    {/* Deal Choice Selection Modal — one picker per at-till choice, generic
+        (works for pizza flavours, drinks, sides, anything the deal defines) */}
+    {dealProduct && (() => {
+      const dealItems = getDealItems(dealProduct.id);
+      const choiceSlots = dealChoiceSlots(dealProduct.id);
+      const choiceCount = choiceSlots.length;
+      // Only slots that offer a REAL choice (2+ products) need a cashier tap.
+      // Single-option slots are auto-filled (see effect above) and hidden below,
+      // so they never block the button.
+      const pickerSlots = choiceSlots.filter((s) => s.options.length > 1);
+      const allSelected = choiceSlots.every(
+        (slot, i) => slot.options.length <= 1 || Boolean(dealFlavours[i]),
+      );
+      // Build the "Deal includes" summary. Choice slots are expanded in item
+      // order, so we walk a cursor over dealFlavours to read the actually
+      // selected product for each unit and group identical selections into a
+      // single quantity line (e.g. "(4x) Coke") instead of a generic "Choice".
+      let choiceCursor = 0;
+      const dealIncludeLines: { qty: number; label: string }[] = [];
+      for (const item of dealItems) {
+        if (item.choice) {
+          const groups: { name: string; qty: number }[] = [];
+          for (let k = 0; k < item.qty; k++) {
+            const chosen = dealFlavours[choiceCursor++];
+            const name = chosen
+              ? `${chosen}${item.size ? ` (${item.size})` : ''}`
+              : describeItem(item);
+            const existing = groups.find((g) => g.name === name);
+            if (existing) existing.qty += 1;
+            else groups.push({ name, qty: 1 });
+          }
+          for (const g of groups) dealIncludeLines.push({ qty: g.qty, label: g.name });
+        } else {
+          dealIncludeLines.push({ qty: item.qty, label: item.label });
+        }
+      }
+      return (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setDealProduct(null)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex shrink-0 items-center justify-between bg-black px-4 py-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">{dealProduct.name}</h3>
+                <p className="text-[11px] text-white/60">
+                  {pickerSlots.length === 0
+                    ? 'Confirm deal contents'
+                    : pickerSlots.length > 1
+                      ? `Make ${pickerSlots.length} selections`
+                      : 'Make a selection'}
+                </p>
+              </div>
+              <button
+                onClick={() => setDealProduct(null)}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white transition-colors"
+                aria-label="Close"
+              >
+                &times;
+              </button>
+            </div>
+
+            {/* Modal Content */}
+            <div className="flex-1 space-y-4 overflow-y-auto p-4">
+              {/* Deal contents list */}
+              <div className="space-y-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                  Deal includes
+                </label>
+                <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                  <ul className="space-y-1.5">
+                    {dealIncludeLines.map((line, idx) => (
+                      <li key={idx} className="flex items-center gap-2 text-sm font-semibold text-gray-900">
+                        <span className="inline-flex h-6 min-w-[2.25rem] items-center justify-center rounded-lg bg-black px-1.5 text-[11px] font-bold text-white">
+                          {`(${line.qty}x)`}
+                        </span>
+                        {line.label}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              {/* Choice pickers, one per at-till selection the deal defines.
+                  Each slot carries its own options (pizza flavours, drinks,
+                  sides, ...) so the same modal drives any kind of deal. */}
+              {choiceSlots.map((slot, i) => {
+                // Single-option (or empty) slots need no cashier decision — they
+                // are auto-selected and shown in the "Deal includes" list above
+                // as a quantity, so we don't render a picker for them.
+                if (slot.options.length <= 1) return null;
+                // Number repeated pickers by their position among the VISIBLE
+                // (multi-option) slots that share the same label.
+                const sameLabelPickers = choiceSlots.filter(
+                  (s) => s.options.length > 1 && s.label === slot.label,
+                ).length;
+                const ordinal =
+                  sameLabelPickers > 1
+                    ? choiceSlots
+                        .slice(0, i + 1)
+                        .filter((s) => s.options.length > 1 && s.label === slot.label).length
+                    : 0;
+                const heading = `${slot.label}${ordinal ? ` ${ordinal}` : ''}`;
+                return (
+                  <div key={i} className="space-y-2">
+                    <label className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                      {heading}
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {slot.options.map((option) => {
+                        const selected = dealFlavours[i] === option;
+                        return (
+                          <button
+                            key={option}
+                            onClick={() => {
+                              const next = [...dealFlavours];
+                              next[i] = option;
+                              setDealFlavours(next);
+                            }}
+                            className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                              selected
+                                ? 'border-black bg-black text-white'
+                                : 'border-gray-200 bg-white text-gray-900 hover:border-gray-400'
+                            }`}
+                          >
+                            {option}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="shrink-0 border-t border-gray-100 p-4">
+              <button
+                onClick={() => addDealToOrder(dealProduct, dealFlavours.slice(0, choiceCount))}
+                disabled={!allSelected}
+                className="flex w-full items-center justify-center rounded-lg bg-black px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300"
+              >
+                Add to order · Rs {dealProduct.price}
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    })()}
+  </div>
+  );
+}

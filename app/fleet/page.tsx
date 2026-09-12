@@ -1,0 +1,21 @@
+import type { Metadata } from 'next';
+import React from 'react';
+import FleetCommand from '@/components/fleet/fleet-command';
+
+export const metadata: Metadata = {
+  title: 'Rider Fleet Command Center — BistroOS',
+  description: 'Live delivery fleet operations, rider dispatch, and real-time order tracking.',
+};
+
+const FONT_STYLE: React.CSSProperties = {
+  fontFamily: "'Rubik', sans-serif",
+  ['--font-rms' as any]: "'Rubik', sans-serif",
+};
+
+export default function FleetPage() {
+  return (
+    <div style={FONT_STYLE}>
+      <FleetCommand />
+    </div>
+  );
+}
