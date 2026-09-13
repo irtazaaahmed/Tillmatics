@@ -1,5 +1,4 @@
 import { CompletedOrder } from '@/types/cashier';
-import { normalizePhone } from '@/lib/crm-store';
 
 export interface OrderActionResult {
   success: boolean;
@@ -190,72 +189,17 @@ export function getRefundInfo(order: CompletedOrder): string {
 /* ------------------------- Bulk credit settlement ------------------------ */
 
 /**
- * Distribute a credit payment across a customer's outstanding credited orders,
- * oldest first (FIFO). The opened order is settled first; any remainder then
- * pays the customer's OTHER credited orders. An order only flips to PAID once
- * its OWN remaining credit reaches 0 — a bulk payment can therefore never
- * auto-pay an order that isn't fully covered (the old per-order math zeroed the
- * opened order's credit and marked it PAID no matter how much was still owed
- * elsewhere). Returns the FULL order list with touched orders replaced;
- * untouched entries keep their original references.
+ * Credit settlement wiring removed — a payment is no longer distributed across
+ * a customer's outstanding credited orders. The signature stays in place so
+ * every caller keeps compiling and the customer pages render untouched;
+ * incoming order lists are returned unchanged (no credit is settled or written).
  */
 export function allocateCreditPayment<T extends { credit?: number; cash?: number; card?: number; online?: number; paidCredit?: number; originalCredit?: number; status?: string; createdAt?: number }>(
   allOrders: T[],
-  isTarget: (o: T, index: number) => boolean,
-  phoneOf: (o: T) => string | undefined,
-  paymentAmount: number,
-  tender: { cash?: number; card?: number; online?: number } = {},
+  _isTarget: (o: T, index: number) => boolean,
+  _phoneOf: (o: T) => string | undefined,
+  _paymentAmount: number,
+  _tender: { cash?: number; card?: number; online?: number } = {},
 ): T[] {
-  const targetIdx = allOrders.findIndex(isTarget);
-  if (targetIdx < 0 || paymentAmount <= 0) return allOrders;
-  const target = allOrders[targetIdx];
-  const pendingOf = (o: T) => Math.max(0, o.credit ?? 0);
-
-  // 1. The opened order takes its own pending first.
-  const appliedToTarget = Math.min(pendingOf(target), paymentAmount);
-  let remaining = paymentAmount - appliedToTarget;
-
-  const next = [...allOrders];
-  next[targetIdx] = {
-    ...target,
-    credit: pendingOf(target) - appliedToTarget,
-    paidCredit: (target.paidCredit ?? 0) + appliedToTarget,
-    originalCredit: target.originalCredit ?? pendingOf(target),
-    status: pendingOf(target) - appliedToTarget === 0 ? 'PAID' : 'PARTIAL',
-    cash: (target.cash ?? 0) + (tender.cash ?? 0),
-    card: (target.card ?? 0) + (tender.card ?? 0),
-    online: (target.online ?? 0) + (tender.online ?? 0),
-  } as T;
-
-  // 2. Remainder pays the customer's other credited orders, oldest first.
-  if (remaining > 0) {
-    const targetPhone = normalizePhone(phoneOf(target) || '');
-    const others = next
-      .map((o, i) => ({ o, i }))
-      .filter(
-        ({ o, i }) =>
-          i !== targetIdx &&
-          targetPhone !== '' &&
-          normalizePhone(phoneOf(o) || '') === targetPhone &&
-          pendingOf(o) > 0 &&
-          o.status !== 'CANCELLED' &&
-          o.status !== 'REVERSED' &&
-          o.status !== 'REFUNDED',
-      )
-      .sort((a, b) => (a.o.createdAt ?? 0) - (b.o.createdAt ?? 0));
-    for (const { o, i } of others) {
-      if (remaining <= 0) break;
-      const pending = pendingOf(o);
-      const applied = Math.min(pending, remaining);
-      remaining -= applied;
-      next[i] = {
-        ...o,
-        credit: pending - applied,
-        paidCredit: (o.paidCredit ?? 0) + applied,
-        status: pending - applied === 0 ? 'PAID' : 'PARTIAL',
-      } as T;
-    }
-  }
-
-  return next;
+  return allOrders;
 }
