@@ -471,32 +471,10 @@ export function addCreditTransaction(input: {
   orderId?: number | null;
   staffName?: string;
 }): CreditTransaction | undefined {
-  const customer = state.customers.find((c) => c.id === input.customerId);
-  if (!customer) return undefined;
-
-  const newBalance = +(customer.creditBalance + input.amount).toFixed(2);
-  const nextId = state.creditTransactions.length > 0
-    ? Math.max(...state.creditTransactions.map((t) => t.id)) + 1
-    : 1;
-
-  const txn: CreditTransaction = {
-    id: nextId,
-    customerId: input.customerId,
-    date: new Date().toISOString().split('T')[0],
-    type: input.type,
-    amount: input.amount,
-    balanceAfter: newBalance,
-    description: input.description,
-    orderId: input.orderId ?? null,
-    staffName: input.staffName ?? 'Staff',
-  };
-
-  state.creditTransactions = [txn, ...state.creditTransactions];
-  state.customers = state.customers.map((c) =>
-    c.id === input.customerId ? { ...c, creditBalance: newBalance } : c,
-  );
-  emit();
-  return txn;
+  // Credit wiring removed — customer-credit transactions are no longer
+  // recorded and balances are never updated. Signatures stay in place so the
+  // customer pages keep rendering untouched.
+  return undefined;
 }
 
 /**
@@ -505,7 +483,6 @@ export function addCreditTransaction(input: {
  * - Increments totalOrders and totalSpent.
  * - Recalculates averageOrderValue and updates favorite items from real quantities.
  * - Recalculates auto-assigned segment.
- * - If order has credit (udhaar), logs a Credit Used transaction.
  */
 export function recordCustomerOrder(order: {
   orderNumber: number;
@@ -562,29 +539,6 @@ export function recordCustomerOrder(order: {
 
   const updatedSegment = computeSegment(newTotalSpent, newTotalOrders, customer.segment);
 
-  // 2. Handle credit (Udhaar)
-  const creditOwed = order.credit ?? 0;
-  let newCreditBalance = customer.creditBalance;
-  if (creditOwed > 0) {
-    // Customer owes credit -> negative creditBalance impact
-    newCreditBalance = +(customer.creditBalance - creditOwed).toFixed(2);
-    const nextTxnId = state.creditTransactions.length > 0
-      ? Math.max(...state.creditTransactions.map((t) => t.id)) + 1
-      : 1;
-    const creditTxn: CreditTransaction = {
-      id: nextTxnId,
-      customerId: customer.id,
-      date: today,
-      type: 'Credit Used',
-      amount: -creditOwed,
-      balanceAfter: newCreditBalance,
-      description: `Order #BP-${String(order.orderNumber).padStart(5, '0')} (${order.orderType || 'Order'})`,
-      orderId: order.orderNumber,
-      staffName: order.staffName || 'Cashier',
-    };
-    state.creditTransactions = [creditTxn, ...state.creditTransactions];
-  }
-
   const updatedCustomer: Customer = {
     ...customer,
     totalOrders: newTotalOrders,
@@ -594,7 +548,6 @@ export function recordCustomerOrder(order: {
     lastVisitDate: today,
     favoriteItems: updatedFavorites,
     segment: updatedSegment,
-    creditBalance: newCreditBalance,
     loyaltyPoints: customer.loyaltyPoints + Math.floor(order.total),
   };
 
@@ -623,27 +576,6 @@ export function reverseCustomerOrder(order: {
   const newTotalSpent = Math.max(0, +(customer.totalSpent - (order.total || 0)).toFixed(2));
   const newAov = newTotalOrders > 0 ? +(newTotalSpent / newTotalOrders).toFixed(2) : 0;
 
-  let newCreditBalance = customer.creditBalance;
-  const creditOwed = order.credit ?? 0;
-  if (creditOwed > 0) {
-    newCreditBalance = +(customer.creditBalance + creditOwed).toFixed(2);
-    const nextTxnId = state.creditTransactions.length > 0
-      ? Math.max(...state.creditTransactions.map((t) => t.id)) + 1
-      : 1;
-    const creditTxn: CreditTransaction = {
-      id: nextTxnId,
-      customerId: customer.id,
-      date: new Date().toISOString().split('T')[0],
-      type: 'Refund Issued',
-      amount: creditOwed,
-      balanceAfter: newCreditBalance,
-      description: `Reversal of Order #BP-${String(order.orderNumber).padStart(5, '0')}`,
-      orderId: order.orderNumber,
-      staffName: order.staffName || 'Cashier',
-    };
-    state.creditTransactions = [creditTxn, ...state.creditTransactions];
-  }
-
   const updatedSegment = computeSegment(newTotalSpent, newTotalOrders, customer.segment);
 
   const updatedCustomer: Customer = {
@@ -652,7 +584,6 @@ export function reverseCustomerOrder(order: {
     totalSpent: newTotalSpent,
     averageOrderValue: newAov,
     segment: updatedSegment,
-    creditBalance: newCreditBalance,
     loyaltyPoints: Math.max(0, customer.loyaltyPoints - Math.floor(order.total)),
   };
 

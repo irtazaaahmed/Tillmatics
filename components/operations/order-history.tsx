@@ -15,7 +15,6 @@ import {
   reverseCustomerOrder,
   findCustomerByPhone,
   getCreditTransactions,
-  addCreditTransaction,
   normalizePhone,
   type Customer as CrmCustomer,
 } from '@/lib/crm-store';
@@ -236,38 +235,41 @@ export default function OrderHistory() {
       else if (payMethod === 'online') tender.online = paymentAmount;
     }
 
-    // FIFO bulk settlement: the opened order takes its own pending first, then
-    // the remainder pays the customer's OTHER credited orders (oldest first).
-    // Only fully covered orders flip to PAID — a bulk payment can never
-    // auto-pay an order that isn't fully covered. See allocateCreditPayment.
-    const phoneOf = (o: PosOrder) =>
-      (o as any).customerPhone || o.dineInPhone || (o as any).deliveryPhone || (o as any).takeawayPhone;
-    setOrders((prev) =>
-      allocateCreditPayment(prev, (o) => keyOf(o) === payKey, phoneOf, paymentAmount, tender),
-    );
-
-    // Sync credit payment with CRM
-    const histPhone = (payOrder as any).customerPhone || payOrder.dineInPhone || (payOrder as any).deliveryPhone || (payOrder as any).takeawayPhone;
-    if (histPhone && paymentAmount > 0) {
-      const histCust = findCustomerByPhone(histPhone);
-      if (histCust) {
-        try {
-          addCreditTransaction({
-            customerId: histCust.id,
-            type: 'Payment Received',
-            amount: paymentAmount,
-            description: `Payment for Order #BP-${String(payOrder.orderNumber).padStart(5, '0')}`,
-            orderId: payOrder.orderNumber,
-            staffName: 'Admin',
-          });
-        } catch (e) {
-          console.error('[crm] addCreditTransaction failed:', e);
-        }
-      }
+    // Plain settlement - a payment settles THIS order only (credit wiring
+    // removed). Full coverage flips it to PAID; a short payment leaves it
+    // PARTIAL with the remainder still owed on the ticket.
+    if (paymentAmount <= 0) {
+      closePayModal();
+      return;
     }
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (keyOf(o) !== payKey) return o;
+        const isCredit = o.credit != null;
+        const pendingOf = Math.max(0, isCredit ? (o.credit ?? 0) : leftToPay(o));
+        const applied = Math.min(pendingOf, paymentAmount);
+        const remaining = pendingOf - applied;
+        const settled = {
+          ...o,
+          status: remaining === 0 ? ('PAID' as const) : ('PARTIAL' as const),
+          cash: (o.cash ?? 0) + (tender.cash ?? 0),
+          card: (o.card ?? 0) + (tender.card ?? 0),
+          online: (o.online ?? 0) + (tender.online ?? 0),
+        };
+        return isCredit
+          ? {
+              ...settled,
+              credit: remaining,
+              paidCredit: ((o as any).paidCredit ?? 0) + applied,
+              originalCredit: (o as any).originalCredit ?? pendingOf,
+            }
+          : settled;
+      }),
+    );
 
     closePayModal();
   };
+
 
   // Reverse an order — identical to the cashier's Reverse action, including the
   // side-effects the cashier runs so both paths stay in sync. Runs the shared
@@ -509,7 +511,20 @@ export default function OrderHistory() {
                   return (
                     <Fragment key={key}>
                       <tr
-                        onClick={() => setOpenKey(open ? null : key)}
+                        onClick={() => {
+                          // A credited ticket (still owed or settled-from-credit)
+                          // opens the customer's Credit Ledger drawer on press;
+                          // every other order keeps the expand-items behavior.
+                          if (
+                            (owed > 0 || (o as any).originalCredit > 0) &&
+                            status !== 'REVERSED' &&
+                            status !== 'REFUNDED'
+                          ) {
+                            openCreditDrawer(o);
+                          } else {
+                            setOpenKey(open ? null : key);
+                          }
+                        }}
                         className={`group cursor-pointer text-center transition-colors [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0 ${
                           open ? 'bg-gray-50' : 'bg-white hover:bg-gray-50/70'
                         }`}
@@ -538,45 +553,12 @@ export default function OrderHistory() {
                         </td>
                         <td className="px-3 py-3 text-center text-[12px] font-normal tabular-nums text-gray-900">
                           {currency(o.total ?? 0)}
-                          {owed > 0 ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openCreditDrawer(o);
-                              }}
-                              className="mt-1 inline-flex items-center gap-1 rounded bg-orange-600 hover:bg-orange-700 text-white px-2 py-0.5 text-[10px] font-bold shadow-sm transition-colors"
-                              title="View customer credit record"
-                            >
-                              <Wallet size={10} />
-                              <span>Credited: {currency(owed)}</span>
-                            </button>
-                          ) : (o as any).originalCredit > 0 ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openCreditDrawer(o);
-                              }}
-                              className="mt-1 inline-flex items-center gap-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-0.5 text-[10px] font-bold shadow-sm transition-colors"
-                              title="Credit settled. Click to view customer credit record"
-                            >
-                              <Wallet size={10} />
-                              <span>Credit Settled</span>
-                            </button>
-                          ) : null}
                         </td>
                         <td className="px-3 py-3">
                           <span
-                            className={`inline-flex w-24 items-center justify-center rounded-md px-2.5 py-1 text-[12px] font-normal ${
-                              status === 'UNPAID' || (owed > 0 && status === 'PARTIAL')
-                                ? 'bg-orange-600 text-white ring-1 ring-orange-600'
-                                : STATUS_PILL[status]
-                            }`}
+                            className={`inline-flex w-24 items-center justify-center rounded-md px-2.5 py-1 text-[12px] font-normal ${STATUS_PILL[status]}`}
                           >
-                            {status === 'UNPAID' || (owed > 0 && status === 'PARTIAL')
-                              ? 'Credited'
-                              : status.charAt(0) + status.slice(1).toLowerCase()}
+                            {status.charAt(0) + status.slice(1).toLowerCase()}
                           </span>
                         </td>
                         <td className="px-3 py-3">
@@ -1090,11 +1072,22 @@ export default function OrderHistory() {
                                   </span>
                                 </div>
                                 <div className="flex items-center gap-1.5">
-                                  <span
-                                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${STATUS_PILL[statusOf(o)]}`}
-                                  >
-                                    {o.status}
-                                  </span>
+                                  {(() => {
+                                    // A credit order prints as CREDITED here (the
+                                    // ledger's own Recent Orders list), never as
+                                    // the raw UNPAID/PARTIAL ticket status —
+                                    // mirroring the history drawer's badge rule.
+                                    const st = statusOf(o);
+                                    return (
+                                      <span
+                                        className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                          STATUS_PILL[st]
+                                        }`}
+                                      >
+                                        {o.status}
+                                      </span>
+                                    );
+                                  })()}
                                   <span className="text-xs font-bold text-gray-900">
                                     Rs {Math.floor(o.total || 0)}
                                   </span>

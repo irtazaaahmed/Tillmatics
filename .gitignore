@@ -52,4 +52,13 @@ Thumbs.db
 dev-server.log
 node_modules
 tsconfig.tsbuildinfo
+tsconfig.tsbuildinfo
+
+# App exclusions (keep only app code)
+scratch/
+.kilo/
+.freebuff/
+deepseek-harness/
+*.bak
+*.tsbuildinfo
 
