@@ -55,10 +55,23 @@ tsconfig.tsbuildinfo
 tsconfig.tsbuildinfo
 
 # App exclusions (keep only app code)
-scratch/
 .kilo/
 .freebuff/
+.qoder-backups/
 deepseek-harness/
 *.bak
 *.tsbuildinfo
+
+# Third-party repos cloned for reference, not part of the app
+/Understand-Anything/
+/archify/
+/ponytail/
+
+# Ad-hoc build/typecheck dumps at repo root
+/build-*.txt
+/tsc-*.txt
+/clone_*.log
+/_dev*.log
+/_val-dev*.log
+/.tmp-*.mjs
 
