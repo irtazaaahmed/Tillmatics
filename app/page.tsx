@@ -2,15 +2,41 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import Image from 'next/image';
-import CashierScreen from '@/components/cashier-screen';
-import AdminPanel from '@/components/admin-panel';
-import OverdueAlertWatcher from '@/components/overdue-alert-watcher';
+import CashierScreen from '@/components/cashier/cashier-screen';
+import AdminPanel from '@/components/admin/admin-panel';
+import OverdueAlertWatcher from '@/components/admin/overdue-alert-watcher';
+import type { RoleKey, StaffMember } from '@/components/staff/staff-data';
+import { getStaffSnapshot } from '@/lib/staff-store';
+import { signIn, signOut } from '@/lib/session-store';
+
+type TerminalRole = 'cashier' | 'manager' | 'admin';
+
+/** The Staff role behind each terminal button — the login screen's "Admin" is a Staff `owner`. */
+const ROLE_FOR_TERMINAL: Record<TerminalRole, RoleKey> = {
+  cashier: 'cashier',
+  manager: 'manager',
+  admin: 'owner',
+};
+
+/**
+ * Real authentication: the PIN a terminal accepts is the one saved on that
+ * employee's Staff record *right now*, so changing a password in
+ * Staff ▸ Employees takes effect on the very next login. Staff validates PINs as
+ * exactly 6 digits and unique, so this is a one-to-one lookup — an inactive
+ * account cannot sign in, and a wrong PIN simply fails.
+ */
+function findStaffFor(role: TerminalRole, pin: string): StaffMember | undefined {
+  const wanted = ROLE_FOR_TERMINAL[role];
+  return getStaffSnapshot().find(
+    (s) => s.role === wanted && s.status !== 'inactive' && (s.pin ?? '') === pin,
+  );
+}
 
 export default function POSLogin() {
-  const [selectedRole, setSelectedRole] = useState<'cashier' | 'manager' | 'admin'>('cashier');
+  const [selectedRole, setSelectedRole] = useState<TerminalRole>('cashier');
   const [pin, setPin] = useState('');
   const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [loggedInRole, setLoggedInRole] = useState<'cashier' | 'manager' | 'admin' | null>(null);
+  const [loggedInRole, setLoggedInRole] = useState<TerminalRole | null>(null);
   const [error, setError] = useState('');
   const [errorType, setErrorType] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -20,12 +46,6 @@ export default function POSLogin() {
   const [lockoutTime, setLockoutTime] = useState(0);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const lockoutTimerRef = useRef<NodeJS.Timeout | null>(null);
-
-  const roleCodes: Record<string, string> = {
-    cashier: '111111',
-    manager: '222222',
-    admin: '333333',
-  };
 
   // Network status monitoring
   useEffect(() => {
@@ -127,7 +147,11 @@ export default function POSLogin() {
           if (!navigator.onLine) {
             reject(new Error('DEVICE_OFFLINE'));
           }
-          if (pin === roleCodes[selectedRole]) {
+          const member = findStaffFor(selectedRole, pin);
+          if (member) {
+            // Records who is on the terminal, and points the Staff module's
+            // permission checks at them.
+            signIn(member);
             resolve(true);
           } else {
             reject(new Error('INVALID_PIN'));
@@ -173,14 +197,15 @@ export default function POSLogin() {
     }
   };
 
-  // Auto-login when PIN is complete and matches role code
+  // Auto-login when PIN is complete and matches a saved staff credential
   useEffect(() => {
-    if (pin.length === 6 && selectedRole && pin === roleCodes[selectedRole] && !isLoading) {
+    if (pin.length === 6 && selectedRole && !isLoading && findStaffFor(selectedRole, pin)) {
       handleLogin();
     }
   }, [pin, selectedRole]);
 
   const handleLogout = () => {
+    signOut();
     setIsLoggedIn(false);
     setLoggedInRole(null);
     setPin('');
@@ -276,19 +301,22 @@ export default function POSLogin() {
   }
 
   return (
-    <main className="flex items-center justify-center min-h-screen bg-gray-50">
+    <main className="flex items-center justify-center min-h-svh bg-gray-50 py-6">
       <div className="flex flex-col items-center gap-7">
+        {/* Storefront Awning */}
+        <Image
+          src="/awning.png"
+          alt="Brothers Food striped awning"
+          width={799}
+          height={209}
+          priority
+          className="w-[600px] max-w-[85vw] h-auto -mt-4 drop-shadow-[0_14px_12px_rgba(0,0,0,0.3)]"
+        />
+
         {/* Logo Section */}
-        <div className="flex flex-col items-center gap-1">
-          <Image
-            src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/bro%20food-Z54jrvSE0fhornpxQzk0i44T0f7s9a.png"
-            alt="Bro Food Logo"
-            width={80}
-            height={80}
-            className="mix-blend-multiply"
-          />
-          <h1 className="text-xl font-bold text-black mt-4">Brothers Food</h1>
-          <p className="text-gray-500 text-sm mt-1">&quot;Halal Affordable Quality&quot;</p>
+        <div className="flex flex-col items-center gap-1 -mt-4">
+          <h1 className="text-2xl font-bold text-black mt-4">Brothers Food</h1>
+          <p className="text-base text-gray-500 mt-1">&quot;Halal Affordable Quality&quot;</p>
         </div>
 
         {/* Role Selection */}

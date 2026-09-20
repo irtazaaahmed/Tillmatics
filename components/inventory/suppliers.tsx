@@ -39,7 +39,7 @@ import {
   money,
   useToast,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 import { ReturnActionButton } from '@/components/inventory/return-to-supplier-shared';
 
 /* -------------------------------------------------------------------------- */

@@ -1,3 +1,0 @@
- GET / 200 in 608ms (next.js: 346ms, application-code: 263ms)
-✓ Compiled in 404ms
- GET / 200 in 818ms (next.js: 385ms, application-code: 433ms)

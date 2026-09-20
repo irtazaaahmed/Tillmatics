@@ -32,7 +32,7 @@ import {
   ChevronRight,
   LayoutGrid,
 } from 'lucide-react';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 import {
   usePosCategoriesState,
   type PosCategory,
@@ -295,16 +295,16 @@ export default function Categories() {
   /* ---------------------------------- View --------------------------------- */
 
   return (
-    <div className="flex flex-col gap-5">
-      {/* KPIs */}
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+    <div className="flex h-full min-h-0 flex-col gap-5">
+      {/* KPIs — fixed: stay pinned while the cards below scroll. */}
+      <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
       </div>
 
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+      {/* Toolbar — fixed: pinned above the scrolling card area. */}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
         <div className="relative min-w-[200px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
           <input
@@ -331,8 +331,10 @@ export default function Categories() {
         </button>
       </div>
 
-      {/* Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {/* Cards — fill the remaining height (down to where the sidebar ends) and
+          scroll internally with the scrollbar hidden. */}
+      <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto">
+      <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 lg:grid-cols-4">
         {ordered.map((cat, index) => {
           const Icon = CATEGORY_ICON(cat.icon);
           const isOver = dragOver === index;
@@ -376,6 +378,7 @@ export default function Categories() {
             />
           );
         })}
+      </div>
       </div>
 
       {formOpen && (
@@ -530,7 +533,7 @@ function CategoryGridCard({
       <button
         type="button"
         onClick={onManage}
-        className="mt-8 inline-flex items-center justify-center gap-1 rounded-lg bg-gray-100 px-3 py-2.5 text-sm font-semibold text-gray-900 transition-colors hover:bg-gray-200"
+        className="mt-[24.2px] inline-flex items-center justify-center gap-1 rounded-lg bg-black px-3 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-gray-800"
       >
         Manage Products
         <ChevronRight className="h-4 w-4" />

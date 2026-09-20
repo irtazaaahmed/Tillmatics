@@ -73,6 +73,7 @@ import {
   LEAVE_STATUS_META,
   ADJUSTMENT_META,
   STANDARD_DAY_HOURS,
+  DEFAULT_LATENESS_RULE,
   PAY_TYPE_LABEL,
   RATE_LABEL,
   rateOf,
@@ -127,6 +128,8 @@ import {
   type PaymentMethod,
   type StaffErrors,
   type ActivityEntry,
+  type LatenessRule,
+  type LateSlab,
 } from './staff-data';
 import {
   useStaff,
@@ -164,7 +167,6 @@ import {
   shiftHours,
   effectiveShiftHours,
   attendanceStatsFor,
-  lateStatus,
   roleHasPermission,
   permsForRole,
   conflictingShifts,
@@ -179,8 +181,23 @@ import {
   paidKey,
   payrollCSV,
   downloadText,
+  useLatenessRule,
+  setLatenessRule,
   type PayrollLine,
 } from '@/lib/staff-store';
+import {
+  dayBasisFor,
+  dayCutLabel,
+  lateDayCut,
+  lateDeductionFor,
+  lateLabel,
+  minutesLate,
+  plannedHoursOf,
+  plannedOf,
+  resolveWindow,
+  slabRangeLabel,
+  stampLateness,
+} from '@/lib/attendance-rule';
    import { Button } from '@/components/ui/button';
   import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -217,7 +234,7 @@ import {
 } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
 import type { ShiftDefinition } from '@/lib/pos-store';
-import { useShiftWindows, setShiftWindowManager, toShiftDefinition } from '@/lib/shift-windows';
+import { useShiftWindows, setShiftWindowEnabled, getShiftWindowEnabled, setShiftWindowManager, toShiftDefinition, minToHhmm, type ShiftWindow } from '@/lib/shift-windows';
 import { canApprove } from '@/lib/session-store';
 
 /** minute-of-day -> "6:00 AM" style label. */
@@ -611,12 +628,17 @@ function useRoleMeta(): (role: string) => RoleMeta & { key: string } {
 }
 
 // The signed-in staff member (session). Resolves the currentUserId against the
-// live staff list, falling back to the first member if the id no longer exists.
+// live staff list. The id is empty on a clean slate and stale once the record it
+// pointed at is removed, so fall back to an owner before the first member: a
+// low-privilege first hire must not lock the admin out of their own module.
 function useCurrentUser(): StaffMember | null {
   const staff = useStaff();
   const id = useCurrentUserId();
-  return staff.find((s) => s.id === id) ?? staff[0] ?? null;
+  return staff.find((s) => s.id === id) ?? staff.find((s) => s.role === 'owner') ?? staff[0] ?? null;
 }
+
+// Roles that may edit staff records in every field but must never delete one.
+const NO_STAFF_DELETE_ROLES = new Set(['owner', 'manager', 'cashier']);
 
 // Whether the signed-in user's role holds a given permission — the real gate
 // the module enforces. The owner always passes.
@@ -624,7 +646,9 @@ function useCan(perm: Permission): boolean {
   const user = useCurrentUser();
   const permissions = usePermissions();
   const customRoles = useCustomRoles();
-  if (!user) return false;
+  // Null only means the roster is empty (see useCurrentUser), and this module
+  // mounts exclusively behind the admin PIN — so the first hire stays addable.
+  if (!user) return true;
   if (user.role === 'owner') return true;
   return roleHasPermission(user.role, perm, permissions, customRoles);
 }
@@ -769,15 +793,29 @@ function Td({ children, left, className = '' }: { children?: React.ReactNode; le
 /* ROOT                                                                */
 /* ================================================================== */
 
+type DrawerTab = 'overview' | 'attendance' | 'shift' | 'payroll';
+
 export default function StaffManagement({ initialTab = 'all' }: { initialTab?: TabId }) {
   const staff = useStaff();
   const metaFor = useRoleMeta();
+  const user = useCurrentUser();
   const canManage = useCan('Manage Staff');
+  const canDelete = canManage && !NO_STAFF_DELETE_ROLES.has(user?.role ?? '');
 
   // View-local UI state.
   const [staffDialogOpen, setStaffDialogOpen] = useState(false);
   const [editing, setEditing] = useState<StaffMember | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
+  // Which pane the shared drawer opens on, and which month it prices. Attendance
+  // hands it the period already on screen so drilling in never resets the window.
+  const [detailTab, setDetailTab] = useState<DrawerTab>('overview');
+  const [detailPeriod, setDetailPeriod] = useState<string>(periodOf(todayISO()));
+
+  const openStaff = (id: string, tab: DrawerTab = 'overview', period?: string) => {
+    setDetailTab(tab);
+    if (period) setDetailPeriod(period);
+    setDetailId(id);
+  };
   const [denied, setDenied] = useState(false);
 
   const openAdd = () => {
@@ -818,6 +856,10 @@ export default function StaffManagement({ initialTab = 'all' }: { initialTab?: T
 
   // Cascading delete across every linked structure.
   const deleteStaff = (id: string) => {
+    if (!canDelete) {
+      setDenied(true);
+      return;
+    }
     const victim = staff.find((s) => s.id === id);
     setStaff((prev) => prev.filter((s) => s.id !== id));
     setShifts((prev) => prev.filter((sh) => sh.staffId !== id));
@@ -848,14 +890,14 @@ export default function StaffManagement({ initialTab = 'all' }: { initialTab?: T
   return (
     <>
       {initialTab === 'all' && (
-        <AllStaffTab staff={staff} metaFor={metaFor} onEdit={openEdit} onOpen={setDetailId} onDelete={deleteStaff} canManage={canManage} />
+        <AllStaffTab staff={staff} metaFor={metaFor} onEdit={openEdit} onOpen={(id) => openStaff(id)} onDelete={deleteStaff} canManage={canManage} canDelete={canDelete} />
       )}
       {initialTab === 'schedule' && <ScheduleTab staff={staff} metaFor={metaFor} />}
-      {initialTab === 'attendance' && <AttendanceTab staff={staff} metaFor={metaFor} />}
+      {initialTab === 'attendance' && <AttendanceTab staff={staff} metaFor={metaFor} onOpenStaff={(id, period) => openStaff(id, 'attendance', period)} />}
       {initialTab === 'payroll' && <PayrollTab staff={staff} metaFor={metaFor} />}
 
       <StaffDialog open={staffDialogOpen} onClose={() => setStaffDialogOpen(false)} editing={editing} onSave={saveStaff} metaFor={metaFor} />
-      <StaffDrawer staff={detailStaff} metaFor={metaFor} onClose={() => setDetailId(null)} onEdit={openEdit} onDelete={deleteStaff} onToggleStatus={toggleStatus} canManage={canManage} />
+      <StaffDrawer staff={detailStaff} metaFor={metaFor} initialTab={detailTab} period={detailPeriod} onClose={() => setDetailId(null)} onEdit={openEdit} onDelete={deleteStaff} onToggleStatus={toggleStatus} canManage={canManage} canDelete={canDelete} />
 
       <Modal
         open={denied}
@@ -887,6 +929,7 @@ function AllStaffTab({
   onOpen,
   onDelete,
   canManage,
+  canDelete,
 }: {
   staff: StaffMember[];
   metaFor: (role: string) => RoleMeta & { key: string };
@@ -894,6 +937,7 @@ function AllStaffTab({
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
   canManage: boolean;
+  canDelete: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | string>('all');
@@ -1061,6 +1105,7 @@ function AllStaffTab({
             return m;
           })()}
           canManage={canManage}
+          canDelete={canDelete}
           onEdit={onEdit}
           onDelete={(s) => setConfirmDelete(s)}
           onAdd={() => window.dispatchEvent(new CustomEvent('pos:add-staff'))}
@@ -2786,7 +2831,93 @@ function shiftMonth(period: string, deltaMonths: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (role: string) => RoleMeta & { key: string } }) {
+/* ---------------------- Attendance screen scaffolding --------------------- */
+
+/**
+ * One titled block of the Attendance screen. Each section used to style its own
+ * heading — and the day sheet, the block managers look at first, had none at
+ * all — so every block now takes its caption, the period it actually covers,
+ * and an optional control slot from here instead.
+ */
+function AttSection({
+  title,
+  hint,
+  actions,
+  children,
+  className,
+}: {
+  title: string;
+  hint?: string;
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={cn('shrink-0 rounded-2xl bg-white p-4 ring-1 ring-gray-200', className)}>
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold uppercase tracking-wide text-gray-900">{title}</p>
+          {hint && <p className="mt-1 text-[11px] text-gray-400">{hint}</p>}
+        </div>
+        {actions}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** Caption for a control in the period bar. The day and month steppers are two
+ *  independent windows over two different tables; naming each is what stops the
+ *  page reading like one ambiguous date picker. */
+function AttCaption({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-gray-500">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+/** Shared period-stepper chrome so the day and month controls are identical. */
+function AttStepButton({
+  onClick,
+  label,
+  children,
+}: {
+  onClick: () => void;
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className="flex h-8 w-8 items-center justify-center rounded-md text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900"
+    >
+      {children}
+    </button>
+  );
+}
+
+/** The ladder spelled out in one line — quoted by every screen that prints a
+ *  figure derived from it, so a number is never shown without its rule. */
+function ruleSummaryText(rule: LatenessRule): string {
+  return `${rule.graceMin} min grace · ${rule.slabs
+    .map((s, i) => `${slabRangeLabel(rule, i)} = ${dayCutLabel(s.dayCut)}`)
+    .join(' · ')}`;
+}
+
+function AttendanceTab({
+  staff,
+  metaFor,
+  onOpenStaff,
+}: {
+  staff: StaffMember[];
+  metaFor: (role: string) => RoleMeta & { key: string };
+  /** Opens the shared staff drawer on this employee's priced month. */
+  onOpenStaff: (id: string, period: string) => void;
+}) {
   const attendance = useAttendance();
   const shifts = useShifts();
   const leave = useLeave();
@@ -2794,14 +2925,18 @@ function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (rol
   const canSchedule = useCan('Manage Schedule');
   const canManageStaff = useCan('Manage Staff');
   const [date, setDate] = useState<string>(todayISO());
-  // Month the "Monthly Attendance Summary" is scoped to ("YYYY-MM").
+  // Month the rollup is scoped to ("YYYY-MM").
   const [month, setMonth] = useState<string>(periodOf(todayISO()));
+  const [view, setView] = useState<'day' | 'month' | 'leave'>('day');
+  const [ruleOpen, setRuleOpen] = useState(false);
   const [staffFilter, setStaffFilter] = useState<'all' | string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | AttendanceStatus>('all');
   const [manualOpen, setManualOpen] = useState(false);
   const [editingRec, setEditingRec] = useState<AttendanceRecord | null>(null);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const byId = useMemo(() => new Map(staff.map((s) => [s.id, s])), [staff]);
+  const rule = useLatenessRule();
+  const windows = useShiftWindows();
 
   // All records scoped to the selected day, then optionally filtered.
   const dayRecords = attendance.filter((a) => a.date === date);
@@ -2809,35 +2944,68 @@ function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (rol
     (a) => (staffFilter === 'all' || a.staffId === staffFilter) && (statusFilter === 'all' || a.status === statusFilter),
   );
 
+  /**
+   * What one day cost the business: the lateness ladder's cut, or a whole day
+   * for an unpaid absence. Late and absent never both charge — an absent row
+   * has no clock-in, and payroll's absence deduction already owns that day.
+   */
+  const dayCutOf = (s: StaffMember, a: AttendanceRecord) => {
+    const late = lateDeductionFor(s, a, rule);
+    if (late > 0) {
+      return {
+        amount: late,
+        why: `${lateLabel(a.lateMinutes ?? 0)} — ${dayCutLabel(lateDayCut(a.lateMinutes ?? 0, rule))} cut`,
+      };
+    }
+    const unpaid =
+      (a.status === 'absent' || a.status === 'leave') && !isOnPaidLeave(s.id, a.date, leave);
+    if (unpaid) return { amount: dayBasisFor(s, plannedHoursOf(a)), why: 'Full day not worked' };
+    return { amount: 0, why: '' };
+  };
+
   const present = dayRecords.filter((a) => a.status !== 'absent').length;
   const late = dayRecords.filter((a) => a.status === 'late').length;
   const absent = dayRecords.filter((a) => a.status === 'absent').length;
+  const dayLateMinutes = dayRecords.reduce((sum, a) => sum + (a.lateMinutes ?? 0), 0);
+  const dayTotals = dayRecords.reduce(
+    (acc, a) => {
+      const s = byId.get(a.staffId);
+      if (s) acc.cut += dayCutOf(s, a).amount;
+      return acc;
+    },
+    { cut: 0 },
+  );
 
   const weekday = weekdayOf(date);
   const pendingLeave = leave.filter((l) => l.status === 'pending');
 
   // Monthly attendance rollup, per active staff member, for the selected month.
-  // Reuses the SAME payroll engine the Payroll tab runs on, so "days present"
-  // and the salary cut for absences stay perfectly in sync across screens:
+  // Reuses the SAME payroll engine the Payroll tab runs on, so "days present",
+  // the lateness ladder and the salary cut for absences stay perfectly in sync
+  // across screens:
   //   • present  — days actually worked (full + half-day equivalents)
   //   • absent   — days marked absent (unpaid → salary of that day is cut)
   //   • leave    — days on leave, split into paid (no cut) vs unpaid (cut)
-  //   • deducted — per-day salary × unpaid absent/leave days (salaried only)
+  //   • late     — minutes late across the month, and what the ladder charges
   const monthRows = useMemo(() => {
     return staff
       .filter((s) => s.status !== 'inactive')
       .map((s) => {
         const stats = periodStatsFor(s.id, attendance, month);
-        const line = payrollFor(s, attendance, adjustments, leave, month);
+        const line = payrollFor(s, attendance, adjustments, leave, month, rule);
         // Split the month's leave days into paid (protected) vs unpaid (cut).
         const mine = attendance.filter((a) => a.staffId === s.id && periodOf(a.date) === month);
         const paidLeaveDays = mine.filter((a) => a.status === 'leave' && isOnPaidLeave(s.id, a.date, leave)).length;
         const unpaidLeaveDays = stats.leaveDays - paidLeaveDays;
-        const perDay = s.employmentType === 'salaried' ? s.monthlySalary / WORKING_DAYS_PER_MONTH : rateOf(s);
+        const perDay = dayBasisFor(s, STANDARD_DAY_HOURS);
         return { s, stats, line, paidLeaveDays, unpaidLeaveDays, perDay };
       })
-      .sort((a, b) => b.line.absentDeduction - a.line.absentDeduction || fullName(a.s).localeCompare(fullName(b.s)));
-  }, [staff, attendance, adjustments, leave, month]);
+      .sort(
+        (a, b) =>
+          b.line.absentDeduction + b.line.lateDeduction - (a.line.absentDeduction + a.line.lateDeduction) ||
+          fullName(a.s).localeCompare(fullName(b.s)),
+      );
+  }, [staff, attendance, adjustments, leave, month, rule]);
 
   // Month-wide totals for the summary header chips.
   const monthTotals = monthRows.reduce(
@@ -2845,10 +3013,12 @@ function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (rol
       acc.present += r.stats.workedDays;
       acc.absent += r.stats.absent;
       acc.leave += r.stats.leaveDays;
-      acc.deducted += r.line.absentDeduction;
+      acc.lateMinutes += r.stats.lateMinutes;
+      acc.absentCut += r.line.absentDeduction;
+      acc.lateCut += r.line.lateDeduction;
       return acc;
     },
-    { present: 0, absent: 0, leave: 0, deducted: 0 },
+    { present: 0, absent: 0, leave: 0, lateMinutes: 0, absentCut: 0, lateCut: 0 },
   );
 
   // Schedule ↔ attendance reconciliation for the selected day: compare who was
@@ -2882,34 +3052,44 @@ function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (rol
   }, [shifts, dayRecords, weekday, byId]);
 
   const noShows = reconciliation.filter((r) => r.flag === 'no-show').length;
-  const unscheduled = reconciliation.filter((r) => r.flag === 'unscheduled').length;
+  const exceptions = reconciliation.filter((r) => r.flag !== 'ok' && byId.has(r.staffId));
 
   // Generate the day's roll from the published schedule: every staff member
   // scheduled to work this weekday who has no record yet gets a pending
-  // (absent-until-clocked-in) row so managers can clock them in/out.
+  // (absent-until-clocked-in) row so managers can clock them in/out. Each row is
+  // stamped with the shift it was generated for, so even a no-show carries the
+  // planned hours its absence is priced against.
   const generateRoll = () => {
     const scheduledIds = new Set(shifts.filter((sh) => sh.day === weekday).map((sh) => sh.staffId));
     const existing = new Set(dayRecords.map((a) => a.staffId));
     const toAdd = [...scheduledIds].filter((id) => !existing.has(id) && byId.get(id)?.status !== 'inactive');
     if (toAdd.length === 0) return;
-    const created: AttendanceRecord[] = toAdd.map((id, i) => ({
-      id: `a-${Date.now()}-${i}`,
-      staffId: id,
-      date,
-      clockIn: null,
-      clockOut: null,
-      totalHours: 0,
-      status: 'absent',
-      note: 'From schedule',
-    }));
+    const created: AttendanceRecord[] = toAdd.flatMap((id, i) => {
+      const member = byId.get(id);
+      if (!member) return [];
+      const rec: AttendanceRecord = {
+        id: `a-${Date.now()}-${i}`,
+        staffId: id,
+        date,
+        clockIn: null,
+        clockOut: null,
+        totalHours: 0,
+        status: 'absent',
+        note: 'From schedule',
+      };
+      return [stampLateness(member, rec, windows, rule)];
+    });
     setAttendance((prev) => [...created, ...prev]);
     logActivity('Generated attendance roll', `${prettyDate(date)} · ${created.length} scheduled`);
   };
 
-  // Create OR update an attendance record (the dialog serves both). Editing an
-  // existing row also re-syncs the member's live "on the clock" flag so the
-  // green pulse stays honest, and the day stats recompute from the store.
-  const submitEntry = (rec: AttendanceRecord) => {
+  // Create OR update an attendance record (the dialog serves both). Every write
+  // is re-stamped against the member's own shift window, so a hand-entered row
+  // is judged by the same planned start as an automatic one. Editing also
+  // re-syncs the live "on the clock" flag so the green pulse stays honest.
+  const submitEntry = (raw: AttendanceRecord) => {
+    const member = byId.get(raw.staffId);
+    const rec = member ? stampLateness(member, raw, windows, rule) : raw;
     const isEdit = attendance.some((a) => a.id === rec.id);
     setAttendance((prev) => (isEdit ? prev.map((a) => (a.id === rec.id ? rec : a)) : [rec, ...prev]));
     if (rec.date === todayISO()) {
@@ -2964,11 +3144,17 @@ function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (rol
   // green pulse shows across every screen.
   const clockIn = (rec: AttendanceRecord) => {
     const member = byId.get(rec.staffId);
-    const now = nowClock();
-    // Proper logic: compare the real clock-in against the member's scheduled
-    // shift start (with a short grace period) to mark on-time vs late.
-    const status = member ? lateStatus(now, member.shiftStart) : 'on-time';
-    setAttendance((prev) => prev.map((a) => (a.id === rec.id ? { ...a, clockIn: now, status } : a)));
+    if (!member) return;
+    // Judged against the window they are actually on today, not the start time
+    // cached on their profile — and the minutes land on the record, which is
+    // what the payroll ladder then prices.
+    const stamped = stampLateness(
+      member,
+      { ...rec, clockIn: nowClock(), status: rec.status === 'absent' ? 'on-time' : rec.status },
+      windows,
+      rule,
+    );
+    setAttendance((prev) => prev.map((a) => (a.id === rec.id ? stamped : a)));
     setStaff((prev) => prev.map((s) => (s.id === rec.staffId ? { ...s, clockedIn: true } : s)));
   };
   const clockOut = (rec: AttendanceRecord) => {
@@ -2986,35 +3172,256 @@ function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (rol
     setStaff((prev) => prev.map((s) => (s.id === rec.staffId ? { ...s, clockedIn: false } : s)));
   };
 
+  /** "3h 05m" / "42 min" — a duration read out of a minutes total. */
+  const minLabel = (min: number) => {
+    if (!min) return '0 min';
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    if (!h) return `${m} min`;
+    return m ? `${h}h ${String(m).padStart(2, '0')}m` : `${h}h`;
+  };
+
+  // The ladder in one line, quoted wherever a figure from it appears, so nobody
+  // has to open a settings screen to know what a 45-minute arrival costs.
+  const ruleSummary = ruleSummaryText(rule);
+
+  /* --------------------------------- KPIs --------------------------------- */
+  // One card, divided cells — four loose boxes read as four unrelated widgets,
+  // and these numbers only mean anything together.
+
+  const VIEWS = [
+    { key: 'day', label: 'Day' },
+    { key: 'month', label: 'Month' },
+    { key: 'leave', label: 'Leave' },
+  ] as const;
+
+  const kpis = {
+    day: [
+      {
+        label: 'Present',
+        value: String(present),
+        sub: `${dayRecords.length} ${dayRecords.length === 1 ? 'record' : 'records'} on ${prettyDate(date)}`,
+        icon: Users,
+      },
+      {
+        label: 'Late',
+        value: String(late),
+        sub: dayLateMinutes ? `${minLabel(dayLateMinutes)} past the planned start` : 'Everyone inside the grace',
+        icon: Clock,
+      },
+      {
+        label: 'Absent',
+        value: String(absent),
+        sub: `${noShows} scheduled but never clocked in`,
+        icon: UserX,
+      },
+      {
+        label: 'Cut today',
+        value: rupees(dayTotals.cut),
+        sub: 'Lateness ladder and unpaid absence',
+        icon: Wallet,
+      },
+    ],
+    month: [
+      {
+        label: 'Days worked',
+        value: monthTotals.present.toFixed(1),
+        sub: `${periodLabel(month)} · all active staff`,
+        icon: Users,
+      },
+      {
+        label: 'Absent days',
+        value: String(monthTotals.absent),
+        sub: `${rupees(monthTotals.absentCut)} cut`,
+        icon: UserX,
+      },
+      {
+        label: 'Time late',
+        value: minLabel(monthTotals.lateMinutes),
+        sub: `${monthRows.filter((r) => r.stats.lateMinutes > rule.graceMin).length} staff beyond the grace`,
+        icon: Clock,
+      },
+      {
+        label: 'Cut this month',
+        value: rupees(monthTotals.absentCut + monthTotals.lateCut),
+        sub: `${rupees(monthTotals.lateCut)} of it lateness`,
+        icon: Wallet,
+      },
+    ],
+    leave: [
+      {
+        label: 'Pending',
+        value: String(pendingLeave.length),
+        sub: 'Awaiting a decision',
+        icon: Clock,
+      },
+      {
+        label: 'Approved',
+        value: String(leave.filter((l) => l.status === 'approved').length),
+        sub: 'Protected from absence cuts',
+        icon: CheckCircle2,
+      },
+      {
+        label: 'Rejected',
+        value: String(leave.filter((l) => l.status === 'rejected').length),
+        sub: 'Still expected on shift',
+        icon: Ban,
+      },
+      {
+        label: 'Requests',
+        value: String(leave.length),
+        sub: 'All time',
+        icon: Plane,
+      },
+    ],
+  }[view];
+
   return (
-    <Screen
-      header={
-        <>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1 rounded-lg bg-gray-100 p-0.5">
+    <Screen>
+      <div className="flex flex-col gap-4">
+        {/* 1 · Toolbar. The view switch, the period it is scoped to, the filters
+            and the actions all belong to the same question — "what am I looking
+            at, and what can I do about it" — so they live in one bar. Filters
+            only appear where they actually apply. */}
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+          <div className="flex items-center gap-0.5 rounded-lg bg-gray-100 p-0.5 text-sm">
+            {VIEWS.map((v) => (
               <button
+                key={v.key}
                 type="button"
-                onClick={() => setDate((d) => shiftDate(d, -1))}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900"
-                aria-label="Previous day"
+                onClick={() => setView(v.key)}
+                aria-pressed={view === v.key}
+                className={cn(
+                  'flex items-center gap-1.5 rounded-md px-3.5 py-1.5 font-medium transition-colors',
+                  view === v.key ? 'bg-gray-900 text-white shadow-sm' : 'text-gray-500 hover:text-gray-900',
+                )}
               >
-                <ChevronLeft className="h-4 w-4" />
+                {v.label}
+                {v.key === 'leave' && pendingLeave.length > 0 && (
+                  <span
+                    className={cn(
+                      'rounded-full px-1.5 text-[10px] font-semibold',
+                      view === 'leave' ? 'bg-white/25 text-white' : 'bg-gray-900 text-white',
+                    )}
+                  >
+                    {pendingLeave.length}
+                  </span>
+                )}
               </button>
-              <span className="inline-flex items-center gap-2 px-2 text-sm font-medium text-gray-900">
+            ))}
+          </div>
+
+          {view !== 'leave' && (
+            <div className="h-6 w-px shrink-0 bg-gray-200" aria-hidden />
+          )}
+
+          {view === 'day' && (
+            <div className="inline-flex items-center gap-1 rounded-lg bg-gray-100 p-0.5">
+              <AttStepButton onClick={() => setDate((d) => shiftDate(d, -1))} label="Previous day">
+                <ChevronLeft className="h-4 w-4" />
+              </AttStepButton>
+              <span className="inline-flex items-center gap-2 whitespace-nowrap px-2 text-sm font-medium text-gray-900">
                 <CalendarDays className="h-4 w-4 text-gray-500" />
                 {prettyDate(date)}
-                {date === todayISO() && <span className="rounded-full bg-gray-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">Today</span>}
+                {date === todayISO() && (
+                  <span className="rounded-full bg-gray-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">Today</span>
+                )}
               </span>
-              <button
-                type="button"
-                onClick={() => setDate((d) => shiftDate(d, 1))}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900"
-                aria-label="Next day"
-              >
+              <AttStepButton onClick={() => setDate((d) => shiftDate(d, 1))} label="Next day">
                 <ChevronRight className="h-4 w-4" />
-              </button>
+              </AttStepButton>
             </div>
-            {canSchedule && (
+          )}
+
+          {view === 'month' && (
+            <div className="inline-flex items-center gap-1 rounded-lg bg-gray-100 p-0.5">
+              <AttStepButton onClick={() => setMonth((m) => shiftMonth(m, -1))} label="Previous month">
+                <ChevronLeft className="h-4 w-4" />
+              </AttStepButton>
+              <span className="min-w-[9rem] whitespace-nowrap px-2 text-center text-sm font-medium text-gray-900">
+                {periodLabel(month)}
+              </span>
+              <AttStepButton onClick={() => setMonth((m) => shiftMonth(m, 1))} label="Next month">
+                <ChevronRight className="h-4 w-4" />
+              </AttStepButton>
+            </div>
+          )}
+
+          {view === 'day' && (
+            <>
+              <Dropdown label="Staff" value={staffFilter === 'all' ? 'All Staff' : fullName(byId.get(staffFilter)!)}>
+                {(close) => (
+                  <>
+                    <MenuOption active={staffFilter === 'all'} onClick={() => { setStaffFilter('all'); close(); }}>
+                      All Staff
+                    </MenuOption>
+                    {staff.map((s) => (
+                      <MenuOption
+                        key={s.id}
+                        active={staffFilter === s.id}
+                        onClick={() => { setStaffFilter(s.id); close(); }}
+                      >
+                        {fullName(s)}
+                      </MenuOption>
+                    ))}
+                  </>
+                )}
+              </Dropdown>
+
+              <Dropdown label="Status" value={statusFilter === 'all' ? 'All Status' : ATT_STATUS_META[statusFilter].label}>
+                {(close) => (
+                  <>
+                    <MenuOption active={statusFilter === 'all'} onClick={() => { setStatusFilter('all'); close(); }}>
+                      All Status
+                    </MenuOption>
+                    {(['present', 'on-time', 'late', 'half-day', 'leave', 'holiday', 'absent'] as AttendanceStatus[]).map((st) => (
+                      <MenuOption key={st} active={statusFilter === st} onClick={() => { setStatusFilter(st); close(); }}>
+                        <span className="flex items-center gap-2">
+                          <span className={`h-1.5 w-1.5 rounded-full ${ATT_STATUS_META[st].dot}`} />
+                          {ATT_STATUS_META[st].label}
+                        </span>
+                      </MenuOption>
+                    ))}
+                  </>
+                )}
+              </Dropdown>
+
+              {(staffFilter !== 'all' || statusFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => { setStaffFilter('all'); setStatusFilter('all'); }}
+                  className="text-xs font-medium text-gray-500 underline underline-offset-2 transition-colors hover:text-gray-900"
+                >
+                  Clear filters
+                </button>
+              )}
+            </>
+          )}
+
+          {(date !== todayISO() || month !== periodOf(todayISO())) && view !== 'leave' && (
+            <button
+              type="button"
+              onClick={() => {
+                setDate(todayISO());
+                setMonth(periodOf(todayISO()));
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
+            >
+              <CalendarDays className="h-3.5 w-3.5 text-gray-400" />
+              Jump to today
+            </button>
+          )}
+
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRuleOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
+            >
+              <Clock className="h-3.5 w-3.5" />
+              Lateness rule
+            </button>
+            {view === 'day' && canSchedule && (
               <>
                 <button
                   type="button"
@@ -3034,7 +3441,7 @@ function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (rol
                 </button>
               </>
             )}
-            {canManageStaff && (
+            {(view === 'day' || view === 'leave') && canManageStaff && (
               <button
                 type="button"
                 onClick={() => setLeaveOpen(true)}
@@ -3044,365 +3451,452 @@ function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (rol
                 Request Leave
               </button>
             )}
-            <Dropdown label="Staff" value={staffFilter === 'all' ? 'All' : fullName(byId.get(staffFilter)!)}>
-              {(close) => (
-                <>
-                  <MenuOption active={staffFilter === 'all'} onClick={() => { setStaffFilter('all'); close(); }}>All Staff</MenuOption>
-                  {staff.map((s) => (
-                    <MenuOption key={s.id} active={staffFilter === s.id} onClick={() => { setStaffFilter(s.id); close(); }}>{fullName(s)}</MenuOption>
-                  ))}
-                </>
-              )}
-            </Dropdown>
-            <Dropdown label="Status" width="w-40" value={statusFilter === 'all' ? 'All' : ATT_STATUS_META[statusFilter].label}>
-              {(close) => (
-                <>
-                  <MenuOption active={statusFilter === 'all'} onClick={() => { setStatusFilter('all'); close(); }}>All</MenuOption>
-                  {(['on-time', 'late', 'absent'] as AttendanceStatus[]).map((st) => (
-                    <MenuOption key={st} active={statusFilter === st} onClick={() => { setStatusFilter(st); close(); }}>
-                      <span className="flex items-center gap-2">
-                        <span className={`h-1.5 w-1.5 rounded-full ${ATT_STATUS_META[st].dot}`} />
-                        {ATT_STATUS_META[st].label}
-                      </span>
-                    </MenuOption>
-                  ))}
-                </>
-              )}
-            </Dropdown>
           </div>
-          <div className="flex items-center gap-4 text-sm tabular-nums text-gray-500">
-          <span><strong className="text-gray-900">{present}</strong> present</span>
-          <span><strong className="text-gray-600">{late}</strong> late</span>
-          <span><strong className="text-gray-400">{absent}</strong> absent</span>
-          </div>
-        </>
-      }
-    >
-      <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-        <table className="w-full border-collapse [&_tbody_td]:border [&_tbody_td]:border-gray-200 [&_thead_th]:border [&_thead_th]:border-gray-200">
-          <thead className="bg-gray-100">
-            <tr>
-              <Th left>Staff</Th>
-              <Th>Clock In</Th>
-              <Th>Clock Out</Th>
-              <Th>Total Hours</Th>
-              <Th>Overtime</Th>
-              <Th>Status</Th>
-              <Th>Note</Th>
-              <Th>Action</Th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((a) => {
-              const s = byId.get(a.staffId);
-              if (!s) return null;
-              const m = ATT_STATUS_META[a.status];
-              return (
-                <tr key={a.id} className="transition-colors hover:bg-gray-50">
-                  <Td left>
-                    <div className="flex items-center gap-2.5">
-                      <StaffAvatar s={s} size="sm" metaFor={metaFor} />
-                      <span className="font-medium text-gray-900">{fullName(s)}</span>
-                    </div>
-                  </Td>
-                  <Td className="tabular-nums text-gray-600">{a.clockIn ?? '—'}</Td>
-                  <Td className="tabular-nums text-gray-600">{a.clockOut ?? '—'}</Td>
-                  <Td className="font-semibold tabular-nums text-gray-900">{a.totalHours.toFixed(1)}h</Td>
-                  <Td className="tabular-nums">
-                    {a.totalHours > STANDARD_DAY_HOURS ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-gray-900 px-2 py-0.5 text-xs font-semibold text-white">
-                        <TrendingUp className="h-3 w-3" />
-                        {(a.totalHours - STANDARD_DAY_HOURS).toFixed(1)}h
-                      </span>
-                    ) : (
-                      <span className="text-gray-300">—</span>
+        </div>
+
+        {/* 2 · The numbers. */}
+        <div className="grid shrink-0 grid-cols-2 divide-gray-200 rounded-xl border border-gray-200 bg-white shadow-sm sm:divide-x xl:grid-cols-4">
+          {kpis.map((c) => (
+            <div key={c.label} className="flex flex-col gap-1 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-gray-500">{c.label}</p>
+                <c.icon className="h-3.5 w-3.5 text-gray-400" />
+              </div>
+              <p className="text-2xl font-bold tabular-nums text-gray-900">{c.value}</p>
+              <p className="text-xs text-gray-500">{c.sub}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* 3 · One view at a time. */}
+        {view === 'day' && (
+          <div className="flex flex-col gap-4">
+            <AttSection
+              title="Daily attendance sheet"
+              hint={`${prettyDate(date)} · ${dayRecords.length} of ${staff.filter((s) => s.status !== 'inactive').length} active staff recorded`}
+              actions={
+                <button
+                  type="button"
+                  onClick={() => setRuleOpen(true)}
+                  className="text-left text-[11px] text-gray-400 transition-colors hover:text-gray-700"
+                >
+                  {ruleSummary}
+                </button>
+              }
+            >
+              <div className="max-h-[52vh] overflow-auto scrollbar-hide rounded-xl border border-gray-200">
+                <table className="w-full border-collapse text-sm [&_tbody_td]:border [&_tbody_td]:border-gray-100 [&_thead_th]:border [&_thead_th]:border-gray-200">
+                  <thead className="bg-gray-100">
+                    <tr>
+                      <Th left>Staff</Th>
+                      <Th>Shift</Th>
+                      <Th>In → Out</Th>
+                      <Th>Hours</Th>
+                      <Th>Status</Th>
+                      <Th>Late</Th>
+                      <Th>Cut</Th>
+                      <Th>Action</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((a) => {
+                      const s = byId.get(a.staffId);
+                      if (!s) return null;
+                      const m = ATT_STATUS_META[a.status];
+                      const win = windows.find((w) => w.id === a.windowId) ?? resolveWindow(s, windows, a.clockIn);
+                      const cut = dayCutOf(s, a);
+                      const planned =
+                        a.plannedStart && a.plannedEnd
+                          ? `${a.plannedStart}–${a.plannedEnd}`
+                          : win
+                            ? `${minToHhmm(win.startMin)}–${minToHhmm(win.endMin)}`
+                            : '—';
+                      return (
+                        <tr key={a.id} title={a.note || undefined} className="transition-colors hover:bg-gray-50">
+                          <Td left>
+                            <div className="flex items-center gap-2.5">
+                              <StaffAvatar s={s} size="sm" metaFor={metaFor} />
+                              <button
+                                type="button"
+                                onClick={() => onOpenStaff(s.id, periodOf(date))}
+                                title={`Open ${fullName(s)}'s priced month`}
+                                className="font-medium text-gray-900 underline-offset-2 hover:underline"
+                              >
+                                {fullName(s)}
+                              </button>
+                            </div>
+                          </Td>
+                          <Td className="whitespace-nowrap text-gray-600">
+                            <span className="font-medium text-gray-900">{win?.name ?? 'Unassigned'}</span>
+                            <span className="ml-1.5 text-[11px] tabular-nums text-gray-400">{planned}</span>
+                          </Td>
+                          <Td className="whitespace-nowrap tabular-nums text-gray-600">
+                            {a.clockIn ? a.clockIn : '—'}
+                            <span className="mx-1 text-gray-300">→</span>
+                            {a.clockOut ?? '—'}
+                          </Td>
+                          <Td className="whitespace-nowrap">
+                            <span className="font-semibold tabular-nums text-gray-900">{a.totalHours.toFixed(1)}h</span>
+                            {a.totalHours > STANDARD_DAY_HOURS && (
+                              <span className="ml-1.5 rounded-full bg-gray-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                +{(a.totalHours - STANDARD_DAY_HOURS).toFixed(1)}h OT
+                              </span>
+                            )}
+                          </Td>
+                          <Td>
+                            <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${m.badge}`}>
+                              <span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} />
+                              {m.label}
+                            </span>
+                          </Td>
+                          <Td className="tabular-nums">
+                            {a.lateMinutes ? (
+                              <span
+                                className={cn(
+                                  'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset',
+                                  lateDayCut(a.lateMinutes, rule) > 0
+                                    ? 'bg-amber-50 text-amber-700 ring-amber-200'
+                                    : 'bg-gray-50 text-gray-500 ring-gray-200',
+                                )}
+                                title={lateDayCut(a.lateMinutes, rule) > 0
+                                  ? `${dayCutLabel(lateDayCut(a.lateMinutes, rule))} cut`
+                                  : `Inside the ${rule.graceMin} minute grace`}
+                              >
+                                {minLabel(a.lateMinutes)}
+                              </span>
+                            ) : (
+                              <span className="text-gray-300">—</span>
+                            )}
+                          </Td>
+                          <Td className="whitespace-nowrap tabular-nums">
+                            {cut.amount > 0 ? (
+                              <span
+                                className="font-semibold text-rose-600 underline decoration-dotted decoration-rose-200 underline-offset-4"
+                                title={cut.why}
+                              >
+                                −{rupees(cut.amount)}
+                              </span>
+                            ) : (
+                              <span className="text-gray-300">—</span>
+                            )}
+                          </Td>
+                          <Td>
+                            <div className="flex items-center justify-center gap-1.5">
+                              {!a.clockIn ? (
+                                <Btn size="sm" onClick={() => clockIn(a)}><LogIn className="h-3.5 w-3.5" />Clock In</Btn>
+                              ) : !a.clockOut ? (
+                                <Btn size="sm" variant="ghost" onClick={() => clockOut(a)}><LogOut className="h-3.5 w-3.5" />Clock Out</Btn>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-xs text-gray-400"><CheckCircle2 className="h-3.5 w-3.5" />Done</span>
+                              )}
+                              {canSchedule && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditRecord(a)}
+                                    className="flex h-7 w-7 items-center justify-center rounded-md bg-gray-100 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900"
+                                    aria-label={`Edit attendance for ${fullName(s)}`}
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => deleteRecord(a)}
+                                    className="flex h-7 w-7 items-center justify-center rounded-md bg-gray-100 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600"
+                                    aria-label={`Delete attendance for ${fullName(s)}`}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </Td>
+                        </tr>
+                      );
+                    })}
+                    {rows.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-10 text-center text-sm text-gray-400">
+                          {dayRecords.length === 0 ? (
+                            <>
+                              Nothing recorded for {prettyDate(date)}.{' '}
+                              {canSchedule && (
+                                <button
+                                  type="button"
+                                  onClick={generateRoll}
+                                  className="font-medium text-gray-900 underline underline-offset-2"
+                                >
+                                  Generate the roll from the schedule
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              {dayRecords.length} {dayRecords.length === 1 ? 'record' : 'records'} this day are hidden by the
+                              filters.{' '}
+                              <button
+                                type="button"
+                                onClick={() => { setStaffFilter('all'); setStatusFilter('all'); }}
+                                className="font-medium text-gray-900 underline underline-offset-2"
+                              >
+                                Clear filters
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
                     )}
-                  </Td>
-                  <Td>
-                    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${m.badge}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} />
-                      {m.label}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Roster reconciliation answers the same question the sheet does, so
+                  it closes the card as one line instead of opening a second table.
+                  Only mismatches are named — a day where everyone rostered turned up
+                  as planned has nothing worth a row. */}
+              {reconciliation.length > 0 && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-3">
+                  {exceptions.length === 0 ? (
+                    <span className="flex items-center gap-1.5 text-sm text-gray-500">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-gray-900" />
+                      All {reconciliation.length} rostered for {weekday} clocked in as scheduled
                     </span>
-                  </Td>
-                  <Td className="text-gray-400">{a.note ?? '—'}</Td>
-                  <Td>
-                    <div className="flex items-center justify-center gap-1.5">
-                      {!a.clockIn ? (
-                        <Btn size="sm" onClick={() => clockIn(a)}><LogIn className="h-3.5 w-3.5" />Clock In</Btn>
-                      ) : !a.clockOut ? (
-                        <Btn size="sm" variant="ghost" onClick={() => clockOut(a)}><LogOut className="h-3.5 w-3.5" />Clock Out</Btn>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-xs text-gray-400"><CheckCircle2 className="h-3.5 w-3.5" />Done</span>
-                      )}
-                      {canSchedule && (
-                        <>
+                  ) : (
+                    <>
+                      <span className="text-sm font-medium text-gray-900">
+                        {exceptions.length} mismatch{exceptions.length === 1 ? '' : 'es'} vs the {weekday} roster
+                      </span>
+                      {exceptions.map((r) => (
+                        <span
+                          key={r.staffId}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset',
+                            r.flag === 'no-show'
+                              ? 'bg-red-50 text-red-600 ring-red-200'
+                              : 'bg-amber-50 text-amber-700 ring-amber-200',
+                          )}
+                        >
+                          {fullName(byId.get(r.staffId)!)}
+                          <span className="font-normal opacity-70">
+                            {r.flag === 'no-show' ? 'no-show' : `unscheduled ${r.workedHours.toFixed(1)}h`}
+                          </span>
+                        </span>
+                      ))}
+                    </>
+                  )}
+                </div>
+              )}
+            </AttSection>
+          </div>
+        )}
+
+        {view === 'month' && (
+          <AttSection
+            title="Monthly rollup"
+            hint={`${periodLabel(month)} · days worked, time late, and the salary each one cost`}
+            actions={
+              <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums text-gray-500">
+                <span><strong className="text-gray-900">{monthTotals.present.toFixed(1)}</strong> days worked</span>
+                <span><strong className="text-rose-600">{monthTotals.absent}</strong> absent</span>
+                <span><strong className="text-violet-600">{monthTotals.leave}</strong> on leave</span>
+                <span><strong className="text-amber-700">{minLabel(monthTotals.lateMinutes)}</strong> late</span>
+                <span>Cut <strong className="text-rose-600">{rupees(monthTotals.absentCut + monthTotals.lateCut)}</strong></span>
+              </div>
+            }
+          >
+            <div className="max-h-[52vh] overflow-auto scrollbar-hide rounded-xl border border-gray-200">
+              <table className="w-full border-collapse text-sm [&_tbody_td]:border [&_tbody_td]:border-gray-100 [&_thead_th]:border [&_thead_th]:border-gray-200">
+                <thead className="bg-gray-100">
+                  <tr>
+                    <Th left>Staff</Th>
+                    <Th>Present</Th>
+                    <Th>Absent</Th>
+                    <Th>On Leave</Th>
+                    <Th>Late</Th>
+                    <Th>Per-Day Pay</Th>
+                    <Th>Salary Cut</Th>
+                    <Th>Net Payable</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {monthRows.map(({ s, stats, line, paidLeaveDays, unpaidLeaveDays, perDay }) => {
+                    const totalCut = line.absentDeduction + line.lateDeduction;
+                    return (
+                      <tr key={s.id} className="transition-colors hover:bg-gray-50">
+                        <Td left className="whitespace-nowrap">
+                          <div className="flex items-center gap-2.5">
+                            <StaffAvatar s={s} size="sm" metaFor={metaFor} />
+                            <button
+                              type="button"
+                              onClick={() => onOpenStaff(s.id, month)}
+                              title={`Open ${fullName(s)}'s priced ${periodLabel(month)}`}
+                              className="font-medium text-gray-900 underline-offset-2 hover:underline"
+                            >
+                              {fullName(s)}
+                            </button>
+                            <span className="text-[11px] text-gray-400">
+                              {PAY_TYPE_LABEL[s.employmentType]}
+                              {s.employmentType === 'hourly' ? ` · ${rupees(s.hourlyRate)}/hr` : ''}
+                            </span>
+                          </div>
+                        </Td>
+                        <Td className="font-semibold tabular-nums text-gray-900">{stats.workedDays.toFixed(1)}</Td>
+                        <Td className="tabular-nums">
+                          {stats.absent > 0 ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-600 ring-1 ring-inset ring-rose-200">
+                              {stats.absent}
+                            </span>
+                          ) : (
+                            <span className="text-gray-300">—</span>
+                          )}
+                        </Td>
+                        <Td className="tabular-nums">
+                          {stats.leaveDays > 0 ? (
+                            <span className="inline-flex flex-wrap items-center justify-center gap-1">
+                              {paidLeaveDays > 0 && (
+                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                                  {paidLeaveDays} paid
+                                </span>
+                              )}
+                              {unpaidLeaveDays > 0 && (
+                                <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-600 ring-1 ring-inset ring-rose-200">
+                                  {unpaidLeaveDays} unpaid
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-gray-300">—</span>
+                          )}
+                        </Td>
+                        <Td className="whitespace-nowrap tabular-nums">
+                          {stats.lateMinutes > 0 ? (
+                            <>
+                              <span className="font-semibold text-amber-700">{minLabel(stats.lateMinutes)}</span>
+                              <span className="ml-1.5 text-[11px] text-gray-400">
+                                on {stats.late} {stats.late === 1 ? 'day' : 'days'}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-gray-300">—</span>
+                          )}
+                        </Td>
+                        <Td className="tabular-nums text-gray-600">{rupees(perDay)}</Td>
+                        <Td className="whitespace-nowrap tabular-nums">
+                          {totalCut > 0 ? (
+                            <span
+                              className="font-semibold text-rose-600 underline decoration-dotted decoration-rose-200 underline-offset-4"
+                              title={[
+                                line.absentDeduction > 0 ? `absence ${rupees(line.absentDeduction)}` : '',
+                                line.lateDeduction > 0 ? `lateness ${rupees(line.lateDeduction)}` : '',
+                              ].filter(Boolean).join(' · ')}
+                            >
+                              −{rupees(totalCut)}
+                            </span>
+                          ) : (
+                            <span className="text-gray-300">—</span>
+                          )}
+                        </Td>
+                        <Td className="font-semibold tabular-nums text-gray-900">{rupees(line.net)}</Td>
+                      </tr>
+                    );
+                  })}
+                  {monthRows.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-10 text-center text-sm text-gray-400">
+                        No active staff to summarise for {periodLabel(month)}.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <p className="flex items-center gap-1.5 text-[11px] text-gray-400">
+                <AlertTriangle className="h-3 w-3 shrink-0" />
+                Absent and unpaid-leave days each cost a full day; approved paid leave is protected. Lateness costs the
+                ladder below, never both for the same day.
+              </p>
+              <button
+                type="button"
+                onClick={() => setRuleOpen(true)}
+                className="text-[11px] text-gray-500 underline underline-offset-2 transition-colors hover:text-gray-900"
+              >
+                {ruleSummary}
+              </button>
+            </div>
+          </AttSection>
+        )}
+
+        {view === 'leave' && (
+          <AttSection
+            title="Leave requests"
+            hint="Approved and paid leave is never cut from salary"
+            actions={
+              pendingLeave.length > 0 ? (
+                <span className="rounded-full bg-gray-900 px-2 py-0.5 text-[10px] font-semibold text-white">
+                  {pendingLeave.length} pending
+                </span>
+              ) : undefined
+            }
+          >
+            {leave.length === 0 ? (
+              <Empty>No leave requests.</Empty>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {leave.map((l) => {
+                  const m = byId.get(l.staffId);
+                  const st = LEAVE_STATUS_META[l.status];
+                  return (
+                    <div key={l.id} className="flex flex-wrap items-center gap-3 rounded-xl bg-gray-50 px-3.5 py-3 text-sm">
+                      {m && <StaffAvatar s={m} size="sm" metaFor={metaFor} />}
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-gray-900">{m ? fullName(m) : l.staffId}</p>
+                        <p className="text-xs text-gray-500">
+                          {LEAVE_TYPE_META[l.type].label} · {l.from} → {l.to} · {l.paid ? 'Paid' : 'Unpaid'}
+                          {l.reason ? ` · ${l.reason}` : ''}
+                        </p>
+                      </div>
+                      <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${st.badge}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
+                        {st.label}
+                      </span>
+                      {l.status === 'pending' && canManageStaff && (
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => openEditRecord(a)}
-                            className="flex h-7 w-7 items-center justify-center rounded-md bg-gray-100 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900"
-                            aria-label={`Edit attendance for ${fullName(s)}`}
+                            onClick={() => setLeaveStatus(l.id, 'approved')}
+                            className="inline-flex items-center gap-1 rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-black"
                           >
-                            <Pencil className="h-3.5 w-3.5" />
+                            <Check2 className="h-3.5 w-3.5" /> Approve
                           </button>
                           <button
                             type="button"
-                            onClick={() => deleteRecord(a)}
-                            className="flex h-7 w-7 items-center justify-center rounded-md bg-gray-100 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600"
-                            aria-label={`Delete attendance for ${fullName(s)}`}
+                            onClick={() => setLeaveStatus(l.id, 'rejected')}
+                            className="inline-flex items-center gap-1 rounded-lg bg-gray-100 px-2.5 py-1.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-red-50 hover:text-red-600"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Ban className="h-3.5 w-3.5" /> Reject
                           </button>
-                        </>
+                        </div>
                       )}
                     </div>
-                  </Td>
-                </tr>
-              );
-            })}
-            {rows.length === 0 && (
-              <tr>
-                <td colSpan={8} className="px-4 py-10 text-center text-sm text-gray-400">
-                  No attendance for {prettyDate(date)}.{' '}
-                  {canSchedule && <button type="button" onClick={generateRoll} className="font-medium text-gray-900 underline underline-offset-2">Generate the roll from the schedule</button>}
-                </td>
-              </tr>
+                  );
+                })}
+              </div>
             )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Monthly attendance summary — how many days each member came in the
-          selected month, and the salary cut for unpaid absences (paid leave is
-          protected). Driven by the same payroll engine as the Payroll tab. */}
-      <div className="mt-4 rounded-2xl bg-white p-4 ring-1 ring-gray-200">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-gray-400">
-            <CalendarDays className="h-3.5 w-3.5" /> Monthly attendance summary
-          </p>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-4 text-xs tabular-nums text-gray-500">
-              <span><strong className="text-gray-900">{monthTotals.present.toFixed(1)}</strong> days present</span>
-              <span><strong className="text-rose-600">{monthTotals.absent}</strong> absent</span>
-              <span><strong className="text-violet-600">{monthTotals.leave}</strong> on leave</span>
-              <span>Cut <strong className="text-rose-600">{rupees(monthTotals.deducted)}</strong></span>
-            </div>
-            <div className="inline-flex items-center gap-1 rounded-lg bg-gray-100 p-0.5">
-              <button
-                type="button"
-                onClick={() => setMonth((m) => shiftMonth(m, -1))}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900"
-                aria-label="Previous month"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <span className="min-w-[9rem] px-2 text-center text-sm font-medium text-gray-900">{periodLabel(month)}</span>
-              <button
-                type="button"
-                onClick={() => setMonth((m) => shiftMonth(m, 1))}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900"
-                aria-label="Next month"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-        <div className="overflow-hidden rounded-xl border border-gray-200">
-          <table className="w-full border-collapse [&_tbody_td]:border [&_tbody_td]:border-gray-200 [&_thead_th]:border [&_thead_th]:border-gray-200">
-            <thead className="bg-gray-100">
-              <tr>
-                <Th left>Staff</Th>
-                <Th>Pay Type</Th>
-                <Th>Days Present</Th>
-                <Th>Absent</Th>
-                <Th>On Leave</Th>
-                <Th>Per-Day Salary</Th>
-                <Th>Salary Cut</Th>
-                <Th>Net Payable</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {monthRows.map(({ s, stats, line, paidLeaveDays, unpaidLeaveDays, perDay }) => (
-                <tr key={s.id} className="transition-colors hover:bg-gray-50">
-                  <Td left>
-                    <div className="flex items-center gap-2.5">
-                      <StaffAvatar s={s} size="sm" metaFor={metaFor} />
-                      <span className="font-medium text-gray-900">{fullName(s)}</span>
-                    </div>
-                  </Td>
-                  <Td className="text-gray-600">{PAY_TYPE_LABEL[s.employmentType]}</Td>
-                  <Td className="font-semibold tabular-nums text-gray-900">{stats.workedDays.toFixed(1)}</Td>
-                  <Td className="tabular-nums">
-                    {stats.absent > 0 ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-600 ring-1 ring-inset ring-rose-200">
-                        {stats.absent}
-                      </span>
-                    ) : (
-                      <span className="text-gray-300">—</span>
-                    )}
-                  </Td>
-                  <Td className="tabular-nums">
-                    {stats.leaveDays > 0 ? (
-                      <span className="inline-flex flex-wrap items-center justify-center gap-1">
-                        {paidLeaveDays > 0 && (
-                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
-                            {paidLeaveDays} paid
-                          </span>
-                        )}
-                        {unpaidLeaveDays > 0 && (
-                          <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-600 ring-1 ring-inset ring-rose-200">
-                            {unpaidLeaveDays} unpaid
-                          </span>
-                        )}
-                      </span>
-                    ) : (
-                      <span className="text-gray-300">—</span>
-                    )}
-                  </Td>
-                  <Td className="tabular-nums text-gray-600">
-                    {s.employmentType === 'hourly' ? (
-                      <span className="text-gray-400">{rupees(s.hourlyRate)}/hr</span>
-                    ) : (
-                      rupees(perDay)
-                    )}
-                  </Td>
-                  <Td className="tabular-nums">
-                    {line.absentDeduction > 0 ? (
-                      <span className="font-semibold text-rose-600">−{rupees(line.absentDeduction)}</span>
-                    ) : (
-                      <span className="text-gray-300">—</span>
-                    )}
-                  </Td>
-                  <Td className="font-semibold tabular-nums text-gray-900">{rupees(line.net)}</Td>
-                </tr>
-              ))}
-              {monthRows.length === 0 && (
-                <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-sm text-gray-400">
-                    No active staff to summarise for {periodLabel(month)}.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-        <p className="mt-3 flex items-center gap-1.5 text-[11px] text-gray-400">
-          <AlertTriangle className="h-3 w-3 shrink-0" />
-          Absent days and unpaid leave cut one day&apos;s salary each; approved paid leave is protected and never deducted.
-        </p>
-      </div>
-
-      {/* Schedule ↔ attendance reconciliation for the selected day. */}
-      <div className="mt-4 rounded-2xl bg-white p-4 ring-1 ring-gray-200">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-gray-400">
-            <CalendarDays className="h-3.5 w-3.5" /> Schedule vs attendance · {weekday}
-          </p>
-          <div className="flex items-center gap-2 text-[11px] font-medium">
-            <span className={cn('rounded-full px-2 py-0.5', noShows > 0 ? 'bg-red-50 text-red-600 ring-1 ring-inset ring-red-200' : 'bg-gray-100 text-gray-500')}>
-              {noShows} no-show{noShows === 1 ? '' : 's'}
-            </span>
-            <span className={cn('rounded-full px-2 py-0.5', unscheduled > 0 ? 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200' : 'bg-gray-100 text-gray-500')}>
-              {unscheduled} unscheduled
-            </span>
-          </div>
-        </div>
-        {reconciliation.length === 0 ? (
-          <Empty>No shifts scheduled and no attendance for {prettyDate(date)}.</Empty>
-        ) : (
-          <div className="flex flex-col gap-1.5">
-            {reconciliation.map((r) => {
-              const m = byId.get(r.staffId);
-              if (!m) return null;
-              const flagMeta =
-                r.flag === 'no-show'
-                  ? { label: 'No-show', badge: 'bg-red-50 text-red-600 ring-1 ring-inset ring-red-200', dot: 'bg-red-500' }
-                  : r.flag === 'unscheduled'
-                    ? { label: 'Unscheduled', badge: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200', dot: 'bg-amber-500' }
-                    : { label: 'Matched', badge: 'bg-gray-100 text-gray-600 ring-1 ring-inset ring-gray-200', dot: 'bg-gray-900' };
-              const delta = r.workedHours - r.scheduledHours;
-              return (
-                <div key={r.staffId} className="flex flex-wrap items-center gap-3 rounded-xl bg-gray-50 px-3.5 py-2.5 text-sm">
-                  <StaffAvatar s={m} size="sm" metaFor={metaFor} />
-                  <span className="min-w-0 flex-1 font-medium text-gray-900">{fullName(m)}</span>
-                  <span className="tabular-nums text-xs text-gray-500">
-                    Sched <strong className="text-gray-900">{r.scheduledHours.toFixed(1)}h</strong>
-                  </span>
-                  <span className="tabular-nums text-xs text-gray-500">
-                    Worked <strong className="text-gray-900">{r.workedHours.toFixed(1)}h</strong>
-                  </span>
-                  {r.flag === 'ok' && Math.abs(delta) >= 0.1 && (
-                    <span className={cn('tabular-nums text-xs', delta > 0 ? 'text-gray-900' : 'text-gray-400')}>
-                      {delta > 0 ? '+' : ''}{delta.toFixed(1)}h
-                    </span>
-                  )}
-                  <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium', flagMeta.badge)}>
-                    <span className={cn('h-1.5 w-1.5 rounded-full', flagMeta.dot)} />
-                    {flagMeta.label}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+          </AttSection>
         )}
       </div>
 
-      {/* Leave requests — approve / reject drives payroll (approved paid leave
-          protects salary from absence deductions). */}
-      <div className="mt-4 rounded-2xl bg-white p-4 ring-1 ring-gray-200">
-        <div className="mb-3 flex items-center justify-between">
-          <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-gray-400">
-            <Plane className="h-3.5 w-3.5" /> Leave requests
-          </p>
-          {pendingLeave.length > 0 && (
-            <span className="rounded-full bg-gray-900 px-2 py-0.5 text-[10px] font-semibold text-white">{pendingLeave.length} pending</span>
-          )}
-        </div>
-        {leave.length === 0 ? (
-          <Empty>No leave requests.</Empty>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {leave.map((l) => {
-              const m = byId.get(l.staffId);
-              const st = LEAVE_STATUS_META[l.status];
-              return (
-                <div key={l.id} className="flex flex-wrap items-center gap-3 rounded-xl bg-gray-50 px-3.5 py-3 text-sm">
-                  {m && <StaffAvatar s={m} size="sm" metaFor={metaFor} />}
-                  <div className="min-w-0 flex-1">
-                    <p className="font-medium text-gray-900">{m ? fullName(m) : l.staffId}</p>
-                    <p className="text-xs text-gray-500">
-                      {LEAVE_TYPE_META[l.type].label} · {l.from} → {l.to} · {l.paid ? 'Paid' : 'Unpaid'}
-                      {l.reason ? ` · ${l.reason}` : ''}
-                    </p>
-                  </div>
-                  <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${st.badge}`}>
-                    <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
-                    {st.label}
-                  </span>
-                  {l.status === 'pending' && canManageStaff && (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setLeaveStatus(l.id, 'approved')}
-                        className="inline-flex items-center gap-1 rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-black"
-                      >
-                        <Check2 className="h-3.5 w-3.5" /> Approve
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLeaveStatus(l.id, 'rejected')}
-                        className="inline-flex items-center gap-1 rounded-lg bg-gray-100 px-2.5 py-1.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-red-50 hover:text-red-600"
-                      >
-                        <Ban className="h-3.5 w-3.5" /> Reject
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      <LatenessRuleDialog
+        open={ruleOpen}
+        onClose={() => setRuleOpen(false)}
+        rule={rule}
+        onSave={(next) => {
+          setLatenessRule(next);
+          logActivity('Updated lateness rule', `${next.graceMin} min grace · ${next.slabs.length} slabs`);
+          setRuleOpen(false);
+        }}
+      />
 
       <ManualAttendanceDialog
         open={manualOpen}
@@ -3412,6 +3906,8 @@ function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (rol
         date={date}
         existing={dayRecords}
         editing={editingRec}
+        windows={windows}
+        rule={rule}
         onSubmit={submitEntry}
       />
 
@@ -3426,6 +3922,189 @@ function AttendanceTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (rol
   );
 }
 
+/** The fractions a rung may charge. Quarters, because that is how a day that
+ *  was half lost is spoken about. */
+const CUT_OPTIONS: { v: number; label: string }[] = [
+  { v: 0, label: 'None' },
+  { v: 0.25, label: '¼' },
+  { v: 0.5, label: '½' },
+  { v: 0.75, label: '¾' },
+  { v: 1, label: 'Full' },
+];
+
+// The house lateness ladder, editable. Deliberately shown as minutes → "what
+// it costs" rather than percentages: an owner tunes a rule in the units they
+// argue about at the till, not in decimals.
+function LatenessRuleDialog({
+  open,
+  onClose,
+  rule,
+  onSave,
+}: {
+  open: boolean;
+  onClose: () => void;
+  rule: LatenessRule;
+  onSave: (next: LatenessRule) => void;
+}) {
+  const [graceMin, setGraceMin] = useState(rule.graceMin);
+  const [slabs, setSlabs] = useState(rule.slabs);
+
+  useEffect(() => {
+    if (open) {
+      setGraceMin(rule.graceMin);
+      setSlabs(rule.slabs.map((s) => ({ ...s })));
+    }
+  }, [open, rule]);
+
+  const preview = (min: number) => dayCutLabel(lateDayCut(min, { graceMin, slabs }));
+  const canSave = graceMin >= 0 && slabs.length > 0 && slabs.every((s) => s.upToMin > 0);
+  // Saving clamps the top rung to a whole day, so an explicit "past" row only
+  // earns its place while the ladder still stops short of one.
+  const lastSlabUnderADay = (slabs[slabs.length - 1]?.upToMin ?? 0) < 1440;
+
+  const patch = (i: number, next: Partial<LateSlab>) =>
+    setSlabs((prev) => prev.map((s, j) => (j === i ? { ...s, ...next } : s)));
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Lateness rule"
+      subtitle="What arriving late costs, per day"
+      wide
+      cashierHeader
+      footer={
+        <>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setGraceMin(DEFAULT_LATENESS_RULE.graceMin);
+              setSlabs(DEFAULT_LATENESS_RULE.slabs.map((s) => ({ ...s })));
+            }}
+            className="rounded-[7px]"
+          >
+            Restore defaults
+          </Button>
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="outline" onClick={onClose} className="rounded-[7px]">Cancel</Button>
+            <Button
+              onClick={() => canSave && onSave({ graceMin, slabs })}
+              disabled={!canSave}
+              className="rounded-[7px] bg-black px-6 text-white hover:bg-black/90"
+            >
+              Save Rule
+            </Button>
+          </div>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-5 [&_input]:rounded-[7px]">
+        <div className="grid gap-1.5 sm:max-w-[16rem]">
+          <Label>Grace — minutes still counted as on time</Label>
+          <div className="flex items-center gap-2">
+            <Input
+              type="number"
+              min={0}
+              max={120}
+              value={String(graceMin)}
+              onChange={(e) => setGraceMin(Math.max(0, Number(e.target.value) || 0))}
+              className="tabular-nums"
+            />
+            <span className="text-sm text-gray-500">min</span>
+          </div>
+          <p className="text-[11px] text-gray-400">
+            Arriving {graceMin + 1} minutes after the planned start is the first rung that charges.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-gray-500">Ladder</p>
+            <button
+              type="button"
+              onClick={() => setSlabs((prev) => [...prev, { upToMin: (prev[prev.length - 1]?.upToMin ?? 60) + 60, dayCut: 0.5 }])}
+              disabled={slabs.length >= 6}
+              className="inline-flex items-center gap-1 text-xs font-medium text-gray-500 transition-colors hover:text-gray-900 disabled:text-gray-300"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add rung
+            </button>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            {slabs.map((s, i) => (
+              <div key={i} className="flex flex-wrap items-center gap-2 rounded-xl bg-gray-50 px-3 py-2 text-sm">
+                <span className="w-24 shrink-0 text-xs text-gray-500">
+                  {slabRangeLabel({ graceMin, slabs }, i)}
+                </span>
+                <Input
+                  type="number"
+                  min={1}
+                  value={String(s.upToMin)}
+                  onChange={(e) => patch(i, { upToMin: Math.max(1, Number(e.target.value) || 0) })}
+                  className="h-8 w-24 tabular-nums"
+                />
+                <span className="text-xs text-gray-400">min · cut</span>
+                <div className="flex items-center gap-1">
+                  {CUT_OPTIONS.map((c) => (
+                    <button
+                      key={c.v}
+                      type="button"
+                      onClick={() => patch(i, { dayCut: c.v })}
+                      aria-pressed={s.dayCut === c.v}
+                      className={cn(
+                        'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                        s.dayCut === c.v ? 'bg-gray-900 text-white' : 'bg-white text-gray-500 ring-1 ring-inset ring-gray-200 hover:text-gray-900',
+                      )}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSlabs((prev) => prev.filter((_, j) => j !== i))}
+                  disabled={slabs.length <= 1}
+                  aria-label={`Remove this rung`}
+                  className="ml-auto flex h-7 w-7 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-gray-200 p-3.5">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-gray-500">Reads as</p>
+          <div className="mt-2 flex flex-col gap-1 text-sm text-gray-600">
+            <p>
+              Under {graceMin + 1} min late —{' '}
+              <strong className="text-gray-900">{preview(Math.max(0, graceMin - 1))}</strong>
+            </p>
+            {slabs.map((s, i) => (
+              <p key={i}>
+                {slabRangeLabel({ graceMin, slabs }, i)} —{' '}
+                <strong className="text-gray-900">{preview(s.upToMin)}</strong>
+              </p>
+            ))}
+            {lastSlabUnderADay && (
+              <p>
+                Past {slabs[slabs.length - 1]?.upToMin ?? 0} min —{' '}
+                <strong className="text-gray-900">{preview(9999)}</strong>
+              </p>
+            )}
+          </div>
+          <p className="mt-3 text-[11px] leading-relaxed text-gray-400">
+            A cut is one day&apos;s pay at that member&apos;s own rate — monthly salary ÷ {WORKING_DAYS_PER_MONTH} days for
+            salaried staff, their daily rate for daily-wage staff, and their hourly rate × the hours their shift plans for
+            hourly staff. Judged against the shift window the day was worked, so a retuned shift never re-opens a past
+            payslip. Absent days are charged by the absence rule and are never also charged as lateness.
+          </p>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 // Manual attendance entry — add a record for staff who were missed by the
 // automatic roll, computing total hours (and thus overtime) from clock times.
 function ManualAttendanceDialog({
@@ -3436,6 +4115,8 @@ function ManualAttendanceDialog({
   date,
   existing,
   editing,
+  windows,
+  rule,
   onSubmit,
 }: {
   open: boolean;
@@ -3445,6 +4126,8 @@ function ManualAttendanceDialog({
   date: string;
   existing: AttendanceRecord[];
   editing: AttendanceRecord | null;
+  windows: ShiftWindow[];
+  rule: LatenessRule;
   onSubmit: (rec: AttendanceRecord) => void;
 }) {
   const [staffId, setStaffId] = useState('');
@@ -3484,6 +4167,16 @@ function ManualAttendanceDialog({
   }, [clockIn, clockOut, isAbsent]);
 
   const canSave = !!staffId && !alreadyLogged;
+
+  // What saving this record would actually charge — the same resolution the
+  // store stamps onto the row, previewed here so the entry is never a surprise.
+  const win = selected ? resolveWindow(selected, windows, isAbsent ? null : clockIn) : undefined;
+  const planned = win ? plannedOf(win) : undefined;
+  const lateMin = planned && !isAbsent && clockIn ? minutesLate(clockIn, planned.start) : 0;
+  const lateCut =
+    selected && planned && lateMin > rule.graceMin
+      ? dayBasisFor(selected, planned.hours) * lateDayCut(lateMin, rule)
+      : 0;
 
   const submit = () => {
     if (!canSave) return;
@@ -3598,16 +4291,38 @@ function ManualAttendanceDialog({
         )}
 
         {!isAbsent && (
-          <div className="flex items-center justify-between rounded-xl bg-gray-50 px-3.5 py-2.5 text-sm">
-            <span className="text-gray-500">Total hours</span>
-            <span className="font-semibold tabular-nums text-gray-900">
-              {totalHours.toFixed(1)}h
-              {totalHours > STANDARD_DAY_HOURS && (
-                <span className="ml-2 rounded-full bg-gray-900 px-2 py-0.5 text-[10px] font-semibold text-white">
-                  +{(totalHours - STANDARD_DAY_HOURS).toFixed(1)}h OT
+          <div className="flex flex-col gap-2 rounded-xl bg-gray-50 p-3.5 text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-gray-500">Working {win ? win.name : 'no assigned shift'}</span>
+              <span className="tabular-nums text-gray-500">
+                {planned ? `planned ${planned.start}–${planned.end}` : 'no shift window assigned'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-gray-500">Total hours</span>
+              <span className="font-semibold tabular-nums text-gray-900">
+                {totalHours.toFixed(1)}h
+                {totalHours > STANDARD_DAY_HOURS && (
+                  <span className="ml-2 rounded-full bg-gray-900 px-2 py-0.5 text-[10px] font-semibold text-white">
+                    +{(totalHours - STANDARD_DAY_HOURS).toFixed(1)}h OT
+                  </span>
+                )}
+              </span>
+            </div>
+            {planned && (
+              <div className="flex items-center justify-between gap-3 border-t border-gray-200 pt-2">
+                <span className="text-gray-500">
+                  {lateMin > rule.graceMin
+                    ? `${lateLabel(lateMin)} — ${dayCutLabel(lateDayCut(lateMin, rule))} cut`
+                    : lateMin === 0
+                      ? 'On time — no cut'
+                      : `${lateMin} min late, inside the ${rule.graceMin} min grace`}
                 </span>
-              )}
-            </span>
+                <span className={cn('font-semibold tabular-nums', lateCut > 0 ? 'text-rose-600' : 'text-gray-900')}>
+                  {lateCut > 0 ? `−${rupees(lateCut)}` : rupees(0)}
+                </span>
+              </div>
+            )}
           </div>
         )}
 
@@ -3838,14 +4553,15 @@ function PayrollTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (role: 
   const activeScope: PayrollScope = rangeReady ? rangeScope(rangeFrom, rangeTo) : monthScope(activePeriod);
 
   // Run the full payroll engine per employee for the active window: hourly vs
-  // salaried base, 1.5× overtime, bonuses/advances/deductions, and unpaid-absence
-  // deductions (approved paid leave is protected).
+  // salaried base, 1.5× overtime, bonuses/advances/deductions, unpaid-absence
+  // deductions (approved paid leave is protected) and the lateness ladder.
+  const rule = useLatenessRule();
   const rows = useMemo(() => {
     return staff
       .filter((s) => s.status !== 'inactive')
-      .map((s) => ({ staff: s, line: payrollForScope(s, attendance, adjustments, leave, activeScope) }));
+      .map((s) => ({ staff: s, line: payrollForScope(s, attendance, adjustments, leave, activeScope, rule) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [staff, attendance, adjustments, leave, activeScope.key]);
+  }, [staff, attendance, adjustments, leave, activeScope.key, rule]);
 
   const isPaid = (id: string) => !!paidLedger[paidKey(activeScope.key, id)];
 
@@ -4042,7 +4758,23 @@ function PayrollTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (role: 
                         </span>
                       )}
                     </Td>
-                    <Td className="tabular-nums text-gray-600">{l.absentDeduction > 0 ? `- ${rupees(l.absentDeduction)}` : '—'}</Td>
+                    <Td className="tabular-nums text-gray-600">
+                      {(() => {
+                        const cut = l.absentDeduction + l.lateDeduction;
+                        if (cut <= 0) return '—';
+                        return (
+                          <div className="leading-tight">
+                            <p className="font-semibold text-rose-600">− {rupees(cut)}</p>
+                            <p className="text-[10px] text-gray-400">
+                              {[
+                                l.absentDeduction > 0 ? `absence ${rupees(l.absentDeduction)}` : '',
+                                l.lateDeduction > 0 ? `lateness ${rupees(l.lateDeduction)}` : '',
+                              ].filter(Boolean).join(' · ')}
+                            </p>
+                          </div>
+                        );
+                      })()}
+                    </Td>
                     <Td className="font-semibold tabular-nums text-gray-900">{rupees(l.net)}</Td>
                     <Td>
                       <button
@@ -4302,19 +5034,26 @@ function AdjustmentDialog({
 function StaffDrawer({
   staff,
   metaFor,
+  initialTab = 'overview',
+  period,
   onClose,
   onEdit,
   onDelete,
   onToggleStatus,
   canManage,
+  canDelete,
 }: {
   staff: StaffMember | null;
   metaFor: (role: string) => RoleMeta & { key: string };
+  initialTab?: DrawerTab;
+  /** Month ("YYYY-MM") the attendance pane prices; defaults to the current one. */
+  period?: string;
   onClose: () => void;
   onEdit: (m: StaffMember) => void;
   onDelete: (id: string) => void;
   onToggleStatus: (id: string) => void;
   canManage: boolean;
+  canDelete: boolean;
 }) {
   const shifts = useShifts();
   const attendance = useAttendance();
@@ -4327,24 +5066,42 @@ function StaffDrawer({
   // assigned to instead of only printing their raw hours. Read from the merged
   // window store (the same ids staff.shiftIds uses) — not the legacy POS
   // period list, whose ids drifted and made every row look like "Own shift".
-  const drawerShiftDefs = useShiftWindows().map(toShiftDefinition);
+  const drawerWindows = useShiftWindows();
+  const drawerShiftDefs = drawerWindows.map(toShiftDefinition);
+  const rule = useLatenessRule();
   const [confirm, setConfirm] = useState(false);
   const [messaging, setMessaging] = useState(false);
-  const [tab, setTab] = useState<'overview' | 'attendance' | 'shift' | 'payroll'>('overview');
+  const [tab, setTab] = useState<DrawerTab>(initialTab);
 
   useEffect(() => {
     setConfirm(false);
     setMessaging(false);
-    setTab('overview');
-  }, [staff?.id]);
+    setTab(initialTab);
+  }, [staff?.id, initialTab]);
 
   if (!staff) return null;
 
   const shiftSummary = shiftAssignmentSummary(staff, drawerShiftDefs);
   const myShifts = shifts.filter((sh) => sh.staffId === staff.id);
-  const myAttendanceAll = attendance.filter((a) => a.staffId === staff.id).slice().sort((a, b) => b.date.localeCompare(a.date));
-  const myAttendance = myAttendanceAll.slice(0, 6);
   const stats = attendanceStatsFor(staff.id, attendance);
+
+  /* The month this drawer prices, day by day. Attendance hands in the period it
+     is already showing so drilling in does not silently jump to today's month. */
+  const attPeriod = period ?? periodOf(todayISO());
+  const monthRecords = attendance
+    .filter((a) => a.staffId === staff.id && periodOf(a.date) === attPeriod)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const monthLine = payrollFor(staff, attendance, adjustments, leave, attPeriod, rule);
+  // Same ladder the sheet charges: a late day costs its rung, an unpaid
+  // non-arrival costs the whole day, and never both for the same date.
+  const cutFor = (a: AttendanceRecord) => {
+    const late = lateDeductionFor(staff, a, rule);
+    if (late > 0) return late;
+    const unpaid =
+      (a.status === 'absent' || a.status === 'leave') && !isOnPaidLeave(staff.id, a.date, leave);
+    return unpaid ? dayBasisFor(staff, plannedHoursOf(a)) : 0;
+  };
+  const monthCut = monthRecords.reduce((sum, a) => sum + cutFor(a), 0);
   // Per-month payroll history for the last 4 months (mini summary view).
   const payHistory = (() => {
     const [y, m] = todayISO().slice(0, 7).split('-').map(Number);
@@ -4457,30 +5214,72 @@ function StaffDrawer({
 
           {tab === 'attendance' && (
             <>
-              <div className="grid grid-cols-3 gap-2">
-                <Stat label="Present" value={`${stats.present}d`} />
-                <Stat label="Absent" value={`${stats.absent}d`} />
-                <Stat label="Hours" value={`${Math.round(stats.hours)}h`} />
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <Stat label="Regular hrs" value={`${monthLine.regularHours.toFixed(1)}h`} />
+                <Stat label="Time late" value={monthLine.lateMinutes ? lateLabel(monthLine.lateMinutes) : '—'} />
+                <Stat label="Absent" value={`${monthLine.absentDays}d`} />
+                <Stat label="Cut" value={monthCut > 0 ? `−${rupees(monthCut)}` : rupees(0)} />
               </div>
-              <Section title="Attendance history">
-                {myAttendanceAll.length === 0 ? (
-                  <Empty>No attendance records.</Empty>
+
+              <Section title={`Priced days — ${periodLabel(attPeriod)}`}>
+                {monthRecords.length === 0 ? (
+                  <Empty>Nothing recorded in {periodLabel(attPeriod)}.</Empty>
                 ) : (
-                  <div className="flex flex-col gap-1.5">
-                    {myAttendanceAll.map((a) => {
-                      const m = ATT_STATUS_META[a.status];
-                      return (
-                        <div key={a.id} className="flex items-center justify-between rounded-lg bg-gray-100 px-3 py-2 text-sm">
-                          <span className="tabular-nums text-gray-500">{a.date}</span>
-                          <span className="tabular-nums text-gray-500">{a.totalHours > 0 ? `${a.totalHours.toFixed(1)}h` : '—'}</span>
-                          <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ${m.badge}`}>
-                            <span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} />
-                            {m.label}
+                  <>
+                    <div className="flex flex-col divide-y divide-gray-100 rounded-lg ring-1 ring-inset ring-gray-200">
+                      {monthRecords.map((a) => {
+                        const m = ATT_STATUS_META[a.status];
+                        const win = drawerWindows.find((w) => w.id === a.windowId);
+                        const cut = cutFor(a);
+                        return (
+                          <div key={a.id} className="flex items-center gap-2 px-3 py-2 text-sm">
+                            <span className="w-14 shrink-0 whitespace-nowrap tabular-nums text-gray-900">
+                              {weekdayOf(a.date)} {a.date.slice(8)}
+                            </span>
+                            <span className="w-16 shrink-0 truncate text-gray-500">{win?.name ?? '—'}</span>
+                            <span className="w-[5.5rem] shrink-0 whitespace-nowrap tabular-nums text-gray-500">
+                              {a.clockIn ? `${a.clockIn}→${a.clockOut ?? '—'}` : '—'}
+                            </span>
+                            <span className="w-12 shrink-0 tabular-nums text-gray-900">
+                              {a.totalHours ? `${a.totalHours.toFixed(1)}h` : '—'}
+                            </span>
+                            <span className="w-16 shrink-0 whitespace-nowrap tabular-nums text-gray-500">
+                              {a.lateMinutes ? lateLabel(a.lateMinutes) : '—'}
+                            </span>
+                            <span
+                              className={cn(
+                                'w-16 shrink-0 text-right tabular-nums',
+                                cut > 0 ? 'font-semibold text-rose-600' : 'text-gray-300',
+                              )}
+                              title={cut > 0 ? `Costs ${dayCutLabel(lateDayCut(a.lateMinutes ?? 0, rule))} of a day` : undefined}
+                            >
+                              {cut > 0 ? `−${rupees(cut)}` : '—'}
+                            </span>
+                            <span className={cn('ml-auto shrink-0 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium', m.badge)}>
+                              <span className={cn('h-1.5 w-1.5 rounded-full', m.dot)} />
+                              {m.label}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="mt-2 flex items-center justify-between gap-3 rounded-lg bg-gray-900 px-3 py-2 text-sm text-white">
+                      <span className="font-medium">Net payable · {periodLabel(attPeriod)}</span>
+                      <span className="flex items-center gap-3 tabular-nums">
+                        {(monthLine.absentDeduction > 0 || monthLine.lateDeduction > 0) && (
+                          <span className="text-[11px] text-white/60">
+                            {monthLine.absentDeduction > 0 && `absence −${rupees(monthLine.absentDeduction)}`}
+                            {monthLine.absentDeduction > 0 && monthLine.lateDeduction > 0 && ' · '}
+                            {monthLine.lateDeduction > 0 && `lateness −${rupees(monthLine.lateDeduction)}`}
                           </span>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        )}
+                        <strong className="font-semibold">{rupees(monthLine.net)}</strong>
+                      </span>
+                    </div>
+                    <p className="mt-2 text-[11px] leading-relaxed text-gray-400">
+                      {ruleSummaryText(rule)}
+                    </p>
+                  </>
                 )}
               </Section>
             </>
@@ -4542,7 +5341,7 @@ function StaffDrawer({
               )}
             </Btn>
           )}
-          {canManage && (
+          {canDelete && (
             <Btn variant="ghost" onClick={() => setConfirm(true)}><UserX className="h-4 w-4" />Remove</Btn>
           )}
         </div>
@@ -4752,13 +5551,15 @@ function Empty({ children }: { children: React.ReactNode }) {
 }
 /** Label + field styling lifted from the inventory "Add New Item" form so the
  *  staff editor reads as the same family of dialogs. */
-function SField({ label, required, children }: { label: string; required?: boolean; children: React.ReactNode }) {
+function SField({ label, required, children }: { label?: string; required?: boolean; children: React.ReactNode }) {
   return (
     <div>
-      <span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.12em] text-gray-600">
-        {label}
-        {required ? <span className="text-red-500"> *</span> : null}
-      </span>
+      {label ? (
+        <span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.12em] text-gray-600">
+          {label}
+          {required ? <span className="text-red-500"> *</span> : null}
+        </span>
+      ) : null}
       {children}
     </div>
   );
@@ -4913,18 +5714,13 @@ function StaffDialog({
   const roleChoices = [...ROLE_ORDER, ...customRoles.map((c) => c.key)];
 
   // Per-shift enable/disable, mirroring the register "Shift period" chips.
-  // Default OFF for every shift — the "shift is open for this employee" only
-  // becomes true once the user flips the toggle on. Toggling is a manual
-  // decision per shift, not a default.
-  const [shiftEnabled, setShiftEnabled] = useState<Record<string, boolean>>({});
-  const isShiftEnabled = (id: string) => shiftEnabled[id] === true;
+  // Reads from the shared shift-window store so the Enabled state is the same
+  // flag the Shifts tab card reads — two-way by construction. Default OFF for
+  // every shift: the "shift is open for this employee" only becomes true once
+  // the user flips the toggle on. Toggling is a manual decision per shift.
+  const isShiftEnabled = (id: string) => getShiftWindowEnabled(id);
   const toggleShiftEnabled = (id: string) =>
-    setShiftEnabled((prev) => ({ ...prev, [id]: prev[id] === true ? false : true }));
-  // Which shift window is currently applied to this staff member's hours.
-  const [ownShift, setOwnShift] = useState(false);
-  // The one-off "Own shift" card gets its own enable/disable switch, matching
-  // the register dialog's custom shift chip.
-  const [ownShiftEnabled, setOwnShiftEnabled] = useState(true);
+    setShiftWindowEnabled(id, !isShiftEnabled(id));
   // Employees can belong to several register shifts at once (Morning + Evening,
   // etc.), so the selection is a list rather than a single id. Same windows the
   // Open Shift register uses, so an assignment made here decides who can run
@@ -4985,20 +5781,8 @@ function StaffDialog({
     // assigned ones are pre-highlighted; on create, nothing is open by default
     // — the user opens each shift manually via its per-card toggle. A record
     // with no linked shift falls back to "Own shift".
-const seedShiftIds = editing ? staffShiftIds(editing) : [];
+    const seedShiftIds = editing ? staffShiftIds(editing) : [];
     setSelectedShiftIds(seedShiftIds);
-    const seedOwnShift = editing ? seedShiftIds.length === 0 && !!(editing.shiftStart || editing.shiftEnd) : false;
-    setOwnShift(seedOwnShift);
-    // The dialog stays mounted between opens, so its per-shift enable/disable
-    // record and the own-shift switch must be reset here — otherwise toggles
-    // from a previous edit session leak in and the form appears to revert to
-    // the "previous setting" instead of reflecting the saved record.
-    // Seed shiftEnabled from the saved shifts so toggles show the correct state.
-    const enabledMap = Object.fromEntries(shiftDefs.map((d) => [d.id, seedShiftIds.includes(d.id)]));
-    setShiftEnabled(enabledMap);
-    // Seed ownShiftEnabled from saved state: only on if the employee actually
-    // has an "own shift" (custom hours) configured.
-    setOwnShiftEnabled(seedOwnShift);
     // Open in "one manager for all" mode when the assigned windows already
     // share a single approver, so the editor mirrors the saved arrangement.
     const seedManagers = seedShiftIds.map((id) => managerIdOf(id));
@@ -5018,9 +5802,8 @@ const seedShiftIds = editing ? staffShiftIds(editing) : [];
 
   // Add/remove a shift from this employee's assignment and re-derive their
   // nominal hours to span every assigned shift (earliest start → latest end,
-  // in canonical shift order). Selecting any named shift leaves "Own shift".
+  // in canonical shift order).
   const toggleShiftMembership = (id: string) => {
-    setOwnShift(false);
     const next = selectedShiftIds.includes(id)
       ? selectedShiftIds.filter((x) => x !== id)
       : [...selectedShiftIds, id];
@@ -5043,10 +5826,8 @@ const seedShiftIds = editing ? staffShiftIds(editing) : [];
       return;
     }
     // The POS PIN is entered by the manager — validation guarantees it exists,
-    // is 4 digits, and is unique, so it is saved as typed (never generated).
-    // Link the chosen register shift to the employee (undefined for a one-off
-    // "Own shift" so the table shows their custom hours instead of a window).
-    const linkedShiftIds = ownShift ? [] : selectedShiftIds;
+    // is 6 digits, and is unique, so it is saved as typed (never generated).
+    const linkedShiftIds = selectedShiftIds;
     onSave({
       ...form,
       pin: (form.pin ?? '').trim(),
@@ -5096,7 +5877,7 @@ const seedShiftIds = editing ? staffShiftIds(editing) : [];
             {/* Shift period — mirrors the register "Shift period" chips. The
                 toggle on each card is the only control: the user decides
                 per-shift whether the shift is open or closed for this employee. */}
-            <SField label="Shift period">
+            <SField>
               {shiftDefs.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-gray-300 px-3 py-2 text-xs text-gray-400">
                   No shift windows configured yet.
@@ -5105,7 +5886,7 @@ const seedShiftIds = editing ? staffShiftIds(editing) : [];
                 <div className="flex flex-wrap gap-2">
                   {shiftDefs.map((d) => {
                     const enabled = isShiftEnabled(d.id);
-                    const selected = !ownShift && selectedShiftIds.includes(d.id) && enabled;
+                    const selected = selectedShiftIds.includes(d.id) && enabled;
                     return (
                       <div
                         key={d.id}
@@ -5175,80 +5956,6 @@ const seedShiftIds = editing ? staffShiftIds(editing) : [];
                       </div>
                     );
                   })}
-
-                  {/* Own shift �� one-off window using the Shift start / end fields below. */}
-                  <div
-                    className={cn(
-                      'flex min-w-44 flex-1 flex-col overflow-hidden rounded-xl border border-dashed bg-white transition-all',
-                      ownShift
-                        ? 'border-gray-900 shadow-sm ring-1 ring-gray-900'
-                        : 'border-gray-300 hover:border-gray-400 hover:shadow-sm',
-                      !ownShiftEnabled && 'opacity-40 hover:border-gray-300 hover:shadow-none',
-                    )}
-                  >
-                    <button
-                      type="button"
-                      disabled={!ownShiftEnabled}
-                      onClick={() => {
-                        setOwnShift(true);
-                        setSelectedShiftIds([]);
-                      }}
-                      className={cn(
-                        'flex min-w-0 flex-1 flex-col items-start gap-0.5 px-3 py-2.5 text-left',
-                        ownShift ? 'bg-black text-white' : 'bg-white text-gray-700',
-                        !ownShiftEnabled && 'cursor-not-allowed',
-                      )}
-                    >
-                      <span className="w-full truncate text-sm font-semibold">Own shift</span>
-                      <span className={cn('text-[10px] tabular-nums', ownShift ? 'text-white/70' : 'text-gray-400')}>
-                        {form.shiftStart && form.shiftEnd
-                          ? `${shiftMinLabel(Number(form.shiftStart.split(':')[0]) * 60 + Number(form.shiftStart.split(':')[1]))} – ${shiftMinLabel(Number(form.shiftEnd.split(':')[0]) * 60 + Number(form.shiftEnd.split(':')[1]))}`
-                          : 'Set below'}
-                      </span>
-                    </button>
-                    <div className="mt-auto flex items-center justify-between gap-2 border-t border-gray-200 bg-gray-50/60 px-3 py-1.5">
-                      <span className="flex items-center gap-1.5">
-                        <span
-                          className={cn(
-                            'h-1.5 w-1.5 shrink-0 rounded-full transition-colors',
-                            ownShiftEnabled ? 'bg-emerald-500' : 'bg-gray-300',
-                          )}
-                        />
-                        <span
-                          className={cn(
-                            'text-[10px] font-semibold uppercase tracking-wider transition-colors',
-                            ownShiftEnabled ? 'text-gray-600' : 'text-gray-400',
-                          )}
-                        >
-                          {ownShiftEnabled ? 'Enabled' : 'Disabled'}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={ownShiftEnabled}
-                        aria-label={`${ownShiftEnabled ? 'Disable' : 'Enable'} own shift`}
-                        onClick={() => {
-                          setOwnShiftEnabled((prev) => {
-                            // Turning it off should also drop out of own-shift mode.
-                            if (prev) setOwnShift(false);
-                            return !prev;
-                          });
-                        }}
-                        className={cn(
-                          'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors',
-                          ownShiftEnabled ? 'bg-black' : 'bg-gray-300',
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            'inline-block h-3 w-3 transform rounded-full bg-white transition-transform',
-                            ownShiftEnabled ? 'translate-x-3.5' : 'translate-x-0.5',
-                          )}
-                        />
-                      </button>
-                    </div>
-                  </div>
                 </div>
               )}
 
@@ -5258,22 +5965,20 @@ const seedShiftIds = editing ? staffShiftIds(editing) : [];
                   Shown as "Name (Time) | Name (Time)" so each window's hours
                   stay paired with its label even when several are selected. */}
               {(() => {
-                const chosen = ownShift ? [] : shiftDefs.filter((d) => selectedShiftIds.includes(d.id));
-                if (!ownShift && chosen.length === 0)
+                const chosen = shiftDefs.filter((d) => selectedShiftIds.includes(d.id));
+                if (chosen.length === 0)
                   return (
                     <p className="mt-2 text-[11px] text-gray-400">
-                      No shift assigned — pick one or more windows, or use Own shift for custom hours.
+                      No shift assigned — pick one or more windows.
                     </p>
                   );
                 return (
                   <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
                     <span className="font-semibold uppercase tracking-wider text-gray-500">
-                      {ownShift ? 'Assigned' : chosen.length > 1 ? `Assigned · ${chosen.length} shifts` : 'Assigned'}
+                      {chosen.length > 1 ? `Assigned · ${chosen.length} shifts` : 'Assigned'}
                     </span>
                     <span className="text-gray-900">
-                      {ownShift
-                        ? `Own shift (${shiftMinLabel(hhmmToMinutes(form.shiftStart))} – ${shiftMinLabel(hhmmToMinutes(form.shiftEnd))})`
-                        : chosen.map((d) => `${d.name} (${shiftRangeLabel(d)})`).join(' | ')}
+                      {chosen.map((d) => `${d.name} (${shiftRangeLabel(d)})`).join(' | ')}
                     </span>
                   </div>
                 );
@@ -5381,7 +6086,7 @@ const seedShiftIds = editing ? staffShiftIds(editing) : [];
                       inputMode="numeric"
                       autoComplete="off"
                       maxLength={6}
-                      placeholder="e.g. 1234"
+                      placeholder="e.g. 123456"
                       aria-invalid={!!err('pin')}
                       /* Wide tracking only once digits exist, so the placeholder
                          renders with the same spacing as the other fields. */

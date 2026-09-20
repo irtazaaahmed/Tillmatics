@@ -32,7 +32,7 @@ import {
   TOOLTIP_CURSOR,
   TOOLTIP_LINE_CURSOR,
   renderLegend,
-} from '@/components/chart-ui';
+} from '@/components/reports/chart-ui';
 import { type RangeId } from '@/lib/dashboard-filters';
 import { usePosOrders } from '@/lib/pos-store';
 import { computeAnalytics } from '@/lib/pos-analytics';

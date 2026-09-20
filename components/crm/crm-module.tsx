@@ -3,7 +3,8 @@
 /**
  * CRM (Customer Relationship Management) module for BistroOS.
  * Single-file, local-state-only. Pure custom components + Lucide icons.
- * Five sub-tabs: Customers, Segments, Credit Ledger, Feedback, Complaints.
+ * Five sub-tabs: Segments, Customers, Credit Ledger, Feedback, Complaints.
+ * The Segments tab is a four-view page (grid / new / rules / members).
  * Full cross-tab integration: segment auto-assign, credit updates customer
  * balance, complaint compensation issues credit, negative feedback escalates
  * to complaints, auto-calculated sentiment / priority / segment matching.
@@ -13,7 +14,6 @@ import { useMemo, useState, useCallback, useEffect, useRef, Fragment } from 'rea
 import {
   User,
   Users,
-  LayoutGrid,
   BookOpen,
   Heart,
   MessageSquareWarning,
@@ -24,24 +24,28 @@ import {
   Check,
   ChevronDown,
   Phone,
-  MapPin,
   Send,
-  Trash2,
-  Mail,
   Star,
   Search,
   Zap,
   AlertTriangle,
   CheckCircle,
   MoreHorizontal,
+  MoreVertical,
   ThumbsUp,
   Ban,
   Gift,
   CreditCard,
+  LayoutGrid,
+  ArrowLeft,
+  SlidersHorizontal,
+  Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAdminSidebarPreference } from '@/hooks/useAdminSidebarPreference';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
+import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend, Tooltip } from 'recharts';
+import { CHART_SERIES, GRID_STROKE, AXIS_TICK, AXIS_LINE, TOOLTIP_CURSOR, ChartTooltip, renderLegend } from '@/components/reports/chart-ui';
 
 import {
   useCustomers,
@@ -59,6 +63,7 @@ import {
   setSegmentsList,
   normalizePhone,
   getCustomers,
+  settleCustomerBill,
   type Customer,
   type Segment,
   type CreditTransaction,
@@ -73,9 +78,10 @@ import {
   type Priority,
   type ComplaintStatus,
   type SegmentRule,
+  type SegmentDefType,
 } from '@/lib/crm-store';
-import { usePosOrdersState, setOrders as setPosOrders, type PosOrder } from '@/lib/pos-store';
-import { allocateCreditPayment } from '@/services/orderActions';
+import { usePosOrdersState, setOrders as setPosOrders, getOrders, type PosOrder } from '@/lib/pos-store';
+import { actorName } from '@/lib/session-store';
 
 const TODAY = '2026-08-09';
 
@@ -140,7 +146,7 @@ function matchesRule(c: Customer, rule: SegmentRule): boolean {
       return false;
     }
     case 'city':
-      return rule.operator === '==' ? c.city === v : String(c.city).includes(String(v));
+      return rule.operator === '==' ? c.city === v : String(c.city).toLowerCase().includes(String(v).toLowerCase());
     case 'tags':
       return c.tags.some((t) => t.toLowerCase() === String(v).toLowerCase());
     case 'lastOrderDate':
@@ -261,7 +267,7 @@ function IconButton({ children, onClick, title, className = '' }: { children: Re
       onClick={onClick}
       title={title}
       aria-label={title}
-      className={`inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 transition-all duration-150 hover:bg-gray-100 hover:text-gray-900 ${className}`}
+      className={cn('inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 transition-all duration-150 hover:bg-gray-100 hover:text-gray-900', className)}
     >
       {children}
     </button>
@@ -319,7 +325,7 @@ function Select({ value, onChange, options, className = '' }: { value: string; o
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="relative w-full min-w-[120px] appearance-none rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-medium text-gray-700 outline-none transition-colors focus:border-gray-400"
+        className="relative w-full min-w-0 appearance-none rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-medium text-gray-700 outline-none transition-colors focus:border-gray-400"
       >
         {selected}
         <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
@@ -412,6 +418,22 @@ function Modal({ open, onClose, title, children, maxWidth = 'max-w-md', classNam
 }
 
 function Drawer({ open, onClose, width = 'w-[480px]', side = 'right', floating = false, floatingLeft = 272, children }: { open: boolean; onClose: () => void; width?: string; side?: 'left' | 'right'; floating?: boolean; floatingLeft?: number; children: React.ReactNode }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  useEffect(() => {
+    if (!floating) return;
+    const el = panelRef.current;
+    if (!el) return;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      const s = Math.min(Math.max(Math.min(r.width / 450, r.height / 700), 0.8), 1.15);
+      setZoom(Math.round(s * 100) / 100);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [floating, open]);
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50">
@@ -420,17 +442,24 @@ function Drawer({ open, onClose, width = 'w-[480px]', side = 'right', floating =
           `floatingLeft` tracks the admin sidebar width so the drawer always lines up
           vertically with the header's left edge in BOTH expanded and collapsed states. */}
       <div
+        ref={panelRef}
         className={`absolute flex flex-col bg-white shadow-2xl ${
           floating
-            ? 'left-0 top-0 overflow-hidden transform transition-all duration-300 ease-out drawer-slide-in'
+            ? 'crm-floating-drawer left-0 top-0 overflow-hidden transform transition-all duration-300 ease-out drawer-slide-in'
             : `${side === 'left' ? 'left-0' : 'right-0'} top-0 h-full ${width} max-w-full flex-col border-l border-gray-200`
         }`}
-        style={floating ? { width: 'min(420px, calc(100vw - 292px))', height: 'calc(100vh - 106px)', marginTop: '89px', marginLeft: `${floatingLeft}px`, borderRadius: '8px', overflow: 'hidden' } : undefined}
+        style={floating ? { width: 'min(450px, calc(100vw - 292px))', height: 'calc(100vh - 96px)', marginTop: '89px', marginLeft: `${floatingLeft}px`, borderRadius: '8px', overflow: 'hidden' } : undefined}
       >
         {floating && (
-          <style>{`@keyframes slideInFromLeft { from { transform: translateX(-100%); } to { transform: translateX(0); } } .drawer-slide-in { animation: slideInFromLeft 0.3s ease-out; }`}</style>
+          <style>{`@keyframes slideInFromLeft { from { transform: translateX(-100%); } to { transform: translateX(0); } } .drawer-slide-in { animation: slideInFromLeft 0.3s ease-out; } @media (max-width: 767px) { .crm-floating-drawer { left: 8px !important; margin-left: 0 !important; width: calc(100vw - 16px) !important; } }`}</style>
         )}
-        {children}
+        {floating ? (
+          <div className="flex h-full min-h-0 flex-col" style={{ zoom }}>
+            {children}
+          </div>
+        ) : (
+          children
+        )}
       </div>
     </div>
   );
@@ -466,9 +495,9 @@ function ToastStack({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: nu
   );
 }
 
-function EmptyState({ icon: Icon, title, hint }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string }) {
+function EmptyState({ icon: Icon, title, hint, className = '' }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; className?: string }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-gray-200 bg-white py-16 text-center">
+    <div className={cn('flex flex-col items-center justify-center rounded-2xl border border-dashed border-gray-200 bg-white py-16 text-center', className)}>
       <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gray-100">
         <Icon className="h-6 w-6 text-gray-400" />
       </div>
@@ -483,8 +512,8 @@ function EmptyState({ icon: Icon, title, hint }: { icon: React.ComponentType<{ c
    â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
 
 const SUB_TABS = [
-  { id: 'customers', label: 'Customers', icon: User },
   { id: 'segments', label: 'Segments', icon: LayoutGrid },
+  { id: 'customers', label: 'Customers', icon: User },
   { id: 'credit-ledger', label: 'Credit Ledger', icon: BookOpen },
   { id: 'feedback', label: 'Feedback', icon: Heart },
   { id: 'complaints', label: 'Complaints', icon: MessageSquareWarning },
@@ -503,13 +532,9 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
   const feedback = useFeedback();
   const complaints = useComplaints();
 
-  // Toasts
+  // Toasts — disabled: no CRM toast notifications.
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const pushToast = useCallback((message: string, tone: Toast['tone'] = 'success') => {
-    const id = Date.now() + Math.random();
-    setToasts((t) => [...t, { id, message, tone }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
-  }, []);
+  const pushToast = useCallback((_message: string, _tone?: Toast['tone']) => {}, []);
   const dismissToast = (id: number) => setToasts((t) => t.filter((x) => x.id !== id));
 
   // Drawer that can be opened from any tab (customer detail).
@@ -537,12 +562,13 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
     }
   }, []);
 
-  const setSegments = useCallback((updater: React.SetStateAction<Segment[]>) => {
-    setSegmentsList((prev) => (typeof updater === 'function' ? updater(prev) : updater));
-  }, []);
-
   const setTransactions = useCallback((_updater: any) => {
     // Transactions are managed via addCreditTransaction
+  }, []);
+
+  // Segments live in the store; the Segments tab is the only write path.
+  const setSegments = useCallback((updater: React.SetStateAction<Segment[]>) => {
+    setSegmentsList((prev) => (typeof updater === 'function' ? (updater as (p: Segment[]) => Segment[])(prev) : updater));
   }, []);
 
   const setFeedback = useCallback((updater: React.SetStateAction<Feedback[]>) => {
@@ -553,16 +579,32 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
     setComplaintsList((prev) => (typeof updater === 'function' ? updater(prev) : updater));
   }, []);
 
-  // Apply a credit transaction: updates the customer's balance + appends txn.
-  // A bulk "Payment Received" recorded without a specific order (the CRM credit
-  // drawer / ledger "Add Credit" flow) ALSO settles that customer's outstanding
-  // credited POS orders FIFO — oldest first — via the same allocation the
-  // Pay Now paths use. Each order flips to PAID only once ITS OWN credit is
-  // fully covered (PARTIAL otherwise), so the customer's credit ledger and the
-  // credited orders can never disagree after a bulk payment.
+  // Apply a credit transaction: records the ledger row and, for bulk
+  // "Payment Received" entries (no specific order), settles the customer's
+  // whole outstanding bill via the shared settleCustomerBill helper (FIFO
+  // oldest-first + ledger rows + excess as prepaid credit). The updated order
+  // statuses are written back through setPosOrders, so the Credit Ledger tab
+  // and the Order History drawer always agree after a bulk payment.
   const addTransaction = useCallback(
-    (customerId: number, type: CreditType, amount: number, description: string, orderId: number | null, staffName: string) => {
-      storeAddCreditTransaction({
+    (customerId: number, type: CreditType, amount: number, description: string, orderId: number | null, staffName: string): boolean => {
+      if (type === 'Payment Received' && orderId == null && amount > 0) {
+        const { result, settled } = settleCustomerBill({
+          customerId,
+          orders: getOrders(),
+          amount,
+          staffName,
+          description,
+        });
+        if (result.allocations.length > 0) {
+          setPosOrders(result.updatedOrders);
+        }
+        return settled || result.excess > 0;
+      }
+
+      // Default path: simple ledger row, no order mutation. The store returns
+      // undefined when the write is rejected (credit limit / blacklisted) —
+      // callers must know so they don't toast success for a dropped row.
+      return !!storeAddCreditTransaction({
         customerId,
         type,
         amount,
@@ -570,38 +612,8 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
         orderId,
         staffName,
       });
-
-      if (type === 'Payment Received' && orderId == null && amount > 0) {
-        const cust = customers.find((c) => c.id === customerId);
-        const phone = cust ? normalizePhone(cust.phone) : '';
-        if (phone) {
-          setPosOrders((prev) => {
-            const matches = (o: PosOrder) => {
-              const p = normalizePhone(posPhoneOf(o) || '');
-              return p !== '' && (p === phone || p.endsWith(phone) || phone.endsWith(p));
-            };
-            const oldest = prev
-              .filter(
-                (o) =>
-                  (o.credit ?? 0) > 0 &&
-                  o.status !== 'CANCELLED' &&
-                  o.status !== 'REVERSED' &&
-                  o.status !== 'REFUNDED' &&
-                  matches(o),
-              )
-              .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))[0];
-            if (!oldest) return prev;
-            return allocateCreditPayment(
-              prev,
-              (o) => o.orderNumber === oldest.orderNumber && o.createdAt === oldest.createdAt,
-              (o) => posPhoneOf(o),
-              amount,
-            );
-          });
-        }
-      }
     },
-    [customers],
+    [],
   );
 
   // Upsert a customer, then re-run auto-segment.
@@ -662,8 +674,8 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
     <div className="flex h-full flex-col text-[13px] text-gray-900">
       {/* Tab content */}
       <div className="flex min-h-0 flex-1 flex-col">
-        {activeTab === 'customers' && <CustomersTab {...shared} />}
         {activeTab === 'segments' && <SegmentsTab {...shared} />}
+        {activeTab === 'customers' && <CustomersTab {...shared} />}
         {activeTab === 'credit-ledger' && <CreditLedgerTab {...shared} />}
         {activeTab === 'feedback' && <FeedbackTab {...shared} />}
         {activeTab === 'complaints' && <ComplaintsTab {...shared} />}
@@ -679,7 +691,7 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
         />
       )}
 
-      <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      {/* ToastStack intentionally not rendered — CRM shows no toast notifications. */}
     </div>
   );
 }
@@ -696,7 +708,7 @@ interface SharedProps {
   setFeedback: React.Dispatch<React.SetStateAction<Feedback[]>>;
   complaints: Complaint[];
   setComplaints: React.Dispatch<React.SetStateAction<Complaint[]>>;
-  addTransaction: (customerId: number, type: CreditType, amount: number, description: string, orderId: number | null, staffName: string) => void;
+  addTransaction: (customerId: number, type: CreditType, amount: number, description: string, orderId: number | null, staffName: string) => boolean;
   saveCustomer: (data: Customer) => void;
   escalateFeedbackToComplaint: (fb: Feedback) => void;
   pushToast: (message: string, tone?: Toast['tone']) => void;
@@ -758,6 +770,7 @@ function CustomersTab(props: SharedProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       {/* Summary cards — same StatCard styling as the Categories page */}
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-5">
         <StatCard label="Total Customers" value={String(stats.total)} delta="" positive hint="All registered customers" icon={Users} />
@@ -781,6 +794,7 @@ function CustomersTab(props: SharedProps) {
         </div>
         <Select value={segFilter} onChange={setSegFilter} options={['All', 'VIP', 'Regular', 'New', 'At Risk', 'Lost', 'Corporate', 'Family'].map((v) => ({ value: v, label: v === 'All' ? 'All Segments' : v }))} className="w-36" />
         <Select value={statusFilter} onChange={setStatusFilter} options={['All', 'Active', 'Inactive', 'Blacklisted'].map((v) => ({ value: v, label: v === 'All' ? 'All Status' : v }))} className="w-32" />
+      </div>
       </div>
 
       {filtered.length === 0 ? (
@@ -824,8 +838,8 @@ function CustomersTab(props: SharedProps) {
                   <td className="px-3 py-3"><StatusDot status={c.status} /></td>
                   <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}>
                     <div className="flex items-center justify-center gap-2">
-                      <IconButton title="Edit" onClick={() => openEdit(c)}><Pencil className="h-4 w-4" /></IconButton>
-                      <IconButton title="View" onClick={() => openCustomer(c.id)}><Eye className="h-4 w-4" /></IconButton>
+                      <button onClick={() => openEdit(c)} aria-label={`Edit ${c.name}`} title="Edit" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"><img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
+                      <button onClick={() => storeDeleteCustomer(c.id)} aria-label={`Delete ${c.name}`} title="Delete" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50"><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
                     </div>
                   </td>
                 </tr>
@@ -943,13 +957,44 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
   const cNorm = normalizePhone(c.phone);
   const customerOrders = useMemo(() => {
     return allOrders.filter((o) => {
-      const dp = normalizePhone(o.dineInPhone);
-      const delivP = normalizePhone((o as any).deliveryPhone);
-      const phoneMatch = Boolean(cNorm && (dp === cNorm || delivP === cNorm || (dp && cNorm.endsWith(dp)) || (delivP && cNorm.endsWith(delivP))));
+      const phones = [
+        o.customerPhone,
+        (o as any).phone,
+        (o as any).takeawayPhone,
+        o.dineInPhone,
+        (o as any).deliveryPhone,
+      ].map((p) => normalizePhone(p)).filter(Boolean);
+      const phoneMatch = Boolean(cNorm && phones.some((p) => p === cNorm || cNorm.endsWith(p) || p.endsWith(cNorm)));
       const nameMatch = Boolean(o.customerName && o.customerName.trim().toLowerCase() === c.name.trim().toLowerCase());
       return phoneMatch || nameMatch;
     });
   }, [allOrders, cNorm, c.name]);
+
+  const orderTypeMix = useMemo(() => {
+    const labels: Record<string, string> = { 'dine-in': 'Dine-in', takeaway: 'Takeaway', delivery: 'Delivery' };
+    const acc: Record<string, number> = {};
+    for (const o of customerOrders) {
+      if (o.status === 'CANCELLED') continue;
+      const k = o.orderType || 'dine-in';
+      acc[k] = (acc[k] || 0) + o.total;
+    }
+    const total = Object.values(acc).reduce((a, b) => a + b, 0);
+    if (!total) return [] as { name: string; value: number }[];
+    return Object.entries(acc).map(([k, v]) => ({ name: labels[k] || k, value: Math.round((v / total) * 100) }));
+  }, [customerOrders]);
+
+  const paymentMix = useMemo(() => {
+    const labels: Record<string, string> = { cash: 'Cash', card: 'Card', online: 'Online', split: 'Split' };
+    const acc: Record<string, number> = {};
+    for (const o of customerOrders) {
+      if (o.status === 'CANCELLED') continue;
+      const k = o.paymentMethod || 'cash';
+      acc[k] = (acc[k] || 0) + o.total;
+    }
+    const total = Object.values(acc).reduce((a, b) => a + b, 0);
+    if (!total) return [] as { name: string; value: number }[];
+    return Object.entries(acc).map(([k, v]) => ({ name: labels[k] || k, value: Math.round((v / total) * 100) }));
+  }, [customerOrders]);
 
   const custTxns = transactions.filter((t) => t.customerId === c.id);
   const custFeedback = feedback.filter((f) => f.customerId === c.id);
@@ -966,7 +1011,7 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
     <Drawer open onClose={onClose} side="left" floating floatingLeft={sidebarLeft}>
       {/* Header — mirrors the cashier screen's History drawer */}
       <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
-        <div className="ml-[4px] flex items-center gap-2">
+        <div className="ml-[4px] flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <h2 className="font-bold text-[14px]">{c.name}</h2>
           <SegmentBadge segment={c.segment} />
           <StatusDot status={c.status} />
@@ -983,25 +1028,25 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
          ))}
        </div>
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 min-h-0 overflow-hidden p-4">
         {tab === 'overview' && (
-          <div className="flex flex-col gap-3">
+          <div className="inv-no-scrollbar flex h-full min-h-0 flex-col gap-3 overflow-y-auto">
             <section>
 <div className="flex items-center gap-2 bg-white">
                 <svg width="0" height="0" className="absolute" aria-hidden>
                   <clipPath id="folderCardClip" clipPathUnits="objectBoundingBox">
-                    <path d="M 0.0526,0 L 0.392,0 Q 0.404,0 0.412,0.012 L 0.452,0.135 Q 0.458,0.157 0.472,0.157 L 0.9474,0.157 C 0.9765,0.157 1,0.2437 1,0.3140 L 1,0.8430 C 1,0.9133 0.9765,1 0.9474,1 L 0.0526,1 C 0.0236,1 0,0.9133 0,0.8430 L 0,0.1570 C 0,0.0703 0.0236,0 0.0526,0 Z" />
+                    <path d="M 0.0316,0 L 0.392,0 Q 0.404,0 0.412,0.012 L 0.452,0.135 Q 0.458,0.157 0.472,0.157 L 0.9684,0.157 C 0.9858,0.157 1,0.209 1,0.2512 L 1,0.9058 C 1,0.948 0.9858,1 0.9684,1 L 0.0316,1 C 0.0142,1 0,0.948 0,0.9058 L 0,0.0942 C 0,0.0422 0.0142,0 0.0316,0 Z" />
                   </clipPath>
                 </svg>
                 <div
-                  className={`min-w-0 min-h-[140px] w-full max-w-full px-5 pt-2.5 pb-4 text-white ${c.status === 'Blacklisted' ? 'bg-red-600' : 'bg-[#0a0a0a]'}`}
+                  className={`min-w-0 min-h-[140px] flex-1 max-w-full px-5 pt-2.5 pb-4 text-white ${c.status === 'Blacklisted' ? 'bg-red-600' : 'bg-[#0a0a0a]'}`}
                   style={{ clipPath: 'url(#folderCardClip)' }}
                 >
                   <Label className={c.status === 'Blacklisted' ? 'text-white' : 'text-green-500'}>Customer Info</Label>
                   <div className="mt-5 flex flex-col gap-2 text-[12px]">
-                    <span className="text-white"><span className="font-semibold text-white">Name : </span>{c.name}</span>
-                    <span className="text-white"><span className="font-semibold text-white">Phone : </span>{c.phone}</span>
-                    <span className="text-white"><span className="font-semibold text-white">Address : </span>{[c.address, c.city, c.zipCode].filter(Boolean).filter(s => s.trim()).join(', ')}</span>
+                    <span className="break-words text-white"><span className="font-semibold text-white">Name : </span>{c.name}</span>
+                    <span className="break-words text-white"><span className="font-semibold text-white">Phone : </span>{c.phone}</span>
+                    <span className="break-words text-white"><span className="font-semibold text-white">Address : </span>{[c.address, c.city, c.zipCode].filter(Boolean).filter(s => s.trim()).join(', ')}</span>
                   </div>
                 </div>
                 <div className="flex flex-col items-end gap-2 pl-4 pt-2">
@@ -1012,40 +1057,64 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
               </div>
             </section>
             <section className={`grid grid-cols-2 gap-3 ${c.status === 'Blacklisted' ? 'pointer-events-none opacity-40 grayscale' : ''}`}>
-              <StatCard label="Credit" value={c.creditBalance === 0 ? '—' : money(c.creditBalance)} delta="" positive={c.creditBalance >= 0} hint="Current credit balance" icon={CreditCard} />
-              <StatCard label="Loyalty" value={String(c.loyaltyPoints)} delta="" positive hint="Loyalty points earned" icon={Star} />
-              <StatCard label="Spent" value={money(c.totalSpent)} delta="" positive hint="Total amount spent" icon={Gift} />
-              <StatCard label="Orders" value={String(c.totalOrders)} delta="" positive hint="Total orders placed" icon={BookOpen} />
+              <StatCard compact label="Credit" value={c.creditBalance === 0 ? '—' : money(c.creditBalance)} delta="" positive={c.creditBalance >= 0} hint="Current credit balance" icon={CreditCard} />
+              <StatCard compact label="Loyalty" value={String(c.loyaltyPoints)} delta="" positive hint="Loyalty points earned" icon={Star} />
+              <StatCard compact label="Spent" value={money(c.totalSpent)} delta="" positive hint="Total amount spent" icon={Gift} />
+              <StatCard compact label="Orders" value={String(c.totalOrders)} delta="" positive hint="Total orders placed" icon={BookOpen} />
             </section>
-            {(() => {
-              // Mini spend bars — last 4 non-cancelled orders, width scaled to the biggest.
-              const recent = [...customerOrders].filter((o) => o.status !== 'CANCELLED').sort((a, b) => b.createdAt - a.createdAt).slice(0, 4).reverse();
-              if (recent.length === 0) return null;
-              const max = Math.max(...recent.map((o) => o.total), 1);
-              return (
-                <section className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-                  <p className="text-xs font-bold text-gray-900">Recent spend</p>
-                  <div className="mt-3 flex flex-col gap-2.5">
-                    {recent.map((o) => (
-                      <div key={`${o.orderNumber}-${o.createdAt}`} className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 truncate text-[11px] text-gray-500">#{o.orderNumber}</span>
-                        <div className="h-2.5 min-w-0 flex-1 overflow-hidden rounded-full bg-gray-100">
-                          <div className="h-full rounded-full bg-black" style={{ width: `${Math.max((o.total / max) * 100, 4)}%` }} />
-                        </div>
-                        <span className="w-20 shrink-0 text-right text-[11px] font-semibold tabular-nums text-gray-900">{money(o.total)}</span>
-                      </div>
-                    ))}
+            <section className="grid grid-cols-2 gap-3">
+              <div className="flex min-w-0 flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+                <h3 className="text-sm font-bold text-black">Sales by Order Type</h3>
+                <p className="text-xs text-gray-500">Share of net sales by channel</p>
+                {orderTypeMix.length === 0 ? (
+                  <p className="py-8 text-center text-[11px] text-gray-400">No sales recorded yet.</p>
+                ) : (
+                  <div className="mt-2 h-[220px] w-full">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                      <PieChart>
+                        <Pie data={orderTypeMix} dataKey="value" nameKey="name" outerRadius="78%" paddingAngle={3} cornerRadius={4} stroke="#fff" strokeWidth={2}>
+                          {orderTypeMix.map((entry, i) => (
+                            <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
+                          ))}
+                        </Pie>
+                        <Tooltip content={(p) => <ChartTooltip {...p} valueMap={{ value: (v) => `${v}%` }} />} />
+                        <Legend verticalAlign="bottom" height={28} iconType="circle" iconSize={8} formatter={renderLegend()} />
+                      </PieChart>
+                    </ResponsiveContainer>
                   </div>
-                </section>
-              );
-            })()}
+                )}
+              </div>
+              <div className="flex min-w-0 flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+                <h3 className="text-sm font-bold text-black">Sales by Payment Method</h3>
+                <p className="text-xs text-gray-500">Share of collected payments</p>
+                {paymentMix.length === 0 ? (
+                  <p className="py-8 text-center text-[11px] text-gray-400">No payments recorded yet.</p>
+                ) : (
+                  <div className="mt-2 h-[220px] w-full">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                      <BarChart data={paymentMix} layout="vertical" margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} horizontal={false} />
+                        <XAxis type="number" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} tickFormatter={(v) => `${v}%`} />
+                        <YAxis type="category" dataKey="name" width={52} tick={AXIS_TICK} axisLine={false} tickLine={false} />
+                        <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} valueMap={{ value: (v) => `${v}%` }} />} />
+                        <Bar dataKey="value" radius={[0, 4, 4, 0]} maxBarSize={26}>
+                          {paymentMix.map((entry, i) => (
+                            <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+            </section>
           </div>
         )}
 
         {tab === 'orders' && (
           <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200">
-            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto">
-              <table className="w-full table-fixed border-collapse text-[12px]">
+            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+              <table className="w-full min-w-[340px] table-fixed border-collapse text-[12px]">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
                     <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Invoice</th>
@@ -1084,17 +1153,17 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
                                     {items.map((it) => (
                                       <li key={it.id} className="flex items-start gap-3 px-3 py-2.5 transition-colors hover:bg-gray-50">
                                         <span className="min-w-0 flex-1">
-                                          <span className="block text-sm font-medium text-gray-900">
+                                          <span className="block text-[12px] font-medium text-gray-900">
                                             <span className="mr-1.5 font-bold tabular-nums text-red-600">
                                               ({String(it.quantity).padStart(2, '0')})
                                             </span>
                                             {it.name}
                                           </span>
                                           {it.notes && (
-                                            <span className="mt-0.5 block text-xs text-gray-500">{it.notes}</span>
+                                            <span className="mt-0.5 block text-[11px] text-gray-500">{it.notes}</span>
                                           )}
                                         </span>
-                                        <span className="shrink-0 text-sm font-semibold tabular-nums text-gray-900">
+                                        <span className="shrink-0 text-[12px] font-semibold tabular-nums text-gray-900">
                                           {money((it.total ?? it.price * it.quantity) || 0)}
                                         </span>
                                       </li>
@@ -1108,17 +1177,35 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
                       );
                     })
                   ) : c.totalOrders > 0 ? (
-                    Array.from({ length: Math.min(6, c.totalOrders) }).map((_, i) => (
-                      <tr key={i} className="border-b border-gray-100 last:border-0 [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0">
-                        <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-900">BP-{String(4800 - i * 7).padStart(5, '0')}</td>
-                        <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-400">{relativeDate(c.lastOrderDate)}</td>
-                        <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-500">—</td>
-                        <td className="text-[12px] font-normal px-3 py-3 text-center">{money(c.averageOrderValue)}</td>
-                      </tr>
-                    ))
+                    Array.from({ length: Math.min(6, c.totalOrders) }).map((_, i) => {
+                      const key = `synth-${i}`;
+                      const open = openOrderKey === key;
+                      return (
+                        <Fragment key={key}>
+                          <tr onClick={() => setOpenOrderKey(open ? null : key)} className={`cursor-pointer border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50 [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0 ${open ? 'bg-gray-50' : ''}`}>
+                            <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-900">BP-{String(4800 - i * 7).padStart(5, '0')}</td>
+                            <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-400">{relativeDate(c.lastOrderDate)}</td>
+                            <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-500">—</td>
+                            <td className="text-[12px] font-normal px-3 py-3 text-center">{money(c.averageOrderValue)}</td>
+                          </tr>
+                          {open && (
+                            <tr className="bg-gray-50">
+                              <td colSpan={4} className="border-l-2 border-gray-900 px-3 pb-4 pt-2 text-left">
+                                <p className="mb-2 flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-gray-500">
+                                  Order Items
+                                </p>
+                                <p className="rounded-lg border border-dashed border-gray-200 bg-white px-3 py-4 text-center text-sm text-gray-500">
+                                  No items on this order.
+                                </p>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })
                   ) : (
                     <tr>
-                      <td colSpan={5} className="px-3 py-6 text-center text-gray-400">
+                      <td colSpan={4} className="px-3 py-6 text-center text-gray-400">
                         No orders placed yet.
                       </td>
                     </tr>
@@ -1130,7 +1217,7 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
         )}
 
         {tab === 'credit' && (
-          <div className="flex flex-col gap-4">
+          <div className="flex h-full min-h-0 flex-col gap-4">
             <div className="rounded-2xl border border-gray-200 p-4 text-center">
               <p className="text-[11px] uppercase tracking-widest text-gray-400">Current Balance</p>
               <p className={`text-3xl font-bold ${c.creditBalance > 0 ? 'text-emerald-600' : c.creditBalance < 0 ? 'text-red-600' : 'text-gray-500'}`}>
@@ -1142,52 +1229,77 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
               </div>
             </div>
             <div className="flex justify-end"><Button size="sm" onClick={() => setShowAddCredit(true)} disabled={c.status === 'Blacklisted'}><Plus className="h-4 w-4" />Add Credit</Button></div>
-            <div className="overflow-hidden rounded-xl border border-gray-200">
-              <table className="w-full text-left text-[12px]">
-                <thead><tr className="border-b border-gray-200 text-[10px] uppercase tracking-widest text-gray-500"><th className="px-3 py-2 font-semibold">Date</th><th className="px-3 py-2 font-semibold">Type</th><th className="px-3 py-2 font-semibold">Amount</th><th className="px-3 py-2 font-semibold">Balance</th></tr></thead>
+            <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-gray-200">
+              <div className="inv-no-scrollbar h-full min-h-0 overflow-auto">
+              <table className="w-full min-w-[340px] table-fixed border-collapse text-[12px]">
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                    <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Date</th>
+                    <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Type</th>
+                    <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Amount</th>
+                    <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Balance</th>
+                  </tr>
+                </thead>
                 <tbody>
                   {custTxns.map((t) => (
-                    <tr key={t.id} className="border-b border-gray-100 last:border-0">
-                      <td className="px-3 py-2 text-gray-400">{t.date}</td>
-                      <td className="px-3 py-2"><CreditTypeBadge type={t.type} /></td>
-                      <td className={`px-3 py-2 font-semibold ${t.amount >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{t.amount >= 0 ? '+' : '-'}{money(t.amount)}</td>
-                      <td className="px-3 py-2 font-semibold">{money(t.balanceAfter)}</td>
+                    <tr key={t.id} className="border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50 [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0">
+                      <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-500">{t.date}</td>
+                      <td className="text-[12px] font-normal px-3 py-3 text-center"><CreditTypeBadge type={t.type} /></td>
+                      <td className={`text-[12px] font-semibold px-3 py-3 text-center ${t.amount >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{t.amount >= 0 ? '+' : '-'}{money(t.amount)}</td>
+                      <td className="text-[12px] font-semibold px-3 py-3 text-center text-gray-900">{money(t.balanceAfter)}</td>
                     </tr>
                   ))}
                   {custTxns.length === 0 && <tr><td colSpan={4} className="px-3 py-6 text-center text-gray-400">No transactions.</td></tr>}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         )}
 
         {tab === 'feedback' && (
-          <div className="flex flex-col gap-3">
-            {custFeedback.length === 0 ? <EmptyState icon={Heart} title="No feedback" hint="This customer hasn't left feedback yet." /> : custFeedback.map((f) => (
-              <div key={f.id} className="rounded-xl border border-gray-200 p-3">
-                <div className="flex items-center justify-between"><StarRating rating={f.rating} /><SentimentBadge sentiment={f.sentiment} /></div>
-                <p className="mt-1.5 text-[13px] italic text-gray-700">{f.comment}</p>
-                <p className="mt-1 text-[11px] text-gray-400">{f.category} · {f.date}</p>
-              </div>
-            ))}
+          <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200">
+            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
+              {custFeedback.length === 0 ? (
+                <EmptyState className="h-full border-0 bg-transparent" icon={Heart} title="No feedback" hint="This customer hasn't left feedback yet." />
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {custFeedback.map((f) => (
+                    <div key={f.id} className="rounded-xl border border-gray-200 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2"><StarRating rating={f.rating} /><SentimentBadge sentiment={f.sentiment} /></div>
+                      <p className="mt-1.5 text-[13px] italic text-gray-700">{f.comment}</p>
+                      <p className="mt-1 text-[11px] text-gray-400">{f.category} · {f.date}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
         {tab === 'complaints' && (
-          <div className="flex flex-col gap-3">
-            {custComplaints.length === 0 ? <EmptyState icon={MessageSquareWarning} title="No complaints" hint="This customer has no logged complaints." /> : custComplaints.map((x) => (
-              <div key={x.id} className="rounded-xl border border-gray-200 p-3">
-                <div className="flex items-center justify-between"><PriorityBadge priority={x.priority} /><ComplaintStatusBadge status={x.status} /></div>
-                <p className="mt-1.5 text-[13px] font-semibold text-gray-900">{x.subject}</p>
-                <p className="mt-0.5 text-[11px] text-gray-400">{x.date} · {x.assignedTo ?? 'Unassigned'}</p>
-              </div>
-            ))}
+          <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200">
+            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
+              {custComplaints.length === 0 ? (
+                <EmptyState className="h-full border-0 bg-transparent" icon={MessageSquareWarning} title="No complaints" hint="This customer has no logged complaints." />
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {custComplaints.map((x) => (
+                    <div key={x.id} className="rounded-xl border border-gray-200 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2"><PriorityBadge priority={x.priority} /><ComplaintStatusBadge status={x.status} /></div>
+                      <p className="mt-1.5 text-[13px] font-semibold text-gray-900">{x.subject}</p>
+                      <p className="mt-0.5 text-[11px] text-gray-400">{x.date} · {x.assignedTo ?? 'Unassigned'}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
         {tab === 'notes' && (
-          <div className="flex flex-col gap-3">
-            <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={5} className="border-0 bg-gray-50" placeholder="Add a note..." />
+          <div className="flex h-full min-h-0 flex-col gap-3">
+            <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={5} className="min-h-0 flex-1 border-0 bg-gray-50" placeholder="Add a note..." />
             <div className="flex justify-end"><Button size="sm" onClick={() => { setCustomers((prev) => prev.map((x) => (x.id === c.id ? { ...x, notes } : x))); pushToast('Notes saved'); }}><Check className="h-4 w-4" />Save Notes</Button></div>
             <div className="rounded-xl bg-gray-50 px-3 py-2 text-[11px] text-gray-500">Last updated on {TODAY}</div>
           </div>
@@ -1204,7 +1316,7 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
             // blacklisted customer cannot receive credit from either path.
             if (c.status === 'Blacklisted') { pushToast('Blacklisted customers cannot receive credit', 'error'); return; }
             if (amount < 0 && c.creditBalance + amount < -c.creditLimit) { pushToast('This would exceed the credit limit', 'error'); return; }
-            addTransaction(customerId, type, amount, description, null, 'Manager');
+            if (!addTransaction(customerId, type, amount, description, null, actorName())) { pushToast('Transaction rejected — check credit limit / customer status', 'error'); return; }
             setShowAddCredit(false);
             pushToast(type === 'Payment Received' ? 'Payment recorded — credited orders settled' : 'Credit transaction recorded');
           }}
@@ -1214,239 +1326,601 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
   );
 }
 
-/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-   TAB 2: SEGMENTS
-   â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
+/**
+ * The segment workspace — its own page rather than a modal (mirrors the full-page
+ * editors used elsewhere in the admin shell). Two modes: `create` opens with one
+ * starter rule, `rules` edits an existing segment. Both show a LIVE tally of how
+ * many customers the rules match right now, so rules are never stored blind.
+ */
+/* Field styling copied from the catalog Add-Item dialog (components/catalog/products.tsx)
+   so the segment editor matches it exactly. */
+const SEG_FIELD_INPUT =
+  'rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm text-gray-900 outline-none transition-all duration-150 focus:border-gray-900 focus:bg-white focus:ring-2 focus:ring-gray-900/10';
+const SEG_FIELD_LABEL = 'text-xs font-semibold uppercase tracking-wide text-gray-500';
 
-function SegmentsTab(props: SharedProps) {
-  const { customers, segments, setSegments, pushToast, openCustomer } = props;
-  const [showModal, setShowModal] = useState(false);
-  const [editing, setEditing] = useState<Segment | null>(null);
-  const [detail, setDetail] = useState<Segment | null>(null);
+function SegmentEditorPage({
+  mode, segment, customers, onCancel, onSave,
+}: {
+  mode: 'create' | 'rules';
+  segment: Segment;
+  customers: Customer[];
+  onCancel: () => void;
+  onSave: (s: Segment) => void;
+}) {
+  const [form, setForm] = useState<Segment>(() =>
+    mode === 'create'
+      ? { ...segment, rules: segment.rules.length ? segment.rules : [{ field: 'totalSpent', operator: '>', value: 1000 }] }
+      : segment,
+  );
+  const set = <K extends keyof Segment>(k: K, v: Segment[K]) => setForm((f) => ({ ...f, [k]: v }));
 
-  // Live-computed stats per segment from current customers.
-  const computed = useMemo(() => {
-    return segments.map((seg) => {
-      const members = customers.filter((c) => {
-        if (['VIP', 'Regular', 'New', 'At Risk', 'Lost'].includes(seg.type)) return c.segment === seg.type;
-        if (seg.rules.length) return seg.rules.every((r) => matchesRule(c, r));
-        return false;
-      });
-      const revenue = members.reduce((s, c) => s + c.totalSpent, 0);
-      const aov = members.length ? members.reduce((s, c) => s + c.averageOrderValue, 0) / members.length : 0;
-      return { seg, members, revenue, aov };
-    });
-  }, [segments, customers]);
+  // Live membership — the headline number, and the sample list under it.
+  const members = useMemo(() => {
+    const own: SegmentType[] = ['VIP', 'Regular', 'New', 'At Risk', 'Lost'];
+    if (form.rules.length === 0) return [];
+    const matched = customers.filter((c) => form.rules.every((r) => matchesRule(c, r)));
+    if (own.includes(form.type as SegmentType)) return matched.filter((c) => c.segment === form.type);
+    return matched;
+  }, [form.rules, form.type, customers]);
 
-  const stats = useMemo(() => {
-    const totalCustomers = computed.reduce((s, c) => s + c.members.length, 0);
-    const totalRevenue = computed.reduce((s, c) => s + c.revenue, 0);
-    const avgAov = computed.length ? computed.reduce((s, c) => s + c.aov, 0) / computed.length : 0;
-    const auto = segments.filter((s) => s.autoAssign).length;
-    return { total: segments.length, totalCustomers, totalRevenue, avgAov, auto };
-  }, [computed, segments]);
+  const m = segmentMetrics(members);
+  const canSave = form.name.trim().length > 0;
 
-  const openNew = () => { setEditing(null); setShowModal(true); };
-  const remove = (id: number) => { setSegments((prev) => prev.filter((s) => s.id !== id)); pushToast('Segment deleted', 'error'); };
-
-  // The "New Segment" action lives in the admin panel header. It fires a
-  // `crm:add-segment` event which we handle here to open the create form.
-  useEffect(() => {
-    const onNew = () => openNew();
-    window.addEventListener('crm:add-segment', onNew as EventListener);
-    return () => window.removeEventListener('crm:add-segment', onNew as EventListener);
-  }, []);
+  const addRule = () => set('rules', [...form.rules, { field: 'totalSpent', operator: '>', value: 1000 }]);
+  const setRule = (i: number, r: SegmentRule) => set('rules', form.rules.map((x, n) => (n === i ? r : x)));
+  const dropRule = (i: number) => set('rules', form.rules.filter((_, n) => n !== i));
 
   return (
-    <div className="flex flex-col gap-5 pb-6">
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-5">
-        <StatCard label="Total Segments" value={String(stats.total)} delta="" positive hint="Customer groups" icon={LayoutGrid} />
-        <StatCard label="Total Customers" value={String(stats.totalCustomers)} delta="" positive hint="Assigned across segments" icon={Users} />
-        <StatCard label="Total Revenue" value={money(stats.totalRevenue)} delta="" positive hint="From segment members" icon={Gift} />
-        <StatCard label="Avg AOV" value={money(stats.avgAov)} delta="" positive hint="Average order value" icon={Zap} />
-        <StatCard label="Auto-Assigned" value={String(stats.auto)} delta="" positive hint="Rule-based segments" icon={CheckCircle} />
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-        {computed.map(({ seg, members, revenue, aov }) => (
-          <div key={seg.id} className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm transition-all duration-150 hover:shadow-md">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-2">
-                <span className="h-3 w-3 rounded-full" style={{ backgroundColor: seg.color }} />
-                <p className="text-[14px] font-bold text-gray-900">{seg.name}</p>
-              </div>
-              <span className="text-[12px] font-bold text-gray-900">{members.length}</span>
-            </div>
-            <p className="mt-1 text-[12px] text-gray-500">{seg.description}</p>
-            <p className="mt-2 rounded-lg bg-gray-50 px-2 py-1 font-mono text-[11px] text-gray-400">{seg.criteria}</p>
-            <div className="mt-3 flex items-center justify-between">
-              <div><p className="text-[10px] uppercase tracking-widest text-gray-400">Revenue</p><p className="font-bold text-gray-900">{money(revenue)}</p></div>
-              <div className="text-right"><p className="text-[10px] uppercase tracking-widest text-gray-400">Avg AOV</p><p className="font-semibold text-gray-500">{money(aov)}</p></div>
-            </div>
-            <div className="mt-3 flex items-center">
-              {members.slice(0, 5).map((m, i) => (
-                <span key={m.id} style={{ marginLeft: i === 0 ? 0 : -8, zIndex: 5 - i }} className="ring-2 ring-white rounded-full"><Avatar name={m.name} initials={m.avatar} size={32} /></span>
-              ))}
-              {members.length > 5 && <span className="ml-1 text-[11px] font-semibold text-gray-400">+{members.length - 5} more</span>}
-              {members.length === 0 && <span className="text-[11px] text-gray-400">No members</span>}
-            </div>
-            <div className="mt-4 flex items-center gap-1.5">
-              <Button variant="secondary" size="sm" onClick={() => setDetail(seg)}>View Customers</Button>
-              <Button variant="ghost" size="sm" onClick={() => { setEditing(seg); setShowModal(true); }}>Edit Rules</Button>
-              <button onClick={() => remove(seg.id)} className="ml-auto text-[12px] font-semibold text-red-500 hover:text-red-600">Delete</button>
+    <div className="flex min-h-full flex-col">
+      <div className="grid grid-cols-1 gap-6 pb-3">
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className={SEG_FIELD_LABEL}>Name</span>
+              <input type="text" value={form.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. High-value regulars" className={`w-full ${SEG_FIELD_INPUT}`} />
+            </label>
+            <div className="flex flex-col gap-1.5">
+              <span className={SEG_FIELD_LABEL}>Type</span>
+              <Select value={form.type} onChange={(v) => set('type', v as SegmentDefType)} options={SEG_TYPES.map((t) => ({ value: t, label: t }))} />
             </div>
           </div>
-        ))}
+
+          <div className="flex flex-col gap-1.5 rounded-xl border border-gray-200 bg-gray-50/50 p-2">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm font-bold text-gray-900">Audience Rules</p>
+                <p className="text-xs text-gray-500">A customer joins when they match every rule</p>
+              </div>
+              <button
+                type="button"
+                onClick={addRule}
+                className="flex items-center gap-1.5 rounded-lg bg-black px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-gray-800 active:scale-[0.98]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Rule
+              </button>
+            </div>
+
+            {form.rules.length === 0 ? (
+              <div className="flex h-[140px] items-center justify-center">
+                <p className="text-center text-xs text-gray-400">No rules yet — this segment matches every customer in the CRM.</p>
+              </div>
+            ) : (
+              <div className="scrollbar-hide flex h-[140px] flex-col gap-2 overflow-y-auto px-0.5 py-0.5">
+                {form.rules.map((r, i) => (
+                  <Fragment key={i}>
+                    {i > 0 && (
+                      <div className="flex items-center gap-2 px-1">
+                        <span className="h-px flex-1 bg-gray-200" />
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-gray-400">and</span>
+                        <span className="h-px flex-1 bg-gray-200" />
+                      </div>
+                    )}
+                    <RuleRow rule={r} index={i} onChange={(next) => setRule(i, next)} onRemove={() => dropRule(i)} />
+                  </Fragment>
+                ))}
+              </div>
+            )}
+            {form.rules.length > 0 && (
+              <p className="text-[12px] text-gray-500">
+                Matching customers right now: <span className="font-bold text-gray-900">{m.count}</span>
+                {m.count > 0 && <span className="text-gray-400"> · {money(m.spend)} lifetime spend</span>}
+              </p>
+            )}
+          </div>
+
+          <label className="flex flex-col gap-1.5">
+            <span className={SEG_FIELD_LABEL}>Description</span>
+            <textarea rows={2} value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="What is this group for?" className={`w-full leading-relaxed ${SEG_FIELD_INPUT}`} />
+          </label>
+
+          {members.length > 0 && (
+            <div>
+              <span className={SEG_FIELD_LABEL}>Sample Matches</span>
+              <div className="mt-1.5 flex flex-col divide-y divide-gray-100">
+                {members.slice(0, 6).map((c) => (
+                  <div key={c.id} className="flex items-center gap-3 py-2">
+                    <Avatar name={c.name} initials={c.avatar} size={30} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-medium text-gray-900">{c.name}</p>
+                      <p className="truncate text-[11px] text-gray-400">{c.city || 'No city'} · {c.totalOrders} orders</p>
+                    </div>
+                    <span className="shrink-0 text-[12px] font-semibold tabular-nums text-gray-700">{money(c.totalSpent)}</span>
+                  </div>
+                ))}
+              </div>
+              {members.length > 6 && <p className="mt-2 text-[11px] text-gray-400">+{members.length - 6} more will be included</p>}
+            </div>
+          )}
+
+          <div>
+            <span className={SEG_FIELD_LABEL}>Auto-assign</span>
+            <div className="mt-1.5 flex items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
+              <p className="text-[12px] text-gray-500">Tag matching customers automatically</p>
+              <Toggle checked={form.autoAssign} onChange={(v) => {
+                const next = SEG_TYPES.slice(0, 5).includes(form.type) ? form.type : 'VIP';
+                setForm((f) => ({ ...f, autoAssign: v, type: v ? (next as SegmentDefType) : f.type }));
+              }} />
+            </div>
+            {form.autoAssign && (
+              <div className="mt-3 flex flex-col gap-1.5">
+                <span className={SEG_FIELD_LABEL}>Assign As</span>
+                <Select value={form.type} onChange={(v) => set('type', v as SegmentDefType)} options={SEG_TYPES.slice(0, 5).map((t) => ({ value: t, label: t }))} />
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
-      {showModal && (
-        <SegmentModal
-          segment={editing}
-          customers={customers}
-          onClose={() => setShowModal(false)}
-          onSave={(seg) => {
-            setSegments((prev) => (editing ? prev.map((s) => (s.id === seg.id ? seg : s)) : [...prev, seg]));
-            setShowModal(false);
-            pushToast(editing ? 'Segment updated' : 'Segment created');
-          }}
-        />
-      )}
-
-      {detail && (
-        <SegmentDrawer
-          segment={detail}
-          members={computed.find((c) => c.seg.id === detail.id)?.members ?? []}
-          revenue={computed.find((c) => c.seg.id === detail.id)?.revenue ?? 0}
-          aov={computed.find((c) => c.seg.id === detail.id)?.aov ?? 0}
-          onClose={() => setDetail(null)}
-          onOpenCustomer={(id) => { setDetail(null); openCustomer(id); }}
-          pushToast={pushToast}
-        />
-      )}
+      <div className="sticky bottom-0 z-10 -mx-5 mt-auto flex items-center justify-end gap-2.5 border-t border-gray-100 bg-gray-50/60 px-6 py-4 backdrop-blur">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-100"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={!canSave}
+          onClick={() => onSave(form)}
+          className="rounded-lg bg-black px-5 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-gray-800 hover:shadow-md active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {mode === 'create' ? 'Create Segment' : 'Save Rules'}
+        </button>
+      </div>
     </div>
   );
 }
 
-const RULE_FIELDS: SegmentRule['field'][] = ['totalSpent', 'totalOrders', 'averageOrderValue', 'loyaltyPoints', 'city', 'tags'];
-const RULE_OPS: SegmentRule['operator'][] = ['>', '<', '>=', '<=', '==', 'contains'];
+/** One segment card: header band, live numbers, matches preview, footer action. */
+function SegmentCard({
+  segment, members, revenue, onView, onSelectMember, onEditRules, onDelete,
+}: {
+  segment: Segment;
+  members: Customer[];
+  revenue: number;
+  onView: () => void;
+  onSelectMember: (id?: number) => void;
+  onEditRules: () => void;
+  onDelete: () => void;
+}) {
+  const [menu, setMenu] = useState(false);
+  const m = segmentMetrics(members);
 
-function SegmentModal({ segment, customers, onClose, onSave }: { segment: Segment | null; customers: Customer[]; onClose: () => void; onSave: (s: Segment) => void }) {
-  const [name, setName] = useState(segment?.name ?? '');
-  const [description, setDescription] = useState(segment?.description ?? '');
-  const [color, setColor] = useState(segment?.color ?? '#7c3aed');
-  const [autoAssign, setAutoAssign] = useState(segment?.autoAssign ?? false);
-  const [rules, setRules] = useState<SegmentRule[]>(segment?.rules ?? [{ field: 'totalSpent', operator: '>', value: 0 }]);
+  return (
+    <div className="flex flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md">
+      <div className="flex items-start justify-between gap-2 bg-black px-4 py-3">
+        <div className="min-w-0">
+          <p className="truncate text-[15px] font-bold text-white">{segment.name}</p>
+          <p className="truncate text-[11px] text-gray-300">{segment.description || 'No description'}</p>
+        </div>
+        <div className="relative shrink-0">
+          <IconButton title="Segment actions" onClick={() => setMenu((v) => !v)} className="text-gray-300 hover:bg-white/10 hover:text-white"><MoreVertical className="h-4 w-4" /></IconButton>
+          {menu && (
+            <>
+              <div className="fixed inset-0 z-30" onClick={() => setMenu(false)} />
+              <div className="absolute right-0 top-full z-40 mt-1 w-40 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
+                <button type="button" onClick={() => { setMenu(false); onEditRules(); }} className="block w-full px-3 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-100">Edit Rules</button>
+                <button type="button" onClick={() => { setMenu(false); onDelete(); }} className="block w-full px-3 py-2 text-left text-sm text-gray-600 transition-colors hover:bg-gray-100">Delete</button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
 
-  const preview = useMemo(() => customers.filter((c) => rules.length > 0 && rules.every((r) => matchesRule(c, r))).length, [customers, rules]);
+      <div className="flex flex-1 flex-col gap-3 p-4">
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-xl border border-gray-100 bg-gray-50/50 py-2 text-center">
+            <p className="text-[10px] uppercase tracking-widest text-gray-400">Customers</p>
+            <p className="text-[13px] font-bold tabular-nums text-gray-900">{m.count}</p>
+          </div>
+          <div className="rounded-xl border border-gray-100 bg-gray-50/50 py-2 text-center">
+            <p className="text-[10px] uppercase tracking-widest text-gray-400">Revenue</p>
+            <p className="text-[13px] font-bold tabular-nums text-gray-900">{money(revenue)}</p>
+          </div>
+        </div>
 
-  const setRule = (i: number, patch: Partial<SegmentRule>) => setRules((prev) => prev.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
-  const criteria = rules.map((r) => `${r.field} ${r.operator} ${r.value}`).join(' AND ');
+        <div className="flex items-center gap-2">
+          <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ backgroundColor: `${segment.color}18`, color: segment.color }}>{segment.type}</span>
+          {segment.autoAssign && <span className="rounded-full bg-black px-2 py-0.5 text-[11px] font-semibold text-white">Auto</span>}
+          {m.credit > 0 && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-600">Credit {money(m.credit)}</span>}
+        </div>
 
-  const submit = () => {
-    if (!name.trim()) return;
-    onSave({
-      id: segment?.id ?? Date.now(),
-      name, type: (segment?.type ?? 'Custom'), description, criteria: criteria || 'No rules',
-      customerCount: preview, totalRevenue: segment?.totalRevenue ?? 0, avgOrderValue: segment?.avgOrderValue ?? 0,
-      color, autoAssign, rules,
-    });
+        <button type="button" onClick={() => onSelectMember()} className="flex items-center gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-gray-50">
+          {members.length === 0 ? (
+            <span className="text-[12px] text-gray-400">No customers match yet</span>
+          ) : (
+            <>
+              {members.slice(0, 4).map((c, i) => (
+                <span key={c.id} style={{ marginLeft: i === 0 ? 0 : -8, zIndex: 5 - i }} className="relative rounded-full ring-2 ring-white">
+                  <Avatar name={c.name} initials={c.avatar} size={28} />
+                </span>
+              ))}
+              {members.length > 4 && <span className="text-[12px] font-semibold text-gray-500">+{members.length - 4}</span>}
+            </>
+          )}
+        </button>
+      </div>
+
+      <div className="border-t border-gray-100 p-4">
+        <button type="button" onClick={onView} className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-black py-2.5 text-sm font-semibold text-white transition-colors hover:bg-gray-800">
+          <Users className="h-4 w-4" /> View Customers
+        </button>
+      </div>
+    </div>
+  );
+}
+
+
+/* ════════════════════════════════════════════════════════════════════════
+   TAB 2: SEGMENTS
+   ════════════════════════════════════════════════════════════════════════ */
+
+type SegmentViewId = 'grid' | 'customers' | 'rules' | 'create';
+
+const SEG_TYPES: SegmentDefType[] = ['VIP', 'Regular', 'New', 'At Risk', 'Lost', 'Corporate', 'Family', 'Custom'];
+
+const RULE_FIELDS: { value: SegmentRule['field']; label: string; numeric: boolean }[] = [
+  { value: 'totalSpent', label: 'Total Spent', numeric: true },
+  { value: 'totalOrders', label: 'Total Orders', numeric: true },
+  { value: 'averageOrderValue', label: 'Avg Order Value', numeric: true },
+  { value: 'loyaltyPoints', label: 'Loyalty Points', numeric: true },
+  { value: 'city', label: 'City', numeric: false },
+  { value: 'tags', label: 'Has Tag', numeric: false },
+  { value: 'lastOrderDate', label: 'Last Order Date', numeric: false },
+];
+
+const NUM_OPERATORS: SegmentRule['operator'][] = ['>', '>=', '<', '<=', '=='];
+const TEXT_OPERATORS: SegmentRule['operator'][] = ['==', 'contains'];
+
+const ruleFieldLabel = (f: SegmentRule['field']) => RULE_FIELDS.find((x) => x.value === f)?.label ?? f;
+
+/** Human-readable summary stored in Segment.criteria (shown as the card footnote). */
+function describeRules(rules: SegmentRule[]): string {
+  if (rules.length === 0) return 'No rules — add customers manually';
+  return rules.map((r) => `${ruleFieldLabel(r.field)} ${r.operator} ${r.value}`).join(' AND ');
+}
+
+/** Fresh segment for the create form — the store's own defaults. */
+const emptySegment = (id: number): Segment => ({
+  id, name: '', type: 'Custom', description: '', criteria: '',
+  customerCount: 0, totalRevenue: 0, avgOrderValue: 0, color: '#111111', autoAssign: false, rules: [],
+});
+
+/**
+ * A segment's members. A segment whose type maps to a customer segment
+ * (VIP / Regular / New / At Risk / Lost) is that customer segment's roster;
+ * otherwise it is whoever satisfies every rule. Mirrors the store's
+ * autoSegment() precedence.
+ */
+function segmentMembers(seg: Segment, customers: Customer[]): Customer[] {
+  const own: SegmentType[] = ['VIP', 'Regular', 'New', 'At Risk', 'Lost'];
+  if (own.includes(seg.type as SegmentType)) return customers.filter((c) => c.segment === seg.type);
+  if (seg.rules.length > 0) return customers.filter((c) => seg.rules.every((r) => matchesRule(c, r)));
+  return [];
+}
+
+/** The four live numbers a segment card shows for its current members. */
+function segmentMetrics(members: Customer[]) {
+  const spend = members.reduce((s, c) => s + c.totalSpent, 0);
+  const orders = members.reduce((s, c) => s + c.totalOrders, 0);
+  return {
+    count: members.length,
+    spend,
+    orders,
+    aov: orders > 0 ? spend / orders : 0,
+    credit: members.filter((c) => c.creditBalance < 0).reduce((s, c) => s + Math.abs(c.creditBalance), 0),
+    active: members.filter((c) => c.status === 'Active').length,
+  };
+}
+
+/** Header of a segment sub-page (create / rules / customers) — Back + title + actions. */
+function SegmentPageHeader({ title, hint, onBack, children }: { title: string; hint: string; onBack: () => void; children?: React.ReactNode }) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+      <IconButton title="Back" onClick={onBack} className="border border-gray-200"><ArrowLeft className="h-4 w-4" /></IconButton>
+      <div className="min-w-0 flex-1">
+        <h3 className="truncate text-[15px] font-bold text-gray-900">{title}</h3>
+        <p className="truncate text-[12px] text-gray-500">{hint}</p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function RuleRow({ rule, index, onChange, onRemove }: { rule: SegmentRule; index: number; onChange: (r: SegmentRule) => void; onRemove: () => void }) {
+  const field = RULE_FIELDS.find((f) => f.value === rule.field) ?? RULE_FIELDS[0];
+  const operators = field.numeric ? NUM_OPERATORS : TEXT_OPERATORS;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 bg-white p-2 transition-all duration-150 hover:border-gray-300 hover:shadow-sm">
+      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-gray-100 text-[11px] font-bold text-gray-500">{index + 1}</span>
+      <Select value={rule.field} onChange={(v) => onChange({ ...rule, field: v as SegmentRule['field'], operator: (RULE_FIELDS.find((f) => f.value === v)?.numeric ? '>' : '==') })} options={RULE_FIELDS.map((f) => ({ value: f.value, label: f.label }))} className="w-44" />
+      <Select value={rule.operator} onChange={(v) => onChange({ ...rule, operator: v as SegmentRule['operator'] })} options={operators.map((o) => ({ value: o, label: o === 'contains' ? 'contains' : o }))} className="w-24" />
+      <Input
+        type={field.numeric ? 'number' : 'text'}
+        value={String(rule.value)}
+        onChange={(e) => onChange({ ...rule, value: field.numeric ? Number(e.target.value) : e.target.value })}
+        placeholder={field.numeric ? '0' : 'Value'}
+        className="min-w-[110px] flex-1"
+      />
+      <IconButton title="Remove rule" onClick={onRemove} className="hover:bg-red-50 hover:text-red-600"><Trash2 className="h-4 w-4" /></IconButton>
+    </div>
+  );
+}
+
+
+/** The Segments tab: one page, four views. */
+function SegmentsTab(props: SharedProps) {
+  const { customers, segments, setSegments, pushToast, openCustomer } = props;
+  const [view, setView] = useState<SegmentViewId>('grid');
+  const [draft, setDraft] = useState<Segment>(() => emptySegment(1));
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [memberId, setMemberId] = useState<number | null>(null);
+  const [query, setQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState('All');
+  const [sortBy, setSortBy] = useState('Name');
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorMode, setEditorMode] = useState<'create' | 'rules'>('create');
+
+  // Cards always carry live member + revenue figures, never the stored ones.
+  const rows = useMemo(
+    () =>
+      segments.map((seg) => {
+        const members = segmentMembers(seg, customers);
+        return { seg, members, revenue: members.reduce((s, c) => s + c.totalSpent, 0) };
+      }),
+    [segments, customers],
+  );
+
+  const stats = useMemo(() => {
+    const covered = new Set<number>();
+    rows.forEach((r) => r.members.forEach((m) => covered.add(m.id)));
+    return {
+      count: segments.length,
+      customers: covered.size,
+      revenue: rows.reduce((s, r) => s + r.revenue, 0),
+      auto: segments.filter((s) => s.autoAssign).length,
+      avgSize: rows.length ? Math.round(rows.reduce((s, r) => s + r.members.length, 0) / rows.length) : 0,
+    };
+  }, [rows, segments]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return rows
+      .filter(({ seg }) => (typeFilter === 'All' || seg.type === typeFilter) && (!q || `${seg.name} ${seg.description} ${seg.criteria}`.toLowerCase().includes(q)))
+      .sort((a, b) =>
+        sortBy === 'Customers' ? b.members.length - a.members.length
+          : sortBy === 'Revenue' ? b.revenue - a.revenue
+            : a.seg.name.localeCompare(b.seg.name));
+  }, [rows, query, typeFilter, sortBy]);
+
+  const openCreate = useCallback(() => {
+    setDraft(emptySegment(Math.max(0, ...segments.map((s) => s.id)) + 1));
+    setEditingId(null);
+    setEditorMode('create');
+    setEditorOpen(true);
+  }, [segments]);
+
+  const openRules = (seg: Segment) => { setDraft(seg); setEditingId(seg.id); setEditorMode('rules'); setEditorOpen(true); };
+  const openMembers = (id: number) => { setMemberId(id); setView('customers'); };
+  const closeEditor = () => { setEditorOpen(false); setEditingId(null); };
+
+  // The header's "New Segment" button fires this event — the same contract
+  // every other CRM tab uses for its own header action.
+  useEffect(() => {
+    const onNew = () => openCreate();
+    window.addEventListener('crm:add-segment', onNew as EventListener);
+    return () => window.removeEventListener('crm:add-segment', onNew as EventListener);
+  }, [openCreate]);
+
+  const save = (seg: Segment) => {
+    const next: Segment = { ...seg, name: seg.name.trim(), criteria: describeRules(seg.rules) };
+    setSegments((prev) => (prev.some((s) => s.id === next.id) ? prev.map((s) => (s.id === next.id ? next : s)) : [...prev, next]));
+    pushToast(editingId === null ? 'Segment created' : 'Segment updated');
+    closeEditor();
   };
 
-  const COLORS = ['#7c3aed', '#2563eb', '#10b981', '#f59e0b', '#0891b2', '#db2777', '#111111'];
+  const remove = (id: number) => {
+    setSegments((prev) => prev.filter((s) => s.id !== id));
+    if (memberId === id) setMemberId(null);
+    pushToast('Segment deleted');
+  };
 
-  return (
-    <Modal open onClose={onClose} title={segment ? 'Edit Segment' : 'Create Segment'}>
-      <div className="flex flex-col gap-3">
-        <div><Label>Name</Label><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Segment name" /></div>
-        <div><Label>Description</Label><Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Describe this segment" /></div>
+  const memberSeg = memberId === null ? null : segments.find((s) => s.id === memberId) ?? null;
+  const memberList = memberSeg ? segmentMembers(memberSeg, customers) : [];
+
+  const editorHeader = (
+    <div className="flex shrink-0 items-center justify-between bg-black px-6 py-4">
+      <div className="flex items-center gap-3">
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
+          {editorMode === 'create' ? <Plus className="h-5 w-5 text-white" /> : <SlidersHorizontal className="h-4 w-4 text-white" />}
+        </div>
         <div>
-          <Label>Color</Label>
-          <div className="flex gap-1.5">
-            {COLORS.map((c) => (<button key={c} onClick={() => setColor(c)} className={`h-7 w-7 rounded-full ring-2 ring-offset-2 ${color === c ? 'ring-gray-900' : 'ring-transparent'}`} style={{ backgroundColor: c }} aria-label={c} />))}
-          </div>
-        </div>
-        <div className="flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2"><span className="text-[13px] font-semibold text-gray-700">Auto-assign customers</span><Toggle checked={autoAssign} onChange={setAutoAssign} /></div>
-        <div>
-          <Label>Rules</Label>
-          <div className="flex flex-col gap-2">
-            {rules.map((r, i) => (
-              <div key={i} className="flex items-center gap-1.5">
-                <Select value={r.field} onChange={(v) => setRule(i, { field: v as SegmentRule['field'] })} options={RULE_FIELDS.map((f) => ({ value: f, label: f }))} className="flex-1" />
-                <Select value={r.operator} onChange={(v) => setRule(i, { operator: v as SegmentRule['operator'] })} options={RULE_OPS.map((o) => ({ value: o, label: o }))} className="w-20" />
-                <Input value={String(r.value)} onChange={(e) => setRule(i, { value: isNaN(Number(e.target.value)) ? e.target.value : Number(e.target.value) })} className="w-24" />
-                <IconButton title="Remove rule" onClick={() => setRules((prev) => prev.filter((_, idx) => idx !== i))}><Trash2 className="h-4 w-4" /></IconButton>
-              </div>
-            ))}
-            <button onClick={() => setRules((prev) => [...prev, { field: 'totalSpent', operator: '>', value: 0 }])} className="inline-flex items-center gap-1 text-[12px] font-semibold text-gray-500 hover:text-gray-900"><Plus className="h-3.5 w-3.5" />Add rule</button>
-          </div>
-        </div>
-        <div className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-[12px] text-gray-600">
-          <span className="font-bold text-gray-900">{preview}</span> customers currently match these rules.
-        </div>
-        <div className="flex justify-end gap-2 pt-1">
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit}><Check className="h-4 w-4" />{segment ? 'Save' : 'Create'}</Button>
+          <h3 className="text-base font-bold text-white">{editorMode === 'create' ? 'New Segment' : `Rules — ${draft.name}`}</h3>
+          <p className="text-xs text-gray-300">{editorMode === 'create' ? 'Group customers automatically from their behaviour' : 'Members are recomputed on every save'}</p>
         </div>
       </div>
-    </Modal>
+      <button type="button" onClick={closeEditor} className="rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white" aria-label="Close"><X className="h-5 w-5" /></button>
+    </div>
   );
-}
 
-function SegmentDrawer({ segment, members, revenue, aov, onClose, onOpenCustomer, pushToast }: { segment: Segment; members: Customer[]; revenue: number; aov: number; onClose: () => void; onOpenCustomer: (id: number) => void; pushToast: (m: string, t?: Toast['tone']) => void }) {
-  const [showCampaign, setShowCampaign] = useState(false);
+  const modalClassName = "mt-12 h-[640px] max-h-[calc(100vh-2rem)] w-[880px] max-w-[calc(100vw-2rem)]";
+
   return (
-    <Drawer open onClose={onClose} width="w-[440px]">
-      <div className="flex items-center justify-between border-b border-gray-200 px-5 py-4">
-        <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-full" style={{ backgroundColor: segment.color }} /><p className="text-[15px] font-bold text-gray-900">{segment.name}</p></div>
-        <IconButton title="Close" onClick={onClose}><X className="h-4 w-4" /></IconButton>
-      </div>
-      <div className="border-b border-gray-200 p-5">
-        <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-xl bg-gray-50 px-3 py-2"><p className="text-[10px] uppercase tracking-widest text-gray-400">Customers</p><p className="font-bold text-gray-900">{members.length}</p></div>
-          <div className="rounded-xl bg-gray-50 px-3 py-2"><p className="text-[10px] uppercase tracking-widest text-gray-400">Revenue</p><p className="font-bold text-gray-900">{money(revenue)}</p></div>
-          <div className="rounded-xl bg-gray-50 px-3 py-2"><p className="text-[10px] uppercase tracking-widest text-gray-400">Avg AOV</p><p className="font-bold text-gray-900">{money(aov)}</p></div>
-        </div>
-        <div className="mt-3 flex gap-2">
-          <Button variant="secondary" size="sm" onClick={() => pushToast('CSV exported')}>Export CSV</Button>
-          <Button size="sm" onClick={() => setShowCampaign(true)}><Send className="h-3.5 w-3.5" />Send Campaign</Button>
-        </div>
-      </div>
-      <div className="flex-1 overflow-y-auto p-3">
-        {members.map((m) => (
-          <button key={m.id} onClick={() => onOpenCustomer(m.id)} className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left hover:bg-gray-50">
-            <Avatar name={m.name} initials={m.avatar} size={36} />
-            <div className="flex-1"><p className="text-[13px] font-semibold text-gray-900">{m.name}</p><p className="text-[11px] text-gray-400">{money(m.totalSpent)} · {m.totalOrders} orders</p></div>
-            <ChevronDown className="h-4 w-4 -rotate-90 text-gray-300" />
-          </button>
-        ))}
-        {members.length === 0 && <EmptyState icon={Users} title="No members" hint="No customers currently match this segment." />}
-      </div>
-      {showCampaign && (
-        <Modal open onClose={() => setShowCampaign(false)} title={`Campaign · ${segment.name}`} maxWidth="max-w-sm">
-          <div className="flex flex-col gap-3">
-            <p className="text-[12px] text-gray-500">Broadcasting to <span className="font-bold text-gray-900">{members.length}</span> customers in this segment.</p>
-            <div><Label>Message</Label><Textarea rows={4} placeholder="Your campaign message..." /></div>
-            <div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setShowCampaign(false)}>Cancel</Button><Button onClick={() => { setShowCampaign(false); pushToast(`Campaign sent to ${members.length} customers`); }}><Send className="h-4 w-4" />Send</Button></div>
-          </div>
+    <>
+      {editorOpen && (
+        <Modal
+          open
+          onClose={closeEditor}
+          title=""
+          className={modalClassName}
+          header={editorHeader}
+        >
+          <SegmentEditorPage
+            mode={editorMode}
+            segment={draft}
+            customers={customers}
+            onCancel={closeEditor}
+            onSave={save}
+          />
         </Modal>
       )}
-    </Drawer>
+      {view === 'customers' && memberSeg ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-5">
+          <SegmentPageHeader
+            title={memberSeg.name}
+            hint={`${memberList.length} customer${memberList.length === 1 ? '' : 's'} · ${memberSeg.type}`}
+            onBack={() => setView('grid')}
+          >
+            <Button variant="secondary" onClick={() => openRules(memberSeg)}><SlidersHorizontal className="h-4 w-4" /> Edit Rules</Button>
+          </SegmentPageHeader>
+
+          {memberList.length === 0 ? (
+            <EmptyState icon={Users} title="No customers in this segment" hint="Loosen the rules, or wait for matching customers to be added." />
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+              <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+                <table className="w-full min-w-[860px] border-collapse text-[12px]">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-white/90 shadow-sm">
+                      <th className="w-[220px] px-3 py-3 text-[12px] font-normal">Customer</th>
+                      <th className="px-3 py-3 text-[12px] font-normal">Phone</th>
+                      <th className="px-3 py-3 text-[12px] font-normal">Orders</th>
+                      <th className="px-3 py-3 text-[12px] font-normal">Spent</th>
+                      <th className="px-3 py-3 text-[12px] font-normal">Avg Order</th>
+                      <th className="px-3 py-3 text-[12px] font-normal">Credit</th>
+                      <th className="px-3 py-3 text-[12px] font-normal">Last Visit</th>
+                      <th className="px-3 py-3 text-[12px] font-normal">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {memberList.map((c) => (
+                      <tr key={c.id} onClick={() => openCustomer(c.id)} className="group cursor-pointer text-center transition-colors [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0 hover:bg-gray-50/70">
+                        <td className="px-6 py-3 text-[12px] font-normal">
+                          <div className="flex items-center gap-3">
+                            <Avatar name={c.name} initials={c.avatar} size={34} />
+                            <div className="min-w-0"><div className="truncate font-normal text-gray-900">{c.name}</div></div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 text-[12px] text-gray-600">{c.phone}</td>
+                        <td className="px-3 py-3 text-center text-[12px] tabular-nums text-gray-600">{c.totalOrders}</td>
+                        <td className="px-3 py-3 text-center text-[12px] tabular-nums text-gray-900">{money(c.totalSpent)}</td>
+                        <td className="px-3 py-3 text-center text-[12px] tabular-nums text-gray-600">{money(c.averageOrderValue)}</td>
+                        <td className={`px-3 py-3 text-center text-[12px] tabular-nums ${c.creditBalance > 0 ? 'text-emerald-600' : c.creditBalance < 0 ? 'text-red-600' : 'text-gray-500'}`}>
+                          {c.creditBalance === 0 ? '\u2014' : `${c.creditBalance > 0 ? '+' : '-'}${money(c.creditBalance)}`}
+                        </td>
+                        <td className="px-3 py-3 text-[12px] text-gray-600">{relativeDate(c.lastVisitDate)}</td>
+                        <td className="px-3 py-3"><StatusDot status={c.status} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col gap-5">
+          <div className="z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5 lg:sticky lg:top-0">
+            <div className="grid w-full grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-5">
+              <StatCard label="Segments" value={String(stats.count)} delta="" positive hint="Saved customer groups" icon={LayoutGrid} />
+              <StatCard label="Customers Covered" value={String(stats.customers)} delta="" positive hint="Matching at least one segment" icon={Users} />
+              <StatCard label="Segment Revenue" value={money(stats.revenue)} delta="" positive hint="Lifetime spend of members" icon={WalletIcon} />
+              <StatCard label="Avg Segment Size" value={String(stats.avgSize)} delta="" positive hint="Customers per segment" icon={Zap} />
+              <StatCard label="Auto-Assigned" value={String(stats.auto)} delta="" positive hint="Rule-driven segments" icon={CheckCircle} />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+              <div className="relative min-w-[200px] flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search segments by name, rule or description..."
+                  className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+                />
+              </div>
+              <Select value={typeFilter} onChange={setTypeFilter} options={['All', ...SEG_TYPES].map((v) => ({ value: v, label: v === 'All' ? 'All Types' : v }))} className="w-40" />
+              <Select value={sortBy} onChange={setSortBy} options={['Name', 'Customers', 'Revenue'].map((v) => ({ value: v, label: `Sort: ${v}` }))} className="w-44" />
+            </div>
+          </div>
+
+          {filtered.length === 0 ? (
+            <EmptyState icon={LayoutGrid} title="No segments found" hint="Create a segment to group customers automatically from their spend, orders or city." />
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {filtered.map(({ seg, members, revenue }) => (
+                <SegmentCard
+                  key={seg.id}
+                  segment={seg}
+                  members={members}
+                  revenue={revenue}
+                  onView={() => openMembers(seg.id)}
+                  onSelectMember={() => openMembers(seg.id)}
+                  onEditRules={() => openRules(seg)}
+                  onDelete={() => remove(seg.id)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </>
   );
 }
-
 /* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
    TAB 3: CREDIT LEDGER
    â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
 
+// ponytail: short labels for selects only — stored values stay the full CreditType strings
+const CREDIT_TYPE_SHORT: Record<CreditType, string> = {
+  'Credit Added': 'Added',
+  'Credit Used': 'Used',
+  'Payment Received': 'Received',
+  'Refund Issued': 'Refund',
+  Adjustment: 'Adjust',
+};
+const CREDIT_TYPES = Object.keys(CREDIT_TYPE_SHORT) as CreditType[];
+
 function CreditTypeBadge({ type }: { type: CreditType }) {
+  // Solid fills (white on color) and one fixed width so every type tag in the
+  // ledger lines up in its column.
   const map: Record<CreditType, string> = {
-    'Credit Added': 'bg-emerald-100 text-emerald-700',
-    'Credit Used': 'bg-blue-100 text-blue-700',
-    'Payment Received': 'bg-gray-100 text-gray-700',
-    'Refund Issued': 'bg-amber-100 text-amber-700',
-    Adjustment: 'bg-violet-100 text-violet-700',
+    'Credit Added': 'bg-emerald-600 text-white',
+    'Credit Used': 'bg-blue-600 text-white',
+    'Payment Received': 'bg-gray-700 text-white',
+    'Refund Issued': 'bg-amber-600 text-white',
+    Adjustment: 'bg-violet-600 text-white',
   };
-  return <Badge className={`!font-normal !py-1 ${map[type]} text-[12px]`}>{type}</Badge>;
+  return (
+    <Badge
+      className={`!font-normal !py-1 !rounded-sm whitespace-nowrap w-28 justify-center ${map[type]} text-[12px]`}
+    >
+      {CREDIT_TYPE_SHORT[type]}
+    </Badge>
+  );
 }
 
 function CreditLedgerTab(props: SharedProps) {
@@ -1488,6 +1962,7 @@ function CreditLedgerTab(props: SharedProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
         <StatCard label="Credit Issued" value={money(stats.issued)} delta="" positive hint="Total credit given" icon={CheckCircle} />
         <StatCard label="Credit Used" value={money(stats.used)} delta="" positive={false} hint="Credit spent by customers" icon={AlertTriangle} />
@@ -1507,7 +1982,8 @@ function CreditLedgerTab(props: SharedProps) {
             className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
-        <Select value={typeFilter} onChange={setTypeFilter} options={['All', 'Credit Added', 'Credit Used', 'Payment Received', 'Refund Issued', 'Adjustment'].map((v) => ({ value: v, label: v === 'All' ? 'All Types' : v }))} className="w-44" />
+        <Select value={typeFilter} onChange={setTypeFilter} options={['All', ...CREDIT_TYPES].map((v) => ({ value: v, label: v === 'All' ? 'All Types' : CREDIT_TYPE_SHORT[v as CreditType] }))} className="w-44" />
+      </div>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm transition-all duration-150 hover:shadow-md">
@@ -1517,7 +1993,7 @@ function CreditLedgerTab(props: SharedProps) {
             <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-[12px] text-white/90 shadow-sm">
               <th className="px-3 py-3 text-[12px] font-normal">Date</th>
               <th className="px-3 py-3 text-[12px] font-normal">Customer</th>
-              <th className="px-3 py-3 text-[12px] font-normal">Type</th>
+              <th className="w-36 min-w-36 px-3 py-3 text-[12px] font-normal">Type</th>
               <th className="px-3 py-3 text-[12px] font-normal">Amount</th>
               <th className="px-3 py-3 text-[12px] font-normal">Balance</th>
               <th className="px-3 py-3 text-[12px] font-normal">Description</th>
@@ -1562,7 +2038,7 @@ function CreditLedgerTab(props: SharedProps) {
             const cust = customers.find((c) => c.id === customerId);
             if (cust?.status === 'Blacklisted') { pushToast('Blacklisted customers cannot receive credit', 'error'); return; }
             if (cust && amount < 0 && cust.creditBalance + amount < -cust.creditLimit) { pushToast('This would exceed the credit limit', 'error'); return; }
-            addTransaction(customerId, type, amount, description, null, 'Manager');
+            if (!addTransaction(customerId, type, amount, description, null, actorName())) { pushToast('Transaction rejected — check credit limit / customer status', 'error'); return; }
             setShowAdd(false);
             pushToast('Transaction recorded');
           }}
@@ -1592,7 +2068,7 @@ function AddCreditModal({ customers, fixedCustomerId, onClose, onSave }: { custo
         {!fixedCustomerId && (
           <div><Label>Customer</Label><Select value={String(customerId)} onChange={(v) => setCustomerId(Number(v))} options={customers.map((c) => ({ value: String(c.id), label: c.name }))} /></div>
         )}
-        <div><Label>Type</Label><Select value={type} onChange={(v) => setType(v as CreditType)} options={['Credit Added', 'Credit Used', 'Payment Received', 'Refund Issued', 'Adjustment'].map((t) => ({ value: t, label: t }))} /></div>
+        <div><Label>Type</Label><Select value={type} onChange={(v) => setType(v as CreditType)} options={CREDIT_TYPES.map((t) => ({ value: t, label: CREDIT_TYPE_SHORT[t] }))} /></div>
         <div><Label>Amount</Label><Input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" /><p className="mt-1 text-[11px] text-gray-400">{type === 'Credit Used' ? 'Recorded as a deduction.' : type === 'Payment Received' ? 'Settles outstanding credited orders oldest-first.' : type === 'Adjustment' ? 'Use a negative value to deduct.' : 'Recorded as a credit.'}</p></div>
         <div><Label>Description</Label><Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Reason / reference" /></div>
         <div className="flex justify-end gap-2 pt-1"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={submit}><Check className="h-4 w-4" />Save</Button></div>
@@ -1636,7 +2112,7 @@ function FeedbackTab(props: SharedProps) {
   }, [feedback]);
 
   const submitResponse = (id: number) => {
-    setFeedback((prev) => prev.map((f) => (f.id === id ? { ...f, response: responseText, respondedBy: 'Manager', respondedAt: TODAY } : f)));
+    setFeedback((prev) => prev.map((f) => (f.id === id ? { ...f, response: responseText, respondedBy: actorName(), respondedAt: TODAY } : f)));
     setRespondingId(null);
     setResponseText('');
     pushToast('Response published');
@@ -1652,6 +2128,7 @@ function FeedbackTab(props: SharedProps) {
 
   return (
     <div className="flex flex-col gap-5 pb-6">
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-5">
         <StatCard label="Total Reviews" value={String(stats.total)} delta="" positive hint="All customer feedback" icon={Heart} />
         <StatCard label="Avg Rating" value={stats.avg.toFixed(1)} delta="" positive hint="Out of 5 stars" icon={Star} />
@@ -1664,6 +2141,7 @@ function FeedbackTab(props: SharedProps) {
         <Select value={ratingFilter} onChange={setRatingFilter} options={['All', '5', '4', '3', '2', '1'].map((v) => ({ value: v, label: v === 'All' ? 'All Ratings' : `${v} Stars` }))} className="w-32" />
         <Select value={catFilter} onChange={setCatFilter} options={['All', 'Food Quality', 'Service', 'Ambiance', 'Delivery', 'Value', 'Overall'].map((v) => ({ value: v, label: v === 'All' ? 'All Categories' : v }))} className="w-40" />
         <Select value={sentFilter} onChange={setSentFilter} options={['All', 'Positive', 'Neutral', 'Negative'].map((v) => ({ value: v, label: v === 'All' ? 'All Sentiment' : v }))} className="w-36" />
+      </div>
       </div>
 
       <div className="flex flex-col gap-3">
@@ -1810,8 +2288,11 @@ function ComplaintsTab(props: SharedProps) {
     setComplaints((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
     // Compensation issues credit to the customer.
     if (updated.compensation > 0 && prevStatus !== 'Resolved' && updated.status === 'Resolved') {
-      addTransaction(updated.customerId, 'Adjustment', updated.compensation, `Complaint compensation #${updated.id}`, updated.orderId ? Number(updated.orderId.replace('#', '')) : null, 'Manager');
-      pushToast(`Resolved & issued ${money(updated.compensation)} credit`);
+      if (addTransaction(updated.customerId, 'Adjustment', updated.compensation, `Complaint compensation #${updated.id}`, updated.orderId ? Number(updated.orderId.replace('#', '')) : null, actorName())) {
+        pushToast(`Resolved & issued ${money(updated.compensation)} credit`);
+      } else {
+        pushToast('Complaint resolved, but the compensation credit was rejected (customer status) — issue it manually from the Credit Ledger', 'error');
+      }
     } else {
       pushToast('Complaint updated');
     }
@@ -1828,12 +2309,15 @@ function ComplaintsTab(props: SharedProps) {
 
   return (
     <div className="flex flex-col gap-5 pb-6">
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-5">
-        <StatCard label="Total Complaints" value={String(stats.total)} delta="" positive hint="All time" icon={MessageSquareWarning} />
-        <StatCard label="Open" value={String(stats.open)} delta="" positive={stats.open === 0} hint="Awaiting resolution" icon={AlertTriangle} />
-        <StatCard label="Resolved" value={String(stats.resolved)} delta="" positive hint="Resolved or closed" icon={CheckCircle} />
-        <StatCard label="Avg Resolution" value={`${stats.avgDays}d`} delta="" positive hint="Days to resolve" icon={Zap} />
-        <StatCard label="Compensation" value={money(stats.comp)} delta="" positive hint="Credit issued as compensation" icon={CreditCard} />
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
+      <div style={{ transform: 'scale(0.9)', transformOrigin: 'top left', width: '111.1%', marginBottom: '-5%' }}>
+        <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-5">
+          <StatCard label="Total Complaints" value={String(stats.total)} delta="" positive hint="All time" icon={MessageSquareWarning} />
+          <StatCard label="Open" value={String(stats.open)} delta="" positive={stats.open === 0} hint="Awaiting resolution" icon={AlertTriangle} />
+          <StatCard label="Resolved" value={String(stats.resolved)} delta="" positive hint="Resolved or closed" icon={CheckCircle} />
+          <StatCard label="Avg Resolution" value={`${stats.avgDays}d`} delta="" positive hint="Days to resolve" icon={Zap} />
+          <StatCard label="Compensation" value={money(stats.comp)} delta="" positive hint="Credit issued as compensation" icon={CreditCard} />
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -1841,6 +2325,7 @@ function ComplaintsTab(props: SharedProps) {
         <Select value={priorityFilter} onChange={setPriorityFilter} options={['All', 'Low', 'Medium', 'High', 'Critical'].map((v) => ({ value: v, label: v === 'All' ? 'All Priority' : v }))} className="w-32" />
         <Select value={catFilter} onChange={setCatFilter} options={['All', 'Food Quality', 'Service', 'Delivery', 'Billing', 'Hygiene', 'Other'].map((v) => ({ value: v, label: v === 'All' ? 'All Categories' : v }))} className="w-40" />
         <Select value={assignFilter} onChange={setAssignFilter} options={['All', ...STAFF].map((v) => ({ value: v, label: v === 'All' ? 'All Assignees' : v }))} className="w-36" />
+      </div>
       </div>
 
       <div className="overflow-hidden overflow-x-auto rounded-2xl border border-gray-200 bg-white">

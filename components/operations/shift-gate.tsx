@@ -51,14 +51,16 @@ import {
   useLeave,
   setAttendance,
   isOnPaidLeave,
-  lateStatus,
+  getLatenessRule,
   rangesOverlap,
 } from '@/lib/staff-store';
+import { stampLateness } from '@/lib/attendance-rule';
 import { canApprove, useSession } from '@/lib/session-store';
 import {
   fullName,
   staffInShift,
   type AttendanceRecord,
+  type StaffMember,
 } from '@/components/staff/staff-data';
 import {
   AlertTriangle,
@@ -93,31 +95,40 @@ const labelCls = 'mb-1 block text-xs font-semibold text-gray-700';
 
 /**
  * Opening a drawer is also the cashier's clock-in — that linkage is what makes
- * Attendance and Payroll hours real instead of hand-entered.
+ * Attendance and Payroll hours real instead of hand-entered. The window being
+ * opened is the yardstick, so the record carries it (and the planned hours
+ * snapshotted) rather than whatever start time the employee profile happens to
+ * cache.
  */
-function attendanceClockIn(staffId: string, windowStartMin: number) {
+function attendanceClockIn(member: StaffMember, win: ShiftWindow) {
   const date = todayIso();
-  const clockIn = nowHhmm();
-  const status = lateStatus(clockIn, minToHhmm(windowStartMin));
+  const now = nowHhmm();
+  const rule = getLatenessRule();
   setAttendance((prev) => {
-    const existing = prev.find((a) => a.staffId === staffId && a.date === date);
+    const existing = prev.find((a) => a.staffId === member.id && a.date === date);
     if (existing) {
+      // A day already stamped to its window keeps that stamp — opening a second
+      // drawer must not re-judge an arrival against a different start time. Rows
+      // saved before this linkage existed are stamped here so they cost correctly.
+      const stamped = existing.plannedStart
+        ? existing
+        : stampLateness(member, existing, [win], rule);
       return prev.map((a) =>
-        a === existing ? { ...a, clockIn: a.clockIn ?? clockIn, status, markedAt: Date.now() } : a,
+        a === existing ? { ...stamped, clockIn: stamped.clockIn ?? now } : a,
       );
     }
     const rec: AttendanceRecord = {
       id: `att-${Date.now()}`,
-      staffId,
+      staffId: member.id,
       date,
-      clockIn,
+      clockIn: now,
       clockOut: null,
       totalHours: 0,
-      status,
+      status: 'on-time',
       note: 'Opened register shift at terminal',
       markedAt: Date.now(),
     };
-    return [...prev, rec];
+    return [...prev, stampLateness(member, rec, [win], rule)];
   });
 }
 
@@ -321,7 +332,7 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
       approvedById: approver?.id,
       approvedByName: approver?.name,
     });
-    attendanceClockIn(cashier.id, window_.startMin);
+    attendanceClockIn(cashier, window_);
     onClose();
   };
 

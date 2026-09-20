@@ -100,6 +100,12 @@ export interface PosOrder {
   /** Waiter / captain assigned to the order, carried over from the cashier. */
   waiterName?: string;
   /**
+   * Display name of the staff member who punched the order, stamped by the till
+   * from the signed-in session. Live Orders and Order History read this instead
+   * of guessing; absent only on orders written before the till recorded it.
+   */
+  cashier?: string;
+  /**
    * Register/cash session (`RegisterShift.id`) this order was settled on,
    * stamped at checkout from the single OPEN shift.
    *
@@ -534,9 +540,10 @@ export const DEFAULT_SHIFT_ENABLEMENT: ShiftEnablement = { ids: [], own: false }
 
 /** Sensible starting windows; Admin can retune these to the venue's real hours. */
 export const DEFAULT_SHIFT_DEFINITIONS: ShiftDefinition[] = [
-  { id: 'shift-morning', kind: 'morning', name: 'Morning', startMin: 6 * 60, endMin: 14 * 60 },
-  { id: 'shift-evening', kind: 'evening', name: 'Evening', startMin: 14 * 60, endMin: 22 * 60 },
-  { id: 'shift-night', kind: 'night', name: 'Night', startMin: 22 * 60, endMin: 6 * 60 },
+  { id: 'sw-morning', kind: 'morning', name: 'Morning', startMin: 8 * 60, endMin: 16 * 60 },
+  { id: 'sw-evening', kind: 'evening', name: 'Evening', startMin: 17 * 60, endMin: 1 * 60 },
+  { id: 'sw-night', kind: 'night', name: 'Night', startMin: 22 * 60, endMin: 6 * 60 },
+  { id: 'sw-own', kind: 'custom', name: 'Own Shift', startMin: 9 * 60, endMin: 17 * 60 },
 ];
 
 /**
@@ -1501,7 +1508,10 @@ const EMPTY_NOTIFS: PosNotification[] = [];
 const EMPTY_HELD: PosHeldOrder[] = [];
 const EMPTY_REFUNDS: PosRefund[] = [];
 
-const getOrders = () => orders;
+export const getOrders = () => {
+  hydrate();
+  return orders;
+};
 const getNotifs = () => notifications;
 const getHeld = () => heldOrders;
 const getCounters = () => counters;

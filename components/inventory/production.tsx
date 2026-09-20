@@ -124,6 +124,7 @@ export default function Production() {
 
   return (
     <div className="flex flex-col gap-4">
+      <div className="sticky top-0 z-20 -mb-4 flex flex-col gap-4 bg-gray-50 pb-4">
       {/* SUMMARY */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <SummaryCard label="Production Runs" value={stats.runs} hint="completed batches" icon={Factory} />
@@ -172,6 +173,7 @@ export default function Production() {
           </div>
         </div>
       </Card>
+      </div>
 
       {/* HISTORY */}
       {filtered.length === 0 ? (

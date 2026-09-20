@@ -54,7 +54,7 @@ import {
   type ItemUnit,
   type ItemType,
 } from '@/lib/inventory-store';
-import { useCurrentActor, ROLE_LABEL } from '@/lib/inventory-permissions';
+import { actorName } from '@/lib/session-store';
 import {
   Badge,
   Button,
@@ -70,7 +70,7 @@ import {
   moneyExact,
   useToast,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 import Recipes, { type RecipeSeed } from '@/components/catalog/recipes';
 import { ReturnActionButton } from '@/components/inventory/return-to-supplier-shared';
 import { Calendar } from '@/components/ui/calendar';
@@ -178,12 +178,11 @@ export default function StockLevels() {
   const locations = useInventoryLocations();
   const transfers = useStockTransfers();
   const toast = useToast();
-  const actor = useCurrentActor();
-  // Who performed an action — shows the acting role (e.g. "Manager", "Owner")
-  // so the audit trail reflects who made each change instead of a static label.
-  // Collapse the redundant case where the display name already equals the role.
-  const roleLabel = ROLE_LABEL[actor.role];
-  const actorLabel = actor.user === roleLabel ? roleLabel : `${actor.user} · ${roleLabel}`;
+  // Who performed an action: the signed-in employee, so the movement ledger and
+  // manual adjustments name a real person instead of a static role. This is
+  // display only — what they are allowed to do is still gated by
+  // `inventory-permissions`, whose actor is deliberately not wired to login.
+  const actorLabel = actorName();
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [typeDropdownOpen, setTypeDropdownOpen] = useState(false);
@@ -868,6 +867,9 @@ export default function StockLevels() {
                                                       reportedBy: actorLabel,
                                                       notes: `Batch ${b.batchNo} written off (expired)`,
                                                       batchId: b.id,
+                                                      // A batch can only be written off once —
+                                                      // guards against double-click double-draw.
+                                                      clientRef: `writeoff:${b.id}`,
                                                     });
                                                     toast.push(`Wrote off ${b.qtyRemaining} ${item.unit} of ${item.name} (expired)`, 'info');
                                                   }}

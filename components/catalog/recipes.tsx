@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChefHat, Boxes, Percent, DollarSign, Search, ChevronDown, Plus, Check, Save } from 'lucide-react';
-import { Panel, StatCard } from '@/components/report-ui';
+import { Panel, StatCard } from '@/components/reports/report-ui';
 import {
   useInventoryItems,
   useRecipes,
@@ -307,10 +307,12 @@ export default function Recipes({
   return (
     <div className={`flex flex-col gap-5${fillHeight ? ' h-full min-h-0' : ''}`}>
       {showKpis && (
+        <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
         <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
           {kpis.map((c) => (
             <StatCard key={c.label} {...c} />
           ))}
+        </div>
         </div>
       )}
 

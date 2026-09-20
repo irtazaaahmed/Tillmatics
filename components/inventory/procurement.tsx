@@ -37,6 +37,7 @@ import {
   type RestockRequest,
   type ReceivingLog,
 } from '@/lib/inventory-store';
+import { actorName } from '@/lib/session-store';
 import {
   Badge,
   Button,
@@ -55,7 +56,7 @@ import {
   money,
   useToast,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 
 /**
  * Static printer glyph shown in the Invoice modal header in place of the close
@@ -2097,7 +2098,7 @@ export function ReceivePOModal({ po, focusItemId, onClose }: { po: PurchaseOrder
     })),
   );
   const [notes, setNotes] = useState('');
-  const [receivedBy, setReceivedBy] = useState('Faisal (Store)');
+  const [receivedBy, setReceivedBy] = useState(actorName());
 
   // Apply a patch. Quantities are only floored at 0 — the supplier may deliver
   // less than ordered (short) or more than ordered (over), so we never cap the

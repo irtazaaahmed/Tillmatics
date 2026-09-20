@@ -71,7 +71,7 @@ import {
   money,
   moneyExact,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import ManagerPinDialog from '@/components/operations/manager-pin-dialog';
 

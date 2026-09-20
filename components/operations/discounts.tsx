@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   CheckCircle2,
 } from 'lucide-react';
-import { currency, Panel, StatCard } from '@/components/report-ui';
+import { currency, Panel, StatCard } from '@/components/reports/report-ui';
 import {
   usePosDiscounts,
   usePosOrders,
@@ -629,6 +629,7 @@ export default function Discounts() {
         </button>
       </div>
 
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       {/* KPIs */}
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
         {kpis.map((c) => (
@@ -662,6 +663,7 @@ export default function Discounts() {
         />
         <SearchInput value={query} onChange={setQuery} placeholder="Search discounts" className="ml-auto" />
       </FilterBar>
+      </div>
 
       {/* Table */}
       <Panel

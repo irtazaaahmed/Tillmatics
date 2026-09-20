@@ -1,5 +1,5 @@
 import React from 'react';
-import { DashboardSkeleton } from '@/components/LoadingStates';
+import { DashboardSkeleton } from '@/components/shared/LoadingStates';
 import { Skeleton } from '@/components/ui/skeleton';
 
 export default function RootLoading() {

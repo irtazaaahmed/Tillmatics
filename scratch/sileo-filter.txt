@@ -1,6 +1,0 @@
-184: filter: blur(0px);
-197: will-change: opacity, filter;
-381: filter: blur(6px);
-385: filter: blur(0px);
-392: filter: blur(0px);
-396: filter: blur(6px);

@@ -51,6 +51,14 @@ export interface ShiftWindow {
    */
   cashBearing: boolean;
   /**
+   * Whether this window is currently switched on for assignment.
+   * `undefined` (the seed/default) means on. The Shifts tab card On/Off
+   * switch and the employee-dialog shift chips both read and write this
+   * single flag, so the "which shift is open for this employee" decision is
+   * the same state the Shift tab reads — two-way by construction.
+   */
+  enabled?: boolean;
+  /**
    * Staff id of the manager who authorises opening this shift and approving
    * balance movements on it. Each shift can have its own manager, or the same
    * person can be set on every shift for "one manager for all". Undefined means
@@ -134,10 +142,11 @@ const POS_COLORS: Record<string, string> = {
  * (and, for the ambiguous afternoon/evening overlap, by start hour) re-anchors
  * migrated data onto the canonical ids without losing the venue's tuned hours.
  */
-function canonicalIdFor(kind: string, startMin: number): string | undefined {
+function canonicalIdFor(kind: string, _startMin: number): string | undefined {
   if (kind === 'morning') return 'sw-morning';
   if (kind === 'night') return 'sw-night';
-  if (kind === 'evening') return startMin < 16 * 60 ? 'sw-afternoon' : 'sw-evening';
+  if (kind === 'evening') return 'sw-evening';
+  if (kind === 'custom' || kind === 'own') return 'sw-own';
   return undefined;
 }
 
@@ -161,19 +170,8 @@ function canonicalizeIds(list: ShiftWindow[]): ShiftWindow[] | null {
 
 /**
  * Four named shift windows — the single source of truth for both the POS
- * register and the staff weekly roster. Each window has a unique time range
- * and colour; the four IDs must match the shiftIds[] on every StaffMember.
- *
- * `managerId` is a STAFF id (INITIAL_STAFF / manager-store share the id space),
- * so whoever is picked here shows up on the Employees tab, gates the register's
- * Open Shift dialog, and signs off drawer movements — one wired chain.
- *
- * Seeded to demonstrate both approval arrangements:
- *   • Morning   08:00 – 16:00  global mode — any owner/manager may authorise
- *   • Afternoon 14:00 – 22:00  dedicated → Raja Aleem (s3)
- *   • Evening   17:00 – 01:00  dedicated → Raja Aleem (s3) — one manager
- *                              covering several windows
- *   • Night     22:00 – 06:00  dedicated → Majid Ali (s1, owner)
+ * register and the staff weekly roster.
+ * Exactly 4 default shifts: Morning, Evening, Night, Own Shift.
  */
 export const DEFAULT_SHIFT_WINDOWS: ShiftWindow[] = [
   {
@@ -187,26 +185,15 @@ export const DEFAULT_SHIFT_WINDOWS: ShiftWindow[] = [
     managerMode: 'global',
   },
   {
-    id: 'sw-afternoon',
-    kind: 'evening',
-    name: 'Afternoon',
-    startMin: 14 * 60,  // 14:00
-    endMin:   22 * 60,  // 22:00
-    colorTag: 'emerald',
-    cashBearing: true,
-    managerMode: 'dedicated',
-    managerId: 's3',
-  },
-  {
     id: 'sw-evening',
-    kind: 'custom',
+    kind: 'evening',
     name: 'Evening',
     startMin: 17 * 60,  // 17:00
     endMin:   1 * 60,   // 01:00 (crosses midnight)
     colorTag: 'amber',
     cashBearing: true,
     managerMode: 'dedicated',
-    managerId: 's3',
+    managerId: 's-manager',
   },
   {
     id: 'sw-night',
@@ -217,7 +204,17 @@ export const DEFAULT_SHIFT_WINDOWS: ShiftWindow[] = [
     colorTag: 'violet',
     cashBearing: true,
     managerMode: 'dedicated',
-    managerId: 's1',
+    managerId: 's-admin',
+  },
+  {
+    id: 'sw-own',
+    kind: 'custom',
+    name: 'Own Shift',
+    startMin: 9 * 60,   // 09:00
+    endMin:   17 * 60,  // 17:00
+    colorTag: 'emerald',
+    cashBearing: true,
+    managerMode: 'global',
   },
 ];
 
@@ -298,6 +295,28 @@ function migrateFromLegacy(): ShiftWindow[] {
   return merged.length ? merged : DEFAULT_SHIFT_WINDOWS;
 }
 
+const VALID_WINDOW_IDS = new Set(['sw-morning', 'sw-evening', 'sw-night', 'sw-own']);
+
+/**
+ * The dummy approvers this store used to name (Majid, Kamran, Raja) are gone, but
+ * a browser that already saved `pos:shift-windows` still points its dedicated
+ * manager at those ids — and stored values win over the seed here. Rewrite them
+ * onto the default staff that replaced them so the Shifts card names a real
+ * employee again.
+ */
+const LEGACY_MANAGER_IDS: Record<string, string> = {
+  s1: 's-admin',
+  s2: 's-manager',
+  s3: 's-manager',
+};
+
+function healManagerIds(list: ShiftWindow[]): ShiftWindow[] {
+  return list.map((w) => {
+    const healed = w.managerId ? LEGACY_MANAGER_IDS[w.managerId] : undefined;
+    return healed ? { ...w, managerId: healed } : w;
+  });
+}
+
 let hydrated = false;
 function hydrate() {
   if (hydrated || typeof window === 'undefined') return;
@@ -305,21 +324,21 @@ function hydrate() {
   try {
     const raw = window.localStorage.getItem(STORE_KEY);
     if (raw) {
-      windows = JSON.parse(raw) as ShiftWindow[];
-      // One-time heal: stores written before id canonicalization may hold
-      // legacy `shift-*` ids no StaffMember points at. Re-key them so the
-      // Employees tab matches again, and restore any canonical window the
-      // legacy set never had (e.g. Evening) so all four shifts exist. Only
-      // runs when a rename actually happened, so later deliberate deletions
-      // are never undone on reload.
-      const healed = canonicalizeIds(windows);
-      if (healed) {
-        const missing = DEFAULT_SHIFT_WINDOWS.filter((d) => !healed.some((w) => w.id === d.id));
-        windows = [...healed, ...missing];
-        window.localStorage.setItem(STORE_KEY, JSON.stringify(windows));
-      }
+      const parsed = JSON.parse(raw) as ShiftWindow[];
+      const healed = canonicalizeIds(parsed) ?? parsed;
+      // Filter out removed shifts (e.g. sw-afternoon or ad-hoc custom shifts) and preserve valid ones
+      const valid = healed.filter((w) => VALID_WINDOW_IDS.has(w.id));
+      const map = new Map(valid.map((w) => [w.id, w]));
+      // Ensure all 4 default shifts exist in the canonical order
+      windows = healManagerIds(
+        DEFAULT_SHIFT_WINDOWS.map((def) => {
+          const existing = map.get(def.id);
+          return existing ? { ...def, ...existing, id: def.id, name: def.name } : def;
+        }),
+      );
+      window.localStorage.setItem(STORE_KEY, JSON.stringify(windows));
     } else {
-      windows = migrateFromLegacy();
+      windows = DEFAULT_SHIFT_WINDOWS;
       window.localStorage.setItem(STORE_KEY, JSON.stringify(windows));
     }
   } catch {
@@ -330,7 +349,15 @@ function hydrate() {
   window.addEventListener('storage', (e) => {
     if (e.key !== STORE_KEY || !e.newValue) return;
     try {
-      windows = JSON.parse(e.newValue) as ShiftWindow[];
+      const parsed = JSON.parse(e.newValue) as ShiftWindow[];
+      const valid = parsed.filter((w) => VALID_WINDOW_IDS.has(w.id));
+      const map = new Map(valid.map((w) => [w.id, w]));
+      windows = healManagerIds(
+        DEFAULT_SHIFT_WINDOWS.map((def) => {
+          const existing = map.get(def.id);
+          return existing ? { ...def, ...existing, id: def.id, name: def.name } : def;
+        }),
+      );
       emit();
     } catch {
       /* ignore */
@@ -403,6 +430,23 @@ export function setShiftWindowManagerMode(id: string, mode: ManagerMode | undefi
   setShiftWindows((prev) =>
     prev.map((w) => (w.id === id ? { ...w, managerMode: mode ?? 'global' } : w)),
   );
+}
+
+/** Switch a shift window on (`true`) or off (`false`) for assignment.
+ * `undefined` (the seed state) counts as on. The Shifts tab card On/Off switch
+ * and the employee-dialog shift chips both call this, so the "is this shift
+ * open for the employee" decision is the same flag the Shift tab reads. */
+export function setShiftWindowEnabled(id: string, enabled: boolean | undefined) {
+  setShiftWindows((prev) =>
+    prev.map((w) => (w.id === id ? { ...w, enabled } : w)),
+  );
+}
+
+/** Current on/off state of a shift window. `undefined` = on (seed/default). */
+export function getShiftWindowEnabled(id: string): boolean {
+  hydrate();
+  const w = windows.find((w) => w.id === id);
+  return w?.enabled !== false;
 }
 
 /* ---------------------------------------------------------------- hooks --- */

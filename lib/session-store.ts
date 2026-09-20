@@ -16,7 +16,7 @@
 import { useSyncExternalStore } from 'react';
 import type { RoleKey, StaffMember } from '@/components/staff/staff-data';
 import { fullName } from '@/components/staff/staff-data';
-import { setCurrentUserId, logActivity } from '@/lib/staff-store';
+import { setCurrentUserId, getStaffSnapshot, logActivity } from '@/lib/staff-store';
 
 // What the terminal is allowed to do. Derived from the staff role so we never
 // store a second, drift-prone permission field.
@@ -122,4 +122,20 @@ export function useSession(): PosSession | null {
 export function getSession(): PosSession | null {
   hydrate();
   return session;
+}
+
+/**
+ * The person to credit for a record being written right now — what a
+ * "Requested by" / "Received by" / "Staff" column should show.
+ *
+ * Resolved through the live roster rather than the session's cached name, so
+ * renaming an employee in Staff carries through to the rows they create next.
+ * 'System' only appears when no one is signed in (a cleared session): pinning
+ * that work on a real employee would be a guess.
+ */
+export function actorName(): string {
+  const s = getSession();
+  if (!s) return 'System';
+  const member = getStaffSnapshot().find((m) => m.id === s.staffId);
+  return member ? fullName(member) : s.name;
 }

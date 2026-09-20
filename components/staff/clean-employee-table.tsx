@@ -88,6 +88,8 @@ export interface CleanEmployeeTableProps {
   staff: StaffMember[];
   meta: Map<string, EmployeeRowMeta>;
   canManage: boolean;
+  /** Whether the signed-in role may delete a record at all. */
+  canDelete: boolean;
   onEdit: (s: StaffMember) => void;
   onDelete: (s: StaffMember) => void;
   onAdd: () => void;
@@ -99,6 +101,7 @@ export function CleanEmployeeTable({
   staff,
   meta,
   canManage,
+  canDelete,
   onEdit,
   onDelete,
   onAdd,
@@ -282,7 +285,7 @@ export function CleanEmployeeTable({
                     </td>
                     <td className="px-3 py-3 text-right text-[12px] font-normal tabular-nums">
                       <div className="flex flex-col items-end">
-                        <span className="text-gray-900">Rs {netPay.toLocaleString()}</span>
+                        <span className="text-gray-900">Rs {Math.round(netPay).toLocaleString()}</span>
                         <span className="text-[12px] font-normal text-gray-400">{baseRate}</span>
                       </div>
                     </td>
@@ -299,15 +302,17 @@ export function CleanEmployeeTable({
                             >
                               <Edit className="h-4 w-4" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onDelete(s)}
-                              aria-label={`Delete ${fullName(s)}`}
-                              title="Delete"
-                              className="rounded-md p-1.5 text-red-500 transition-colors hover:bg-red-50"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => onDelete(s)}
+                                aria-label={`Delete ${fullName(s)}`}
+                                title="Delete"
+                                className="rounded-md p-1.5 text-red-500 transition-colors hover:bg-red-50"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            )}
                           </>
                         )}
                         <button

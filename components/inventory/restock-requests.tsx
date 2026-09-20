@@ -39,7 +39,7 @@ import {
   useToast,
   RESTOCK_BADGE,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 
 const STATUS_FILTERS: (RestockStatus | 'All')[] = [
   'All',
@@ -133,6 +133,7 @@ export default function RestockRequests() {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       {/* SUMMARY */}
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
         <StatCard label="Requests" value={String(summary.total)} delta="" positive hint="all time" />
@@ -173,6 +174,7 @@ export default function RestockRequests() {
           <Plus className="h-4 w-4" />
           New Request
         </Button>
+      </div>
       </div>
 
       {/* TABLE */}
