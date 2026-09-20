@@ -2,34 +2,31 @@
 
 import { useEffect, useState } from 'react';
 import { ShieldCheck, X, Delete } from 'lucide-react';
+import { verifyApproverPin } from '@/lib/manager-store';
 
 /**
  * Manager PIN prompt — the single, shared gate for manager-approved actions
  * across the POS (voids, high-value refunds, and approval-flagged discounts).
  *
- * It is intentionally self-contained and dependency-free so any screen can
- * mount it inline: pass a `title`/`subtitle` describing the gated action, and
- * `onApprove` fires only after a correct PIN is entered. The correct PIN is
- * injected via `managerPin` (defaults to a demo value) so a real deployment can
- * wire it to the authenticated manager's credential without touching callers.
+ * The typed PIN is checked against the live staff roster: it passes only if an
+ * active owner or manager has exactly that 6-digit password saved. Editing a
+ * password in Staff ▸ Employees therefore changes what this dialog accepts the
+ * moment it is saved — there is no demo code and nothing to keep in sync here.
  */
 export interface ManagerPinDialogProps {
   open: boolean;
   title?: string;
   subtitle?: string;
-  /** The PIN that authorizes the action. Defaults to the demo PIN `1234`. */
-  managerPin?: string;
   onApprove: () => void;
   onCancel: () => void;
 }
 
-const PIN_LENGTH = 4;
+const PIN_LENGTH = 6;
 
 export default function ManagerPinDialog({
   open,
   title = 'Manager Approval Required',
   subtitle = 'Enter a manager PIN to authorize this action.',
-  managerPin = '1234',
   onApprove,
   onCancel,
 }: ManagerPinDialogProps) {
@@ -47,7 +44,7 @@ export default function ManagerPinDialog({
   if (!open) return null;
 
   const submit = (value: string) => {
-    if (value === managerPin) {
+    if (verifyApproverPin(value)) {
       onApprove();
     } else {
       setError(true);

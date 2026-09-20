@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import ConditionalForm from '@/components/ConditionalForm';
+import ConditionalForm from '@/components/shared/ConditionalForm';
 
 export default function ConditionalFormDemo() {
   const [lastSubmission, setLastSubmission] = useState<Record<string, any> | null>(null);

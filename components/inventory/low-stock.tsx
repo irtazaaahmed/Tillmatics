@@ -33,7 +33,7 @@ import {
   ActionCell,
   ActionIconBtn,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 
 /** Suggested reorder quantity to bring an item back up to its par level. */
 const suggestedQty = (item: InventoryItem) => Math.max(0, item.parLevel - item.currentStock);
@@ -152,6 +152,7 @@ export default function LowStock() {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       {/* KPIs */}
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
         <StatCard label="Items Below Reorder" value={String(kpis.belowReorder)} delta="" positive hint="At or under reorder point" icon={AlertTriangle} />
@@ -175,6 +176,7 @@ export default function LowStock() {
             Reorder All
           </Button>
         </div>
+      </div>
       </div>
 
       {/* Table */}

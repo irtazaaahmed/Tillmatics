@@ -22,6 +22,8 @@ import {
 import {
   Area,
   AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
   Cell,
   Line,
@@ -38,6 +40,7 @@ import {
   Bike,
   CheckCircle2,
   ChevronRight,
+  ConciergeBell,
   DollarSign,
   Eye,
   Inbox,
@@ -49,28 +52,28 @@ import {
   Percent,
   Plus,
   Printer,
-  RefreshCw,
   RotateCcw,
   ShoppingBag,
   Store,
+  Timer,
   Undo2,
+  Users,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import {
-  CHART_SERIES,
-  GRID_STROKE,
-  AXIS_LINE,
-  AXIS_TICK,
-} from '@/components/chart-ui';
+import { CHART_SERIES } from '@/components/reports/chart-ui';
 import { relativeTime } from '@/lib/pos-analytics';
-import { reverseSaleDeduction } from '@/lib/inventory-store';
+import { reverseSaleDeduction, useInventoryItems } from '@/lib/inventory-store';
+import { actorName } from '@/lib/session-store';
+import { useCustomers, useFeedback, useComplaints } from '@/lib/crm-store';
+import { StatCard } from '@/components/reports/report-ui';
 import { type RangeId } from '@/lib/dashboard-filters';
 import {
   usePosOrders,
   usePosNotifications,
   usePosHeldOrders,
   usePosCounters,
+  usePosTables,
   setOrders,
   setNotifications,
   setCounters,
@@ -173,6 +176,73 @@ const TONE_DOT: Record<string, string> = {
   gray: 'bg-gray-400',
 };
 
+/** Tone pills for the module band — same palette the screens use. */
+const TONE_PILL: Record<string, string> = {
+  green: 'border border-emerald-200 bg-emerald-50 text-emerald-700',
+  amber: 'border border-amber-200 bg-amber-50 text-amber-700',
+  red: 'border border-red-200 bg-red-50 text-red-700',
+  gray: 'border border-gray-200 bg-gray-100 text-gray-500',
+};
+
+const TONE_BAR: Record<string, string> = {
+  green: 'bg-emerald-500',
+  amber: 'bg-amber-500',
+  red: 'bg-red-500',
+  gray: 'bg-gray-300',
+};
+
+/* -------------------------- Operator-console tokens ------------------------ */
+
+/** KDS ticket aging — the same green → amber → red logic the boards use. */
+const ticketTone = (ageMs: number): 'green' | 'amber' | 'red' => {
+  const m = ageMs / 60_000;
+  return m < 5 ? 'green' : m <= 10 ? 'amber' : 'red';
+};
+
+/** Age readout colour for the ticket timers (text only — no console bars). */
+const AGE_TEXT: Record<string, string> = {
+  green: 'text-emerald-600',
+  amber: 'text-amber-600',
+  red: 'text-red-600',
+  gray: 'text-gray-400',
+};
+
+const AGE_LABEL: Record<string, string> = {
+  green: 'ON TIME',
+  amber: 'WATCH',
+  red: 'LATE',
+  gray: 'SETTLED',
+};
+
+/** Chart axis tick — modern dashboards use quiet sans ticks, not mono. */
+const TICK = { fill: '#a1a1aa', fontSize: 11 } as const;
+
+/** Hairline grid: horizontal only, solid, barely-there. No dashes. */
+const GRID = { vertical: false, stroke: '#f4f4f5' } as const;
+
+/** Hover cursors — solid, never dashed. */
+const CURSOR_LINE = { stroke: '#e4e4e7', strokeWidth: 1 } as const;
+const CURSOR_BAND = { fill: 'rgba(0,0,0,0.03)' } as const;
+
+/** Series palette — one accent + neutral comparison, like modern SaaS charts. */
+const ACCENT = '#2563eb';
+const NEUTRAL_SERIES = '#d4d4d8';
+const TRACK = '#f4f4f5';
+
+/** Channel donut palette — matches the tone dots used across the app. */
+const CHANNEL_COLOR: Record<string, string> = {
+  'dine-in': '#3b82f6',
+  takeaway: '#10b981',
+  delivery: '#f59e0b',
+};
+
+const fmtAge = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+const WEEKDAY = (ts: number) => new Date(ts).toLocaleDateString(undefined, { weekday: 'short' });
+
 /* --------------------------------- Buckets -------------------------------- */
 
 const startOfToday = (now: number) => {
@@ -193,35 +263,6 @@ function last12h<T>(items: T[], ts: (x: T) => number, val: (x: T) => number, now
   return slots;
 }
 
-/* ------------------------------- Sparkline -------------------------------- */
-
-function Sparkline({ values, width = 68, height = 26 }: { values: number[]; width?: number; height?: number }) {
-  const max = Math.max(...values, 1);
-  const min = Math.min(...values, 0);
-  const span = max - min || 1;
-  const step = values.length > 1 ? width / (values.length - 1) : width;
-  const pts = values.map((v, i) => {
-    const x = i * step;
-    const y = height - ((v - min) / span) * (height - 4) - 2;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
-  const line = pts.join(' ');
-  const area = `0,${height} ${line} ${width},${height}`;
-  const gid = useRef(`spk-${Math.random().toString(36).slice(2, 8)}`).current;
-  return (
-    <svg width={width} height={height} className="overflow-visible" aria-hidden="true">
-      <defs>
-        <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#737373" stopOpacity={0.18} />
-          <stop offset="100%" stopColor="#737373" stopOpacity={0} />
-        </linearGradient>
-      </defs>
-      <polygon points={area} fill={`url(#${gid})`} />
-      <polyline points={line} fill="none" stroke="#525252" strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 /* -------------------------------- Skeleton -------------------------------- */
 
 const Shimmer = ({ className = '' }: { className?: string }) => (
@@ -233,7 +274,6 @@ const Shimmer = ({ className = '' }: { className?: string }) => (
 function Panel({
   title,
   subtitle,
-  icon: Icon,
   children,
   className = '',
   headerRight,
@@ -247,32 +287,57 @@ function Panel({
   headerRight?: React.ReactNode;
   bodyClass?: string;
 }) {
+  // Modern card shell — same language as the StatCard KPI tiles above:
+  // rounded-xl, hairline border, soft shadow, sentence-case title, no divider.
   return (
-    <section className={`flex flex-col rounded-xl border border-gray-200 bg-white shadow-sm ${className}`}>
-      <div className="flex items-start justify-between gap-2 border-b border-gray-100 px-4 py-3">
-        <div className="flex items-center gap-2">
-          {Icon && (
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white">
-              <Icon className="h-3.5 w-3.5" />
-            </span>
-          )}
-          <div>
-            <h3 className="text-sm font-bold text-gray-900">{title}</h3>
-            {subtitle && <p className="text-[11px] text-gray-500">{subtitle}</p>}
-          </div>
+    <section
+      className={`flex min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm ${className}`}
+    >
+      <div className="flex shrink-0 items-center justify-between gap-3 px-5 py-4">
+        <div className="min-w-0">
+          <h3 className="truncate text-[13px] font-bold text-gray-900">{title}</h3>
+          {subtitle && <p className="mt-0.5 truncate text-xs text-gray-500">{subtitle}</p>}
         </div>
         {headerRight}
       </div>
-      <div className={`flex-1 ${bodyClass}`}>{children}</div>
+      <div className={`min-h-0 flex-1 ${bodyClass}`}>{children}</div>
     </section>
   );
 }
 
 function EmptyState({ label, icon: Icon = Inbox }: { label: string; icon?: typeof Inbox }) {
   return (
-    <div className="flex h-full min-h-[120px] w-full flex-col items-center justify-center gap-2 p-6 text-center">
-      <Icon className="h-6 w-6 text-gray-300" />
+    <div className="flex h-full min-h-[120px] w-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+      <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-50">
+        <Icon className="h-5 w-5 text-gray-300" />
+      </span>
       <p className="text-xs font-medium text-gray-400">{label}</p>
+    </div>
+  );
+}
+
+/** Header link — jump straight into the module screen that owns the data. */
+function PanelLink({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-1 text-xs font-semibold text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-900"
+    >
+      {label}
+      <ChevronRight className="h-3.5 w-3.5" />
+    </button>
+  );
+}
+
+/** Compact metric tile used inside the module band panels. */
+function MiniStat({ label, value, tone = 'gray' }: { label: string; value: string; tone?: string }) {
+  const toneClass: Record<string, string> =
+    { red: 'text-red-600', amber: 'text-amber-600', green: 'text-emerald-600', gray: 'text-gray-900' } as const;
+  return (
+    <div className="rounded-lg bg-gray-50 px-3 py-2.5">
+      <p className="truncate text-[11px] font-medium text-gray-500">{label}</p>
+      <p className={`mt-0.5 text-lg font-bold tabular-nums ${toneClass[tone] ?? 'text-gray-900'}`}>{value}</p>
     </div>
   );
 }
@@ -289,6 +354,13 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
   const notifications = usePosNotifications();
   const heldOrders = usePosHeldOrders();
   const counters = usePosCounters();
+
+  // Module-band reads — the same stores the FOH / Inventory / CRM screens write.
+  const tables = usePosTables();
+  const inventoryItems = useInventoryItems();
+  const customers = useCustomers();
+  const complaints = useComplaints();
+  const feedback = useFeedback();
 
   // 30s auto-refresh cycle synced with the terminal heartbeat.
   useEffect(() => {
@@ -347,6 +419,9 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
     ).length;
     const totalTerminals = counters.filter((c) => c.isActive).length;
 
+    const openCount = todays.filter((o) => o.status === 'UNPAID' || o.status === 'PARTIAL').length;
+    const heldCount = heldOrders.length;
+
     // Sparklines (last 12h).
     const salesSpark = last12h(settled, orderTime, (o) => o.total || 0, now);
     const ordersSpark = last12h(settled, orderTime, () => 1, now);
@@ -399,8 +474,24 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
         invertDelta: true,
         icon: AlertTriangle,
       },
+      {
+        key: 'queue',
+        label: 'Live Queue',
+        value: String(openCount),
+        delta: NEUTRAL,
+        spark: ordersSpark,
+        icon: Timer,
+      },
+      {
+        key: 'held',
+        label: 'Held Tickets',
+        value: String(heldCount),
+        delta: NEUTRAL,
+        spark: pendingSpark,
+        icon: PauseCircle,
+      },
     ];
-  }, [live, counters, now, todayStart, yesterdayStart]);
+  }, [live, counters, heldOrders, now, todayStart, yesterdayStart]);
 
   /* --------------------------- Live sales chart -------------------------- */
 
@@ -545,6 +636,162 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
 
   const topMaxQty = Math.max(...topProducts.map((p) => p.qty), 1);
 
+  /* ---------------------- Console boards (derived) ------------------------ */
+
+  // Last 7 days revenue from real settled orders — today highlighted.
+  const weekBars = useMemo(() => {
+    const days: { day: string; total: number; isToday: boolean }[] = [];
+    for (let i = 6; i >= 0; i--) {
+      const start = startOfToday(now - i * DAY_MS);
+      const total = live
+        .filter(
+          (o) =>
+            (o.status === 'PAID' || o.status === 'PARTIAL') &&
+            orderTime(o) >= start &&
+            orderTime(o) < start + DAY_MS,
+        )
+        .reduce((s, o) => s + (o.total || 0), 0);
+      days.push({ day: WEEKDAY(start), total, isToday: i === 0 });
+    }
+    return days;
+  }, [live, now]);
+
+  // Order channel split — share of today's orders by type.
+  const channelSplit = useMemo(() => {
+    const counts: Partial<Record<PosOrder['orderType'], number>> = {};
+    for (const o of live) counts[o.orderType] = (counts[o.orderType] || 0) + 1;
+    const total = live.length || 1;
+    return (Object.keys(TYPE_LABEL) as PosOrder['orderType'][])
+      .map((t) => ({
+        type: t,
+        label: TYPE_LABEL[t],
+        count: counts[t] || 0,
+        pct: Math.round(((counts[t] || 0) / total) * 100),
+      }))
+      .sort((a, b) => b.count - a.count);
+  }, [live]);
+
+  /* ------------------- Module band boards (derived) ---------------------- */
+
+  // Held tickets — oldest first, aged with the same green → amber → red logic.
+  const heldBoard = useMemo(
+    () =>
+      [...heldOrders]
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+        .slice(0, 25)
+        .map((h) => {
+          const ageMs = Math.max(0, now - (h.createdAt || now));
+          return {
+            id: h.id,
+            label: h.invoiceLabel,
+            type: h.type || TYPE_LABEL[h.orderType] || 'Order',
+            items: (h.orderItems || []).reduce((s, it) => s + (it.quantity || 0), 0),
+            total: h.total || 0,
+            ageMs,
+            tone: ticketTone(ageMs),
+            who: h.waiterName || h.riderName || h.customerName || 'Walk-in',
+            held: h,
+          };
+        }),
+    [heldOrders, now],
+  );
+
+  // Riders — delivery tickets grouped by the rider carried over from the till.
+  const riderBoard = useMemo(() => {
+    const map = new Map<string, { name: string; open: number; value: number; oldest: number }>();
+    for (const o of live) {
+      if (o.orderType !== 'delivery') continue;
+      const name = (typeof o.riderName === 'string' && o.riderName.trim()) || 'Unassigned';
+      const cur = map.get(name) ?? { name, open: 0, value: 0, oldest: 0 };
+      if (o.status !== 'PAID') {
+        cur.open += 1;
+        cur.oldest = Math.max(cur.oldest, now - orderTime(o));
+      }
+      cur.value += o.total || 0;
+      map.set(name, cur);
+    }
+    return [...map.values()]
+      .sort((a, b) => b.open - a.open || b.value - a.value)
+      .slice(0, 8)
+      .map((r) => ({ ...r, tone: r.open === 0 ? 'gray' : r.oldest > 0 ? ticketTone(r.oldest) : 'green' }));
+  }, [live, now]);
+
+  // Floor — dine-in tickets grouped by waiter, plus live table occupancy.
+  const floorBoard = useMemo(() => {
+    const map = new Map<string, { name: string; tables: Set<string>; open: number; value: number }>();
+    for (const o of live) {
+      if (o.orderType !== 'dine-in') continue;
+      const name = (typeof o.waiterName === 'string' && o.waiterName.trim()) || 'Unassigned';
+      const cur = map.get(name) ?? { name, tables: new Set<string>(), open: 0, value: 0 };
+      if (o.tableNumber) cur.tables.add(o.tableNumber);
+      if (o.status !== 'PAID') cur.open += 1;
+      cur.value += o.total || 0;
+      map.set(name, cur);
+    }
+    return [...map.values()]
+      .sort((a, b) => b.open - a.open || b.value - a.value)
+      .slice(0, 7)
+      .map((w) => ({ name: w.name, tables: w.tables.size, open: w.open, value: w.value }));
+  }, [live]);
+
+  const activeTableCount = useMemo(() => tables.filter((t) => t.isActive).length, [tables]);
+
+  // Stock — anything the inventory module has flagged as not In Stock.
+  const stockAlerts = useMemo(() => {
+    const rank: Record<string, number> = { 'Out of Stock': 0, Expired: 1, 'Low Stock': 2 };
+    return [...inventoryItems]
+      .filter((i) => i.status !== 'In Stock')
+      .sort(
+        (a, b) =>
+          (rank[a.status] ?? 3) - (rank[b.status] ?? 3) ||
+          (a.available ?? a.currentStock) - (b.available ?? b.currentStock),
+      )
+      .slice(0, 8)
+      .map((i) => {
+        const on = i.available ?? i.currentStock;
+        const pct = i.reorderPoint > 0 ? Math.min(100, Math.round((on / i.reorderPoint) * 100)) : 0;
+        return {
+          id: i.id,
+          name: i.name,
+          sku: i.sku,
+          unit: i.unit,
+          on,
+          reorder: i.reorderPoint,
+          pct,
+          tone: (i.status === 'Out of Stock' || i.status === 'Expired' ? 'red' : 'amber') as string,
+        };
+      });
+  }, [inventoryItems]);
+
+  const stockAlertCount = useMemo(
+    () => inventoryItems.filter((i) => i.status !== 'In Stock').length,
+    [inventoryItems],
+  );
+
+  // Customers — CRM roll-up, top spenders and service pressure.
+  const crmBoard = useMemo(() => {
+    const rated = feedback.filter((f) => f.rating > 0);
+    const avgRating = rated.length ? rated.reduce((s, f) => s + f.rating, 0) / rated.length : 0;
+    const openComplaints = complaints.filter((c) => {
+      const s = (c.status || '').toLowerCase();
+      return s !== 'resolved' && s !== 'closed';
+    });
+    const critical = openComplaints.filter(
+      (c) => c.priority === 'Critical' || c.priority === 'High',
+    ).length;
+    return {
+      total: customers.length,
+      active: customers.filter((c) => c.status === 'Active').length,
+      vip: customers.filter((c) => c.segment === 'VIP').length,
+      spend: customers.reduce((s, c) => s + (c.totalSpent || 0), 0),
+      avgRating,
+      openComplaints: openComplaints.length,
+      critical,
+      tone: critical > 0 ? 'red' : openComplaints.length > 0 ? 'amber' : 'green',
+      top: [...customers].sort((a, b) => (b.totalSpent || 0) - (a.totalSpent || 0)).slice(0, 4),
+    };
+  }, [customers, feedback, complaints]);
+
   /* --------------------------- Order actions ----------------------------- */
 
   const [viewOrder, setViewOrder] = useState<PosOrder | null>(null);
@@ -573,7 +820,7 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
       const deductionOrderId =
         (order as PosOrder & { id?: string }).id ??
         `ORD-${String(order.orderNumber).padStart(5, '0')}`;
-      reverseSaleDeduction(deductionOrderId, 'admin-001');
+      reverseSaleDeduction(deductionOrderId, actorName());
 
       const key = `${order.orderNumber}-${orderTime(order)}`;
       setOrders((prev) =>
@@ -632,294 +879,281 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
         {announce}
       </div>
 
-      {/* Canvas toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <span className="relative flex h-2.5 w-2.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500" />
-          </span>
-          <p className="text-sm font-bold text-gray-900">Live Operations</p>
-          <span className="text-xs text-gray-400">·</span>
-          <p className="text-xs text-gray-500">
-            {new Date(now).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={refresh}
-          className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-900 focus-visible:ring-offset-1"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          <span className="tabular-nums">
-            Synced {new Date(syncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-          </span>
-        </button>
-      </div>
-
-      {/* KPI ribbon */}
-      <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {/* KPI strip — same StatCard styling as the Catalog → Categories page */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-7">
         {kpi.map((c) => {
           const positive = c.invertDelta ? !c.delta.positive : c.delta.positive;
           return (
-            <div
+            <StatCard
               key={c.key}
-              tabIndex={0}
-              className="flex min-w-[220px] flex-1 snap-start flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm transition-shadow hover:shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-900 sm:min-w-0"
-            >
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
-                  <c.icon className="h-3.5 w-3.5 text-gray-400" />
-                  {c.label}
-                </span>
-              </div>
-              <div className="mt-3 flex items-end justify-between gap-2">
-                <p className="text-2xl font-bold tabular-nums text-gray-900">{c.value}</p>
-                <Sparkline values={c.spark} />
-              </div>
-              <div className="mt-2">
-                {c.delta.neutral ? (
-                  <span className="text-[11px] font-medium text-gray-400">vs yesterday</span>
-                ) : (
-                  <span
-                    className={`text-[11px] font-semibold ${positive ? 'text-emerald-600' : 'text-red-600'}`}
-                  >
-                    {positive ? '▲' : '▼'} {c.delta.label}{' '}
-                    <span className="font-medium text-gray-400">vs yesterday</span>
-                  </span>
-                )}
-              </div>
-            </div>
+              label={c.label}
+              value={c.value}
+              delta={c.delta.neutral ? '' : c.delta.label}
+              positive={positive}
+              hint={c.delta.neutral ? 'live now' : 'vs yesterday'}
+              icon={c.icon}
+            />
           );
         })}
       </div>
 
-      {/* Middle tier */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        {/* Left 2/3 */}
-        <div className="flex flex-col gap-4 lg:col-span-2">
-          <Panel title="Live Sales" subtitle="Revenue by hour — today vs yesterday" icon={DollarSign} bodyClass="p-4">
-            <div className="h-[260px] w-full">
-              {!hasSalesData ? (
-                <EmptyState label="No sales punched yet today" icon={DollarSign} />
-              ) : (
-                <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-                  <AreaChart data={salesSeries} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="liveSalesFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#404040" stopOpacity={0.18} />
-                        <stop offset="100%" stopColor="#404040" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
-                    <XAxis dataKey="hour" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} interval={2} dy={4} />
-                    <YAxis
-                      tick={AXIS_TICK}
-                      axisLine={false}
-                      tickLine={false}
-                      width={48}
-                      tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
-                    />
-                    <Tooltip cursor={{ stroke: '#a3a3a3', strokeWidth: 1, strokeDasharray: '4 4' }} content={<SalesTooltip />} />
-                    <Area
-                      type="monotone"
-                      dataKey="yesterday"
-                      stroke="#a3a3a3"
-                      strokeWidth={1.5}
-                      strokeDasharray="4 3"
-                      fill="none"
-                      dot={false}
-                      isAnimationActive={false}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="today"
-                      stroke="#111111"
-                      strokeWidth={2.5}
-                      fill="url(#liveSalesFill)"
-                      connectNulls
-                      dot={(p: Record<string, unknown>) => (
-                        <CurrentHourDot key={`d-${p.index}`} {...p} currentHour={currentHour} />
-                      )}
-                      activeDot={{ r: 4, fill: '#111', stroke: '#fff', strokeWidth: 2 }}
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              )}
-            </div>
-          </Panel>
-
-          <Panel title="Recent Orders" subtitle="Live pipeline — newest first" icon={ShoppingBag}>
-            {pipeline.length === 0 ? (
-              <EmptyState label="No orders yet — punch one on the POS" icon={ShoppingBag} />
+      {/* Bento grid — ONE 12-column grid, asymmetric rows on purpose
+          (8/4 → 4/5/3 → 3/6/3 → 4/4/4): the varied spans are what make it
+          read designed rather than tiled. Every panel in a row shares the
+          same height via xl:h-[…] and fills it (flex-1 + min-h-0). */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12">
+        <Panel
+          title="Sales by hour"
+          className="xl:col-span-8 xl:h-[352px]"
+          bodyClass="flex min-h-0 flex-col p-3 xl:px-5 xl:pb-5"
+          headerRight={
+            <span className="flex items-center gap-3 text-[11px] font-medium text-gray-500">
+              <span className="flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ background: ACCENT }} />
+                Today
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ background: NEUTRAL_SERIES }} />
+                Yesterday
+              </span>
+            </span>
+          }
+        >
+          <div className="h-[260px] min-h-0 w-full px-2 pb-1 xl:h-auto xl:flex-1 xl:px-0 xl:pb-0">
+            {!hasSalesData ? (
+              <EmptyState label="No sales punched yet today" icon={DollarSign} />
             ) : (
-              <ul className="max-h-[420px] divide-y divide-gray-100 overflow-y-auto">
-                {pipeline.map((o) => {
-                  const id = `${o.orderNumber}-${orderTime(o)}`;
-                  const Icon = TYPE_ICON[o.orderType];
-                  const summary = o.items[0]
-                    ? `${o.items[0].name}${o.items.length > 1 ? ` +${o.items.length - 1} more` : ''}`
-                    : 'No items';
-                  const canManage = o.status !== 'CANCELLED';
-                  return (
-                    <li
-                      key={id}
-                      className={`group flex items-center justify-between gap-3 px-4 py-2.5 transition-colors duration-[3000ms] ${
-                        flashIds.has(id) ? 'bg-gray-100' : 'bg-transparent'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-gray-600">
-                          <Icon className="h-4 w-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="flex items-center gap-1.5 text-sm font-bold text-gray-900">
-                            {orderLabel(o)}
-                            <span className="rounded bg-gray-900 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                              #{o.tokenNumber}
-                            </span>
-                          </p>
-                          <p className="truncate text-[11px] text-gray-500">
-                            {TYPE_LABEL[o.orderType]} · {summary}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-3">
-                        {/* Hover actions */}
-                        <div className="hidden items-center gap-1 group-hover:flex">
-                          <IconBtn label="View" onClick={() => setViewOrder(o)}>
-                            <Eye className="h-3.5 w-3.5" />
-                          </IconBtn>
-                          <IconBtn label="Print" onClick={printReceipt}>
-                            <Printer className="h-3.5 w-3.5" />
-                          </IconBtn>
-                          {canManage && (
-                            <>
-                              <IconBtn label="Reverse" onClick={() => setConfirm({ order: o, kind: 'reverse' })}>
-                                <Undo2 className="h-3.5 w-3.5" />
-                              </IconBtn>
-                              <IconBtn label="Refund" onClick={() => setConfirm({ order: o, kind: 'refund' })}>
-                                <RotateCcw className="h-3.5 w-3.5" />
-                              </IconBtn>
-                            </>
-                          )}
-                        </div>
-                        <div className="text-right">
-                          <p className="text-sm font-bold tabular-nums text-gray-900">{money(o.total || 0)}</p>
-                          <p className="text-[10px] text-gray-400">{METHOD_LABEL[o.paymentMethod]}</p>
-                        </div>
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${STATUS_BADGE[o.status] ?? 'bg-gray-100 text-gray-600'}`}>
-                          {o.status}
-                        </span>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                <AreaChart data={salesSeries} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="liveSalesFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={ACCENT} stopOpacity={0.18} />
+                      <stop offset="60%" stopColor={ACCENT} stopOpacity={0.04} />
+                      <stop offset="100%" stopColor={ACCENT} stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid {...GRID} />
+                  <XAxis
+                    dataKey="hour"
+                    tick={TICK}
+                    axisLine={false}
+                    tickLine={false}
+                    interval={2}
+                    dy={6}
+                    tickMargin={4}
+                  />
+                  <YAxis
+                    tick={TICK}
+                    axisLine={false}
+                    tickLine={false}
+                    width={44}
+                    tickMargin={6}
+                    tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
+                  />
+                  <Tooltip cursor={CURSOR_LINE} content={<SalesTooltip />} />
+                  {/* Comparison series: same shape, quieter neutral stroke — no dashes. */}
+                  <Area
+                    type="monotone"
+                    dataKey="yesterday"
+                    stroke={NEUTRAL_SERIES}
+                    strokeWidth={1.5}
+                    fill="none"
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="today"
+                    stroke={ACCENT}
+                    strokeWidth={2.5}
+                    fill="url(#liveSalesFill)"
+                    connectNulls
+                    dot={(p: Record<string, unknown>) => (
+                      <CurrentHourDot key={`d-${p.index}`} {...p} currentHour={currentHour} />
+                    )}
+                    activeDot={{ r: 4, fill: ACCENT, stroke: '#fff', strokeWidth: 2 }}
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
             )}
-          </Panel>
-        </div>
+          </div>
+        </Panel>
 
-        {/* Right 1/3 */}
-        <div className="flex flex-col gap-4">
-          <Panel title="Terminals" subtitle="Live station status" icon={Monitor} bodyClass="p-3">
-            <div className="grid grid-cols-1 gap-2">
-              {counters.filter((c) => c.isActive).length === 0 ? (
-                <EmptyState label="No terminals registered" icon={Monitor} />
-              ) : (
-                counters
-                  .filter((c) => c.isActive)
-                  .map((c) => {
-                    const status = deriveTerminalStatus(c, now);
-                    const tone = status === 'In Use' ? 'green' : status === 'Online' ? 'gray' : 'red';
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setDrawerTerminal(c)}
-                        className={`flex items-center justify-between gap-2 rounded-lg border-l-2 py-2 pl-3 pr-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-900 ${
-                          status === 'Offline'
-                            ? 'border-l-red-400 bg-gray-50'
-                            : status === 'In Use'
-                              ? 'border-l-gray-900 bg-white hover:bg-gray-50'
-                              : 'border-l-gray-300 bg-white hover:bg-gray-50'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <p className="flex items-center gap-1.5 text-xs font-bold text-gray-900">
-                            <span className="relative flex h-2 w-2">
-                              {status === 'In Use' && (
-                                <span className={`absolute inline-flex h-full w-full animate-ping rounded-full ${TONE_DOT[tone]} opacity-60`} />
-                              )}
-                              <span className={`relative inline-flex h-2 w-2 rounded-full ${TONE_DOT[tone]}`} />
-                            </span>
-                            {c.name}
-                          </p>
-                          <p className="truncate text-[11px] text-gray-500">
-                            {c.assignedCashier || 'No cashier'} · {terminalActivity(c)}
-                          </p>
-                        </div>
-                        <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" />
-                      </button>
-                    );
-                  })
-              )}
-            </div>
-          </Panel>
-
-          <Panel
-            title="Alerts"
-            subtitle="System & order events"
-            icon={Bell}
-            bodyClass="p-2"
-            headerRight={
-              notifications.some((n) => !n.read) ? (
-                <span className="rounded-full bg-gray-900 px-2 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                  {notifications.filter((n) => !n.read).length}
-                </span>
-              ) : undefined
-            }
-          >
-            {notifications.length === 0 ? (
-              <EmptyState label="No notifications" icon={Bell} />
+        <Panel
+          title="Notifications"
+          className="xl:col-span-4 xl:h-[352px]"
+          bodyClass="flex min-h-0 flex-col p-2"
+          headerRight={
+            notifications.some((n) => !n.read) ? (
+              <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
+                {notifications.filter((n) => !n.read).length} new
+              </span>
             ) : (
-              <ul className="max-h-[240px] divide-y divide-gray-100 overflow-y-auto">
-                {notifications.slice(0, 20).map((n) => (
-                  <li key={n.id} className="flex items-start gap-2.5 px-2 py-2">
-                    <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${TONE_DOT[notifTone(n)]}`} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="truncate text-xs font-bold text-gray-900">{n.title}</p>
-                        <span className="shrink-0 text-[10px] text-gray-400">{relativeTime(n.timestamp)}</span>
+              <span className="text-xs font-medium text-gray-400">All read</span>
+            )
+          }
+        >
+          {notifications.length === 0 ? (
+            <EmptyState label="No notifications" icon={Bell} />
+          ) : (
+            <ul className="min-h-0 divide-y divide-gray-50 overflow-y-auto px-2 pb-1 xl:flex-1">
+              {notifications.slice(0, 20).map((n) => (
+                <li key={n.id} className="flex items-start gap-3 rounded-lg px-2.5 py-2.5 hover:bg-gray-50">
+                  <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${TONE_DOT[notifTone(n)]}`} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="truncate text-xs font-semibold text-gray-900">{n.title}</p>
+                      <span className="shrink-0 text-[11px] tabular-nums text-gray-400">{relativeTime(n.timestamp)}</span>
+                    </div>
+                    <p className="mt-0.5 truncate text-xs text-gray-500">{n.message}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        <Panel
+          title="Last 7 days"
+          className="xl:col-span-4 xl:h-[300px]"
+          bodyClass="flex min-h-0 flex-col p-3 xl:px-5 xl:pb-5"
+          headerRight={<span className="text-xs font-medium text-gray-400">In Rs</span>}
+        >
+          {weekBars.every((d) => d.total === 0) ? (
+            <EmptyState label="No sales in the last 7 days" icon={DollarSign} />
+          ) : (
+            <div className="h-[190px] min-h-0 w-full px-2 pb-1 xl:h-auto xl:flex-1 xl:px-0 xl:pb-0">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                <BarChart data={weekBars} margin={{ top: 10, right: 8, left: 0, bottom: 0 }} barCategoryGap="28%">
+                  <CartesianGrid {...GRID} />
+                  <XAxis dataKey="day" tick={TICK} axisLine={false} tickLine={false} dy={6} tickMargin={4} />
+                  <YAxis
+                    tick={TICK}
+                    axisLine={false}
+                    tickLine={false}
+                    width={44}
+                    tickMargin={6}
+                    tickFormatter={(v: number) => `${(v / 1000).toFixed(0)}k`}
+                  />
+                  <Tooltip cursor={CURSOR_BAND} content={<SalesTooltip />} />
+                  {/* Track behind each bar + rounded caps: the modern bar look. */}
+                  <Bar
+                    dataKey="total"
+                    radius={[6, 6, 0, 0]}
+                    background={{ fill: TRACK, radius: 6 }}
+                    animationDuration={700}
+                  >
+                    {weekBars.map((d) => (
+                      <Cell key={d.day} fill={d.isToday ? ACCENT : NEUTRAL_SERIES} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Panel>
+
+        <Panel
+          title="Live order queue"
+          className="xl:col-span-5 xl:h-[300px]"
+          bodyClass="flex min-h-0 flex-col"
+          headerRight={<span className="text-xs font-medium text-gray-400">{pipeline.length} recent</span>}
+        >
+          {pipeline.length === 0 ? (
+            <EmptyState label="No orders yet — punch one on the POS" icon={ShoppingBag} />
+          ) : (
+            <ul className="min-h-0 divide-y divide-gray-50 overflow-y-auto xl:flex-1">
+              {pipeline.map((o) => {
+                const id = `${o.orderNumber}-${orderTime(o)}`;
+                const Icon = TYPE_ICON[o.orderType];
+                const summary = o.items[0]
+                  ? `${o.items[0].name}${o.items.length > 1 ? ` +${o.items.length - 1} more` : ''}`
+                  : 'No items';
+                const canManage = o.status !== 'CANCELLED';
+                const tone =
+                  o.status === 'PAID' || o.status === 'CANCELLED'
+                    ? 'gray'
+                    : ticketTone(now - orderTime(o));
+                return (
+                  <li
+                    key={id}
+                    className={`group flex items-center justify-between gap-3 px-5 py-3 transition-colors duration-500 ${flashIds.has(id) ? 'bg-blue-50/60' : 'hover:bg-gray-50'
+                      }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gray-50 text-gray-500">
+                        <Icon className="h-4 w-4" />
+                        <span
+                          className={`absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white ${TONE_DOT[tone]}`}
+                        />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 text-sm font-semibold text-gray-900">
+                          {orderLabel(o)}
+                          <span className="rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-gray-600">
+                            #{o.tokenNumber}
+                          </span>
+                          <span className={`ml-auto rounded-full px-2 py-0.5 text-[10px] font-semibold ${TONE_PILL[tone]}`}>
+                            {AGE_LABEL[tone]}
+                            {tone !== 'gray' && ` · ${fmtAge(now - orderTime(o))}`}
+                          </span>
+                        </p>
+                        <p className="truncate text-[11px] text-gray-500">
+                          {TYPE_LABEL[o.orderType]} · {summary}
+                        </p>
                       </div>
-                      <p className="truncate text-[11px] text-gray-500">{n.message}</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3">
+                      {/* Hover actions */}
+                      <div className="hidden items-center gap-1 group-hover:flex">
+                        <IconBtn label="View" onClick={() => setViewOrder(o)}>
+                          <Eye className="h-3.5 w-3.5" />
+                        </IconBtn>
+                        <IconBtn label="Print" onClick={printReceipt}>
+                          <Printer className="h-3.5 w-3.5" />
+                        </IconBtn>
+                        {canManage && (
+                          <>
+                            <IconBtn label="Reverse" onClick={() => setConfirm({ order: o, kind: 'reverse' })}>
+                              <Undo2 className="h-3.5 w-3.5" />
+                            </IconBtn>
+                            <IconBtn label="Refund" onClick={() => setConfirm({ order: o, kind: 'refund' })}>
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            </IconBtn>
+                          </>
+                        )}
+                      </div>
+                      <div className="text-right">
+                        <p className="text-sm font-bold tabular-nums text-gray-900">{money(o.total || 0)}</p>
+                        <p className="text-[10px] text-gray-400">{METHOD_LABEL[o.paymentMethod]}</p>
+                      </div>
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${STATUS_BADGE[o.status] ?? 'bg-gray-100 text-gray-600'}`}>
+                        {o.status}
+                      </span>
                     </div>
                   </li>
-                ))}
-              </ul>
-            )}
-          </Panel>
-        </div>
-      </div>
+                );
+              })}
+            </ul>
+          )}
+        </Panel>
 
-      {/* Bottom tier */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* Top sellers / channel / category — operator grid children */}
         <Panel
-          title="Top Products"
-          subtitle={selectedCat ? `Filtered: ${selectedCat}` : 'Best sellers by units'}
-          icon={Package}
-          bodyClass="p-4"
-          headerRight={
-            <RangeToggle value={breakdownRange} onChange={setBreakdownRange} />
-          }
+          title="Top Sellers"
+          subtitle={selectedCat ? `Filtered: ${selectedCat}` : undefined}
+          className="xl:col-span-3 xl:h-[300px]"
+          bodyClass="flex min-h-0 flex-col p-5"
+          headerRight={<RangeToggle value={breakdownRange} onChange={setBreakdownRange} />}
         >
           {topProducts.length === 0 ? (
             <EmptyState label="No product sales in range" icon={Package} />
           ) : (
-            <ul className="flex flex-col gap-2.5">
+            <ul className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
               {topProducts.map((p) => (
                 <li key={p.name} className="flex items-center gap-3">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-gray-100 text-gray-400">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-50 text-gray-400">
                     <Package className="h-4 w-4" />
                   </span>
                   <div className="min-w-0 flex-1">
@@ -927,11 +1161,11 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
                       <span className="truncate font-semibold text-gray-900">{p.name}</span>
                       <span className="shrink-0 tabular-nums text-gray-500">{money(p.revenue)}</span>
                     </div>
-                    <div className="mt-1 flex items-center gap-2">
-                      <div className="h-2 flex-1 overflow-hidden rounded-full bg-gray-100">
-                        <div className="h-full rounded-full bg-gray-700" style={{ width: `${(p.qty / topMaxQty) * 100}%` }} />
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-gray-100">
+                        <div className="h-full rounded-full bg-blue-500" style={{ width: `${(p.qty / topMaxQty) * 100}%` }} />
                       </div>
-                      <span className="w-12 shrink-0 text-right text-[10px] tabular-nums text-gray-400">{p.qty} u</span>
+                      <span className="w-10 shrink-0 text-right text-[11px] tabular-nums text-gray-400">{p.qty}</span>
                     </div>
                   </div>
                 </li>
@@ -940,103 +1174,269 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
           )}
         </Panel>
 
-        <Panel title="Category Mix" subtitle="Revenue share — click a slice to filter" icon={Percent} bodyClass="p-4">
-          {categoryData.length === 0 ? (
-            <EmptyState label="No category sales in range" icon={Percent} />
+        <Panel
+          title="Order channel"
+          className="xl:col-span-3 xl:h-[300px]"
+          bodyClass="flex min-h-0 flex-col p-5"
+          headerRight={<span className="text-xs font-medium text-gray-400">Today</span>}
+        >
+          {live.length === 0 ? (
+            <EmptyState label="No orders yet" icon={ShoppingBag} />
           ) : (
-            <div className="flex h-[240px] w-full items-center">
-              <div className="relative h-full flex-1">
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1">
+              <div className="relative h-[132px] w-[132px] shrink-0">
                 <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
                   <PieChart>
                     <Pie
-                      data={categoryData}
-                      dataKey="value"
-                      nameKey="name"
-                      innerRadius={62}
-                      outerRadius={92}
-                      paddingAngle={2}
-                      stroke="#fff"
-                      strokeWidth={2}
-                      onClick={(_, i) => {
-                        const name = categoryData[i]?.name;
-                        setSelectedCat((prev) => (prev === name ? null : name));
-                      }}
+                      data={channelSplit}
+                      dataKey="count"
+                      nameKey="label"
+                      innerRadius="72%"
+                      outerRadius="100%"
+                      paddingAngle={3}
+                      cornerRadius={6}
+                      strokeWidth={0}
+                      animationDuration={700}
                     >
-                      {categoryData.map((entry, i) => (
-                        <Cell
-                          key={entry.name}
-                          fill={CHART_SERIES[i % CHART_SERIES.length]}
-                          opacity={selectedCat && selectedCat !== entry.name ? 0.35 : 1}
-                          className="cursor-pointer outline-none"
-                        />
+                      {channelSplit.map((c) => (
+                        <Cell key={c.type} fill={CHANNEL_COLOR[c.type]} />
                       ))}
                     </Pie>
-                    <Tooltip content={<CategoryTooltip total={categoryTotal} />} />
+                    <Tooltip content={<ChannelTooltip total={live.length} />} />
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-[10px] font-medium uppercase tracking-wide text-gray-400">Total</span>
-                  <span className="text-lg font-bold tabular-nums text-gray-900">{currency(categoryTotal)}</span>
+                  <p className="text-xl font-bold tabular-nums text-gray-900">{live.length}</p>
+                  <p className="text-[10px] font-medium text-gray-400">orders</p>
                 </div>
               </div>
-              <ul className="flex w-32 shrink-0 flex-col gap-1.5">
-                {categoryData.slice(0, 7).map((c, i) => (
-                  <li key={c.name}>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedCat((prev) => (prev === c.name ? null : c.name))}
-                      className={`flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] transition-colors hover:bg-gray-50 ${
-                        selectedCat && selectedCat !== c.name ? 'opacity-40' : ''
-                      }`}
-                    >
-                      <span className="h-2.5 w-2.5 shrink-0 rounded-[3px]" style={{ backgroundColor: CHART_SERIES[i % CHART_SERIES.length] }} />
-                      <span className="truncate text-gray-700">{c.name}</span>
-                    </button>
+              <ul className="w-full max-w-[230px] space-y-1.5 pt-2">
+                {channelSplit.map((c) => (
+                  <li key={c.type} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="flex min-w-0 items-center gap-2 text-gray-600">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ background: CHANNEL_COLOR[c.type] }}
+                      />
+                      <span className="truncate font-medium">{c.label}</span>
+                    </span>
+                    <span className="shrink-0 tabular-nums">
+                      <span className="font-semibold text-gray-900">{c.count}</span>
+                      <span className="text-gray-400"> · {c.pct}%</span>
+                    </span>
                   </li>
                 ))}
               </ul>
             </div>
           )}
         </Panel>
-      </div>
 
-      {/* Held orders quick-access strip */}
-      <Panel title="Held Orders" subtitle="Parked tickets — resume to the till" icon={PauseCircle} bodyClass="p-4">
-        {heldOrders.length === 0 ? (
-          <div className="flex items-center justify-center gap-2 py-6 text-center">
-            <CheckCircle2 className="h-5 w-5 text-emerald-500" />
-            <p className="text-sm font-medium text-gray-500">All caught up — no held orders</p>
-          </div>
-        ) : (
-          <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {heldOrders.map((h) => {
-              const heldAt = (h.heldAt as number) || h.createdAt || Date.now();
-              return (
-                <div key={h.id} className="flex min-w-[220px] snap-start flex-col gap-2 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-gray-900">{h.invoiceLabel}</span>
-                    <span className="text-[10px] text-gray-400">{relativeTime(heldAt)}</span>
+        <Panel
+          title="Held tickets"
+          className="xl:col-span-6 xl:h-[300px]"
+          bodyClass="flex min-h-0 flex-col"
+          headerRight={
+            <div className="flex items-center gap-2">
+              {heldBoard.length > 0 && (
+                <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-600">
+                  {heldBoard.length} held
+                </span>
+              )}
+              <PanelLink label="Open" onClick={() => navigate('held-orders')} />
+            </div>
+          }
+        >
+          {heldBoard.length === 0 ? (
+            <EmptyState label="No held tickets — the floor is clear" icon={PauseCircle} />
+          ) : (
+            <ul className="min-h-0 divide-y divide-gray-50 overflow-y-auto xl:flex-1">
+              {heldBoard.map((h) => (
+                <li
+                  key={h.id}
+                  className="group flex items-center justify-between gap-2 px-5 py-3 transition-colors hover:bg-gray-50"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-gray-900">{h.label}</p>
+                    <p className="truncate text-xs text-gray-500">
+                      {h.type} · {h.items} items · {h.who}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-gray-500">
-                    {(h.heldBy as string) || (h.waiterName as string) || 'Cashier'} · {(h.orderItems || []).length} items
-                  </p>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-bold tabular-nums text-gray-900">{money(h.total || 0)}</span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <div className="text-right">
+                      <p className="text-sm font-semibold tabular-nums text-gray-900">
+                        {money(h.total)}
+                      </p>
+                      <p className={`text-[11px] font-semibold tabular-nums ${AGE_TEXT[h.tone]}`}>
+                        {fmtAge(h.ageMs)}
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => resumeHeld(h)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-gray-900 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-900 focus-visible:ring-offset-1"
+                      onClick={() => resumeHeld(h.held)}
+                      title="Resume this ticket on the till"
+                      className="hidden h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-500 shadow-sm transition-colors hover:border-gray-300 hover:text-gray-900 group-hover:flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-900"
                     >
-                      Resume
                       <ChevronRight className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                </div>
-              );
-            })}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        <Panel
+          title="Riders"
+          className="xl:col-span-3 xl:h-[300px]"
+          bodyClass="flex min-h-0 flex-col"
+          headerRight={
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-gray-400">{riderBoard.length} on road</span>
+              <PanelLink label="Delivery" onClick={() => navigate('delivery')} />
+            </div>
+          }
+        >
+          {riderBoard.length === 0 ? (
+            <EmptyState label="No delivery runs in flight" icon={Bike} />
+          ) : (
+            <ul className="min-h-0 divide-y divide-gray-50 overflow-y-auto xl:flex-1">
+              {riderBoard.map((r) => (
+                <li
+                  key={r.name}
+                  className="flex items-center justify-between gap-2 px-5 py-3 transition-colors hover:bg-gray-50"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gray-50 text-gray-500">
+                      <Bike className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-gray-900">{r.name}</p>
+                      <p className="text-xs tabular-nums text-gray-500">
+                        {r.open} open · {money(r.value)}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${TONE_PILL[r.tone]}`}
+                  >
+                    {r.open > 0 ? fmtAge(r.oldest) : 'Clear'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        <Panel
+          title="Floor"
+          className="xl:col-span-4 xl:h-[300px]"
+          bodyClass="flex min-h-0 flex-col"
+          headerRight={<PanelLink label="Tables" onClick={() => navigate('tables')} />}
+        >
+          {floorBoard.length === 0 ? (
+            <EmptyState label="No dine-in tickets open" icon={ConciergeBell} />
+          ) : (
+            <ul className="min-h-0 divide-y divide-gray-50 overflow-y-auto xl:flex-1">
+              {floorBoard.map((w) => (
+                <li key={w.name} className="px-5 py-3 transition-colors hover:bg-gray-50">
+                  <p className="truncate text-sm font-semibold text-gray-900">{w.name}</p>
+                  <p className="text-xs tabular-nums text-gray-500">
+                    {w.open} open · {w.tables} tables · {money(w.value)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-auto flex items-center justify-between gap-2 bg-gray-50/70 px-5 py-3">
+            <span className="text-xs font-medium text-gray-500">Tables live</span>
+            <span className="text-sm font-bold tabular-nums text-gray-900">
+              {floorBoard.reduce((s, w) => s + w.tables, 0)} / {activeTableCount}
+            </span>
           </div>
-        )}
-      </Panel>
+        </Panel>
+
+        <Panel
+          title="Stock alerts"
+          className="xl:col-span-4 xl:h-[300px]"
+          bodyClass="flex min-h-0 flex-col"
+          headerRight={
+            <div className="flex items-center gap-2">
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${stockAlertCount > 0 ? 'bg-red-50 text-red-700' : 'bg-gray-100 text-gray-500'
+                  }`}
+              >
+                {stockAlertCount}
+              </span>
+              <PanelLink label="Stock" onClick={() => navigate('stock-levels')} />
+            </div>
+          }
+        >
+          {stockAlerts.length === 0 ? (
+            <EmptyState label="Every line item is in stock" icon={Package} />
+          ) : (
+            <ul className="min-h-0 divide-y divide-gray-50 overflow-y-auto xl:flex-1">
+              {stockAlerts.map((s) => (
+                <li key={s.id} className="px-5 py-3 transition-colors hover:bg-gray-50">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-semibold text-gray-900">{s.name}</span>
+                    <span
+                      className={`shrink-0 text-xs font-semibold tabular-nums ${s.tone === 'red' ? 'text-red-600' : 'text-amber-600'
+                        }`}
+                    >
+                      {s.on} / {s.reorder} {s.unit}
+                    </span>
+                  </div>
+                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-gray-100">
+                    <div
+                      className={`h-full rounded-full ${TONE_BAR[s.tone]}`}
+                      style={{ width: `${Math.max(4, s.pct)}%` }}
+                    />
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-gray-400">{s.sku}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        <Panel
+          title="Customers"
+          className="xl:col-span-4 xl:h-[300px]"
+          bodyClass="flex min-h-0 flex-col p-5"
+          headerRight={<PanelLink label="CRM" onClick={() => navigate('customers')} />}
+        >
+          <div className="grid grid-cols-2 gap-2.5">
+            <MiniStat label="Customers" value={crmBoard.total.toLocaleString()} />
+            <MiniStat label="VIP" value={String(crmBoard.vip)} tone="green" />
+            <MiniStat
+              label="Avg rating"
+              value={crmBoard.avgRating ? crmBoard.avgRating.toFixed(1) : '—'}
+              tone="amber"
+            />
+            <MiniStat label="Open issues" value={String(crmBoard.openComplaints)} tone={crmBoard.tone} />
+          </div>
+          <div className="mt-4 flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-gray-500">
+              <Users className="h-3.5 w-3.5" />
+              Lifetime spend
+            </span>
+            <span className="text-sm font-bold tabular-nums text-gray-900">
+              {currency(crmBoard.spend)}
+            </span>
+          </div>
+          <ul className="mt-2 min-h-0 divide-y divide-gray-50 overflow-y-auto xl:flex-1">
+            {crmBoard.top.map((c) => (
+              <li key={c.id} className="flex items-center justify-between gap-2 py-2">
+                <span className="truncate text-xs font-semibold text-gray-900">{c.name}</span>
+                <span className="shrink-0 text-xs tabular-nums text-gray-500">
+                  {money(c.totalSpent)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+
+      </div>
 
       {/* Floating quick-action cluster */}
       <div className="fixed bottom-6 right-6 z-30 flex flex-col items-end gap-2">
@@ -1171,9 +1571,8 @@ function RangeToggle({
           key={o.id}
           type="button"
           onClick={() => onChange(o.id)}
-          className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-            value === o.id ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
-          }`}
+          className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${value === o.id ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
+            }`}
         >
           {o.label}
         </button>
@@ -1198,12 +1597,35 @@ function CurrentHourDot(props: Record<string, unknown>) {
 
 type SalesPoint = { hour: string; today: number | null; yesterday: number; orders: number; topCat: string };
 
+/** Donut hover card for the order-channel ring. */
+function ChannelTooltip({
+  active,
+  payload,
+  total,
+}: {
+  active?: boolean;
+  payload?: { name?: string; value?: number }[];
+  total: number;
+}) {
+  if (!active || !payload?.length) return null;
+  const e = payload[0];
+  const pct = total ? Math.round(((e.value || 0) / total) * 100) : 0;
+  return (
+    <div className="rounded-lg border border-gray-200/80 bg-white/95 px-3 py-2 shadow-lg backdrop-blur-sm">
+      <p className="text-xs font-bold text-gray-900">{e.name}</p>
+      <p className="text-[11px] tabular-nums text-gray-500">
+        {e.value} orders · {pct}%
+      </p>
+    </div>
+  );
+}
+
 function SalesTooltip({ active, payload, label }: { active?: boolean; payload?: { payload: SalesPoint }[]; label?: string }) {
   if (!active || !payload?.length) return null;
   const p = payload[0].payload;
   return (
     <div className="min-w-[10rem] rounded-lg border border-gray-200/80 bg-white/95 px-3 py-2 shadow-lg backdrop-blur-sm">
-      <p className="mb-1.5 border-b border-gray-100 pb-1.5 text-[11px] font-bold uppercase tracking-wide text-gray-900">{label}</p>
+      <p className="mb-2 text-xs font-bold text-gray-900">{label}</p>
       <div className="flex flex-col gap-1 text-xs">
         <div className="flex items-center justify-between gap-6">
           <span className="text-gray-500">Revenue</span>
@@ -1558,29 +1980,25 @@ function BroadcastModal({
 function DashboardSkeleton(): ReactElement {
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <Shimmer className="h-5 w-40" />
-        <Shimmer className="h-8 w-40" />
-      </div>
-      <div className="flex gap-3 overflow-hidden">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <Shimmer key={i} className="h-28 flex-1" />
+      {/* KPI strip — 7 tiles, matching the live layout */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-7">
+        {Array.from({ length: 7 }).map((_, i) => (
+          <Shimmer key={i} className="h-[104px]" />
         ))}
       </div>
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="flex flex-col gap-4 lg:col-span-2">
-          <Shimmer className="h-[324px] w-full" />
-          <Shimmer className="h-[300px] w-full" />
-        </div>
-        <div className="flex flex-col gap-4">
-          <Shimmer className="h-[220px] w-full" />
-          <Shimmer className="h-[220px] w-full" />
-        </div>
+      {/* Hero row: sales chart (8) + notifications rail (4) */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12">
+        <Shimmer className="h-[260px] md:col-span-2 xl:col-span-8 xl:h-[352px]" />
+        <Shimmer className="h-[260px] md:col-span-2 xl:col-span-4 xl:h-[352px]" />
       </div>
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Shimmer className="h-[300px] w-full" />
-        <Shimmer className="h-[300px] w-full" />
-      </div>
+      {/* Three uniform 3-up bands */}
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12">
+          <Shimmer className="h-[260px] xl:col-span-4 xl:h-[300px]" />
+          <Shimmer className="h-[260px] xl:col-span-4 xl:h-[300px]" />
+          <Shimmer className="h-[260px] md:col-span-2 xl:col-span-4 xl:h-[300px]" />
+        </div>
+      ))}
     </div>
   );
 }

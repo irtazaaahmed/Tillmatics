@@ -6,7 +6,7 @@
 // same: options grow as the system ages (Today → Yesterday → a live rolling
 // "Last N Days" that locks at each checkpoint 7/30/60/90), and no filters are
 // shown for days that don't have data yet.
-import { generateDateFilters } from '@/components/report-ui';
+import { generateDateFilters } from '@/components/reports/report-ui';
 
 export type RangeId = string;
 

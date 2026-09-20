@@ -35,7 +35,7 @@ import {
   TOOLTIP_CURSOR,
   TOOLTIP_LINE_CURSOR,
   renderLegend,
-} from '@/components/chart-ui';
+} from '@/components/reports/chart-ui';
 
 /* ------------------------------- Helpers ------------------------------- */
 
@@ -73,8 +73,8 @@ const currency = (n: number) => {
 
 // Date-filter definitions are generated dynamically in report-ui and re-exported
 // here so the existing admin filter and every report share one source of truth.
-import { PERIODS, PERIOD_FACTOR, generateDateFilters, CHECKPOINTS } from '@/components/report-ui';
-import type { PeriodId, PeriodOption, PeriodType } from '@/components/report-ui';
+import { PERIODS, PERIOD_FACTOR, generateDateFilters, CHECKPOINTS } from '@/components/reports/report-ui';
+import type { PeriodId, PeriodOption, PeriodType } from '@/components/reports/report-ui';
 export { PERIODS, PERIOD_FACTOR, generateDateFilters, CHECKPOINTS };
 export type { PeriodId, PeriodOption, PeriodType };
 
@@ -197,11 +197,13 @@ export default function SalesReport({ period = '7d' }: { period?: PeriodId }) {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
       {/* KPI cards */}
       <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         {kpiCards.map((card) => (
           <StatCard key={card.label} {...card} />
         ))}
+      </div>
       </div>
 
       {/* Revenue trend */}

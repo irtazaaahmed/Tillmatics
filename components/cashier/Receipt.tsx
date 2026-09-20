@@ -1,6 +1,6 @@
 import React, { memo, useState, useEffect } from 'react';
 import { CompletedOrder } from '@/types/cashier';
-import { ReceiptPaymentDisplay } from '@/components/ReceiptPaymentDisplay';
+import { ReceiptPaymentDisplay } from '@/components/cashier/ReceiptPaymentDisplay';
 import { ReceiptUpdateService, ReceiptUpdateConfig } from '@/services/receiptUpdateService';
 
 interface ReceiptProps {

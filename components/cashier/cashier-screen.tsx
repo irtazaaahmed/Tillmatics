@@ -7,7 +7,7 @@ import { Toaster, sileo } from 'sileo';
 import 'sileo/styles.css';
 import Image from 'next/image';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { reverseOrder, refundOrder, canReverseOrder, canRefundOrder, allocateCreditPayment } from '@/services/orderActions';
+import { reverseOrder, refundOrder, canReverseOrder, canRefundOrder } from '@/services/orderActions';
 import { reverseSaleDeduction, recordRefundWastage, previewSaleDeduction, applySaleDeduction, type SaleOrder } from '@/lib/inventory-store';
 import {
   findCustomerByPhone,
@@ -17,9 +17,11 @@ import {
   normalizePhone,
   getCreditTransactions,
   addCreditTransaction,
+  settleCustomerBill,
+  upsertCustomer,
   type Customer as CrmCustomer,
 } from '@/lib/crm-store';
-import { ReceiptPaymentDisplay } from '@/components/ReceiptPaymentDisplay';
+import { ReceiptPaymentDisplay } from '@/components/cashier/ReceiptPaymentDisplay';
 import { ReceiptTemplate } from '@/components/cashier/ReceiptTemplate';
 import { ReceiptUpdateService } from '@/services/receiptUpdateService';
 import { validateOrderBeforePunch, formatValidationErrors } from '@/services/orderValidation';
@@ -120,6 +122,22 @@ interface CashierScreenProps {
   onBackToDashboard?: () => void;
 }
 
+/**
+ * Amount still owed on a ticket. `credit` is authoritative once a ticket has been
+ * through settlement — a credit-ledger payment leaves cash/card/online at 0, so
+ * subtracting tenders alone would report the whole bill as still due. Mirrors
+ * `leftToPay` in operations/order-history.tsx.
+ *
+ * NOTE: `credit: 0` is a real value (Pay Now with no amount), not "no credit
+ * field" — fall through to total-minus-tenders so a plain unpaid bill shows its
+ * true due. Mirrors `leftToPay` in operations/order-history.tsx.
+ */
+function owedOnOrder(o: { total?: number; credit?: number; cash?: number; card?: number; online?: number }): number {
+  if (o.credit != null && o.credit > 0) return o.credit;
+  return Math.max(0, (o.total ?? 0) - ((o.cash ?? 0) + (o.card ?? 0) + (o.online ?? 0)));
+}
+
+
 export default function CashierScreen({ onLogout, onBackToDashboard }: CashierScreenProps) {
   // Dine mode preference hook - persists across sessions
   const { orderType: savedOrderType, updatePreference, resetToDefault, isLoaded } = useDineModePreference();
@@ -185,7 +203,6 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       setSplitCash('');
       setSplitOnline('');
       setSplitCard('');
-      setCreditBalance(0);
     }
   }, [unifiedOrder.orderItems.length]);
   
@@ -544,7 +561,6 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const [splitCash, setSplitCash] = useState('');
   const [splitOnline, setSplitOnline] = useState('');
   const [splitCard, setSplitCard] = useState('');
-  const [creditBalance, setCreditBalance] = useState(0);
   // Invoice numbers and tokens are NOT held in volatile component state (that
   // reset to 1 on every reload and drifted out of sync across tabs). They are
   // derived on demand from the persisted orders via `nextOrderIdentity`:
@@ -564,7 +580,6 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     cash: number;
     online: number;
     card: number;
-    credit: number;
     change: number;
     timestamp: string;
     orderNumber: number;
@@ -594,6 +609,27 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const customerDropdownRef = useRef<HTMLDivElement>(null);
   const [showCustomerDrawer, setShowCustomerDrawer] = useState(false);
   const [drawerCustomer, setDrawerCustomer] = useState<CrmCustomer | null>(null);
+  const [drawerBillAmount, setDrawerBillAmount] = useState('');
+
+  // Settle the drawer customer's WHOLE outstanding bill — the same FIFO +
+  // ledger path the CRM bulk payment and the Order History drawer use, so
+  // orders and the credit ledger always agree wherever the payment is taken.
+  const payDrawerBill = (phone: string, totalOwed: number) => {
+    const amount = parseFloat(drawerBillAmount) || totalOwed;
+    setDrawerBillAmount('');
+    if (!(amount > 0)) return;
+    const cust = findCustomerByPhone(phone) || upsertCustomer({ phone });
+    const { result } = settleCustomerBill({
+      customerId: cust.id,
+      orders: completedOrders,
+      amount,
+      staffName: operatorName || 'Cashier',
+      description: 'Bill payment (Cashier drawer)',
+    });
+    if (result.allocations.length > 0) {
+      setCompletedOrders(result.updatedOrders);
+    }
+  };
 
   const activeCustomerPhone =
     unifiedOrder.orderType === 'dine-in'
@@ -632,44 +668,11 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     // Show suggestions from 3+ chars: user requested that 3 or 4 digits gives autocomplete drop
     const trimmed = phoneVal.trim();
     if (trimmed.length >= 3) {
+      // Suggestions come only from customers that exist in the CRM Customers tab —
+      // phone numbers punched into past orders are no longer suggested.
       const results = searchCustomers(phoneVal);
-      // Also search past completed orders so any saved/punched phone number is suggested
-      const orderMatches: CrmCustomer[] = completedOrders
-        .map((o) => o.customerPhone || (o as any).dineInPhone || (o as any).deliveryPhone || (o as any).takeawayPhone)
-        .filter((p): p is string => Boolean(p && p.trim().length >= 4 && p.toLowerCase().includes(trimmed.toLowerCase())))
-        .filter((p, idx, arr) => arr.indexOf(p) === idx && !results.some((c) => c.phone === p))
-        .map((p, idx) => ({
-          id: 9000 + idx,
-          name: `Customer (...${p.slice(-4)})`,
-          email: '',
-          phone: p,
-          avatar: 'CU',
-          dateOfBirth: null,
-          anniversary: null,
-          address: '',
-          city: '',
-          zipCode: '',
-          segment: 'Regular' as const,
-          totalOrders: 1,
-          totalSpent: 0,
-          averageOrderValue: 0,
-          lastOrderDate: '',
-          lastVisitDate: '',
-          favoriteItems: [],
-          dietaryPreferences: [],
-          allergies: [],
-          creditBalance: 0,
-          creditLimit: 200,
-          loyaltyPoints: 0,
-          referralCount: 0,
-          notes: 'Saved customer',
-          tags: [],
-          createdAt: '',
-          status: 'Active' as const,
-        }));
-      const combined = [...results, ...orderMatches];
-      setCustomerSuggestions(combined.slice(0, 6));
-      setShowCustomerDropdown(combined.length > 0);
+      setCustomerSuggestions(results.slice(0, 6));
+      setShowCustomerDropdown(results.length > 0);
     } else {
       setShowCustomerDropdown(false);
     }
@@ -774,7 +777,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
           console.error('[v0] Stock return skipped on cancel:', error);
         }
       }
-      // Revert customer spend & credit in CRM
+      // Revert customer spend in CRM
       const custPhone = target?.dineInPhone || (target as any)?.deliveryPhone;
       if (custPhone) {
         try {
@@ -782,7 +785,6 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             orderNumber: overdue.orderNumber,
             phone: custPhone,
             total: target?.total || 0,
-            credit: (target as any)?.credit || 0,
             staffName: operatorName,
           });
         } catch (err) {
@@ -1316,8 +1318,13 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       notes: it.notes,
       category: it.category,
     }));
+    // Total udhaar across ALL the customer's orders (negative CRM balance = owed).
+    const billPhone = (order as any).customerPhone || (order as any).dineInPhone || (order as any).deliveryPhone || (order as any).takeawayPhone;
+    const billCust = billPhone ? findCustomerByPhone(billPhone) : undefined;
+    const customerCreditBalance = billCust && billCust.creditBalance < 0 ? Math.abs(billCust.creditBalance) : undefined;
 await directPrintReceipt({
   orderNumber: (order as any).orderNumber,
+  tokenNumber: ((order as any).tokenNumber ?? 0) as number,
   businessDate: (order as any).businessDate,
   items,
   subtotal: (order as any).subtotal,
@@ -1326,8 +1333,9 @@ await directPrintReceipt({
   cash: (order as any).cash,
   online: (order as any).online,
   card: (order as any).card,
-  credit: (order as any).credit,
+  credit: ((order as any).credit ?? 0) as number,
   change: (order as any).change,
+  customerCreditBalance,
   orderType: (order as any).orderType,
   paymentMethod: (order as any).paymentMethod,
   status: (order as any).status,
@@ -1358,6 +1366,8 @@ await directPrintReceipt({
       dealItems: it.dealItems,
       dealComponents: it.dealComponents,
     }));
+    const tokenPhone = (order as any).customerPhone || (order as any).dineInPhone || (order as any).deliveryPhone || (order as any).takeawayPhone;
+    const tokenCust = tokenPhone ? findCustomerByPhone(tokenPhone) : undefined;
     await printCategoryTokens({
       orderNumber: (order as any).orderNumber,
       tokenNumber: (order as any).tokenNumber,
@@ -1371,6 +1381,7 @@ await directPrintReceipt({
       card: (order as any).card,
       credit: (order as any).credit,
       change: (order as any).change,
+      customerCreditBalance: tokenCust && tokenCust.creditBalance < 0 ? Math.abs(tokenCust.creditBalance) : undefined,
       orderType: (order as any).orderType,
       paymentMethod: (order as any).paymentMethod,
       status: (order as any).status,
@@ -1400,7 +1411,7 @@ await directPrintReceipt({
   // touch targets stay at their intended, legible sizes on every screen.
   // COMPONENT_SHRINK renders every component 10% smaller (0.9x) while keeping
   // all layout/proportions otherwise unchanged.
-  const COMPONENT_SHRINK = 0.9;
+  const COMPONENT_SHRINK = 0.81;
   const finalScale = viewportScale * accessScale * COMPONENT_SHRINK;
 
   // Wrapper classes toggled by the accessibility switches. Actual styling lives
@@ -2200,7 +2211,7 @@ await directPrintReceipt({
                     </div>
                     {/* Sub-div: description */}
                   <div className="flex h-[30px]">
-                    <span className="text-[10px] leading-snug text-white/55 line-clamp-2 text-pretty">
+                    <span className="text-[10.1px] leading-snug text-white/55 line-clamp-2 text-pretty">
                         {product.description ?? ''}
                       </span>
                     </div>
@@ -2279,78 +2290,78 @@ await directPrintReceipt({
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">Table Number</label>
-                  <FloatingSelect
-                    value={unifiedOrder.tableNumber || ''}
-                    placeholder="Choose table"
-                    clearLabel="Choose table"
-                    hideCheck
-                    hideChevron
-                    weightless
-                    emptyMessage="No tables configured. Add tables in Admin → Tables."
-                    options={dineInTables.map((table) => {
-                      const isOccupied = heldOrders.some(order => order.tableNumber === table.name);
-                      return {
-                        value: table.name,
-                        label: table.name,
-                        meta: `${table.area} · ${table.seats} seats`,
-                        disabled: isOccupied,
-                        tag: isOccupied ? 'On Hold' : undefined,
-                      };
-                    })}
-                    onChange={(val) => updateOrder({ tableNumber: val })}
-                  />
+                  <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">Customer Phone</label>
+                  <div className="relative">
+                    <input
+                      type="tel"
+                      value={unifiedOrder.dineInPhone || ''}
+                      onChange={(e) => handlePhoneInputChange(e.target.value, 'dine-in')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          const ph = (e.currentTarget.value || '').trim();
+                          if (ph.length >= 3) {
+                            e.preventDefault();
+                            const c = findCustomerByPhone(ph);
+                            if (c) setDrawerCustomer(c);
+                            setShowCustomerDrawer(true);
+                          }
+                        }
+                      }}
+                      onFocus={() => {
+                        if ((unifiedOrder.dineInPhone || '').trim().length >= 3) {
+                          handlePhoneInputChange(unifiedOrder.dineInPhone || '', 'dine-in');
+                        }
+                      }}
+                      placeholder="Enter phone"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors"
+                    />
+                    {showCustomerDropdown && customerSuggestions.length > 0 && (
+                      <div
+                        ref={customerDropdownRef}
+                        className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl"
+                      >
+                        {customerSuggestions.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectCustomer(c, 'dine-in');
+                            }}
+                            onClick={() => handleSelectCustomer(c, 'dine-in')}
+                            className="flex w-full items-center px-3 py-2 text-left text-xs font-bold text-gray-900 transition-colors hover:bg-gray-100 cursor-pointer"
+                          >
+                            {c.phone}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
               <div>
-                <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">Customer Phone</label>
-                <div className="relative">
-                  <input 
-                    type="tel" 
-                    value={unifiedOrder.dineInPhone || ''}
-                    onChange={(e) => handlePhoneInputChange(e.target.value, 'dine-in')}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        const ph = (e.currentTarget.value || '').trim();
-                        if (ph.length >= 3) {
-                          e.preventDefault();
-                          const c = findCustomerByPhone(ph);
-                          if (c) setDrawerCustomer(c);
-                          setShowCustomerDrawer(true);
-                        }
-                      }
-                    }}
-                    onFocus={() => {
-                      if ((unifiedOrder.dineInPhone || '').trim().length >= 3) {
-                        handlePhoneInputChange(unifiedOrder.dineInPhone || '', 'dine-in');
-                      }
-                    }}
-                    placeholder="Enter phone"
-                    className="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors"
-                  />
-                  {showCustomerDropdown && customerSuggestions.length > 0 && (
-                    <div
-                      ref={customerDropdownRef}
-                      className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl"
-                    >
-                      {customerSuggestions.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            handleSelectCustomer(c, 'dine-in');
-                          }}
-                          onClick={() => handleSelectCustomer(c, 'dine-in')}
-                          className="flex w-full items-center px-3 py-2 text-left text-xs font-bold text-gray-900 transition-colors hover:bg-gray-100 cursor-pointer"
-                        >
-                          {c.phone}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">Table Number</label>
+                <FloatingSelect
+                  value={unifiedOrder.tableNumber || ''}
+                  placeholder="Choose table"
+                  clearLabel="Choose table"
+                  hideCheck
+                  hideChevron
+                  weightless
+                  emptyMessage="No tables configured. Add tables in Admin → Tables."
+                  options={dineInTables.map((table) => {
+                    const isOccupied = heldOrders.some(order => order.tableNumber === table.name);
+                    return {
+                      value: table.name,
+                      label: table.name,
+                      meta: `${table.area} · ${table.seats} seats`,
+                      disabled: isOccupied,
+                      tag: isOccupied ? 'On Hold' : undefined,
+                    };
+                  })}
+                  onChange={(val) => updateOrder({ tableNumber: val })}
+                />
               </div>
             </div>
           )}
@@ -2714,12 +2725,6 @@ await directPrintReceipt({
                 <span>GST (0%)</span>
                 <span>Rs 0</span>
               </div>
-              {creditBalance > 0 && (
-                <div className="flex justify-between text-gray-600 font-semibold" style={{ fontSize: '10px' }}>
-                  <span>Credit</span>
-                  <span>Rs {creditBalance.toFixed(2)}</span>
-                </div>
-              )}
               {unifiedOrder.discount && (
                 <div className="flex justify-between text-green-600 font-semibold" style={{ fontSize: '10px' }}>
                   <span>Discount {unifiedOrder.discount.type === 'percentage' ? `(${unifiedOrder.discount.value}%)` : ''}</span>
@@ -2786,7 +2791,6 @@ await directPrintReceipt({
                     setSplitCash('');
                     setSplitOnline('');
                     setSplitCard('');
-                    setCreditBalance(0);
                     setShowPaymentModal(true);
                   }
                 }}
@@ -3318,8 +3322,8 @@ await directPrintReceipt({
       .slice(0, 50);
     return (
       <>
-        <div className="fixed inset-0 bg-black/40 z-[65]" onClick={() => { setShowCustomerDrawer(false); setDrawerCustomer(null); }} />
-        <div className="fixed inset-0 z-[70] flex justify-start" onClick={() => { setShowCustomerDrawer(false); setDrawerCustomer(null); }}>
+        <div className="fixed inset-0 bg-black/40 z-[65]" style={{ zoom: 1 / finalScale }} onClick={() => { setShowCustomerDrawer(false); setDrawerCustomer(null); }} />
+        <div className="fixed inset-0 z-[70] flex justify-start" style={{ zoom: 1 / finalScale }} onClick={() => { setShowCustomerDrawer(false); setDrawerCustomer(null); }}>
           <style>{`
             @keyframes custDrawerSlideIn { from { transform: translateX(-100%); } to { transform: translateX(0); } }
             .cust-drawer-in { animation: custDrawerSlideIn 0.28s ease-out; }
@@ -3394,25 +3398,47 @@ await directPrintReceipt({
                 </div>
               )}
 
-              {/* Confirm Credited Order (Udhaar) from Drawer */}
-              {unifiedOrder.orderItems.length > 0 && total > 0 && (
-                <div className="mt-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowCustomerDrawer(false);
-                      const settleBtn = document.getElementById('btn-confirm-credit-settle');
-                      if (settleBtn) {
-                        (settleBtn as HTMLButtonElement).click();
-                      }
-                    }}
-                    className="w-full py-2.5 px-3 bg-black hover:bg-gray-900 text-white rounded-lg font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5"
-                  >
-                    <span>Confirm Credited Order (Udhaar) • Rs {total.toFixed(0)}</span>
-                  </button>
-                </div>
-              )}
             </div>
+
+            {/* Pay Bill — settles the customer's whole outstanding balance
+                FIFO (oldest orders clear first) and updates the ledger. */}
+            {(() => {
+              // Mirrors the FIFO walker's "owed" rule in lib/crm-store.ts:
+              // credit === 0 (Pay Now without amount) is a plain unpaid bill
+              // the walker skips, so it stays out of this bulk total too —
+              // settle it per-order via its own Pay Now button instead.
+              const totalOwed = custOrders.reduce(
+                (sum, o) =>
+                  (o.status === 'UNPAID' || o.status === 'PARTIAL') && (o as any).credit !== 0
+                    ? sum + owedOnOrder(o)
+                    : sum,
+                0,
+              );
+              if (totalOwed <= 0 || !targetCust.phone) return null;
+              return (
+                <div className="px-4 py-3 border-b bg-gray-50 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      value={drawerBillAmount}
+                      onChange={(e) => setDrawerBillAmount(e.target.value)}
+                      placeholder={`Total owed: Rs ${totalOwed.toFixed(0)}`}
+                      className="flex-1 rounded-lg border-2 border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 outline-none transition-all focus:border-black"
+                    />
+                    <button
+                      onClick={() => payDrawerBill(targetCust.phone, totalOwed)}
+                      className="rounded-lg bg-black px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-gray-900"
+                    >
+                      Pay Bill
+                    </button>
+                  </div>
+                  <p className="mt-1.5 text-[10px] text-gray-500">
+                    Oldest orders clear first; a short payment leaves the newest order partial.
+                    Leave empty to pay the full Rs {totalOwed.toFixed(0)}.
+                  </p>
+                </div>
+              );
+            })()}
 
             {/* Scrollable body */}
             <div className="flex-1 overflow-y-auto cust-drawer-scroll">
@@ -3428,21 +3454,17 @@ await directPrintReceipt({
                     {custOrders.map((o, idx) => {
                       const bp = `BP-${String(o.orderNumber).padStart(5, '0')}`;
                       const typeLabel = o.orderType === 'dine-in' ? 'Dine-In' : o.orderType === 'delivery' ? 'Delivery' : 'Takeaway';
-                      const oCredit = Number((o as any).credit || 0);
-                      // A credit order reads as CREDITED in this ledger drawer's
-                      // Recent Orders list — never the raw UNPAID/PARTIAL ticket
-                      // status (mirrors the history drawer badge rule).
-                      const isCredit =
-                        o.status === 'UNPAID' ||
-                        (oCredit > 0 &&
-                          o.status !== 'PAID' &&
-                          o.status !== 'REVERSED' &&
-                          o.status !== 'REFUNDED' &&
-                          o.status !== 'CANCELLED');
-                      const statusLabel = isCredit ? 'CREDITED' : (o.status || '');
+                      // Unpaid ticket carrying credit reads as CREDITED (blue),
+                      // mirroring the Order History badge rule.
+                      const isCredited =
+                        o.status === 'UNPAID' &&
+                        (((o as any).credit ?? 0) > 0 ||
+                          ((o as any).paidCredit ?? 0) > 0 ||
+                          (o.paymentMethod as string) === 'credit');
+                      const statusLabel = isCredited ? 'CREDITED' : o.status || '';
                       const statusCls = o.status === 'PAID' ? 'text-emerald-600 bg-emerald-50 border-emerald-200'
-                        : isCredit ? 'text-orange-600 bg-orange-50 border-orange-200'
                         : o.status === 'PARTIAL' ? 'text-amber-600 bg-amber-50 border-amber-200'
+                        : isCredited ? 'text-blue-600 bg-blue-50 border-blue-200'
                         : 'text-red-600 bg-red-50 border-red-200';
                       return (
                         <div key={idx} className="rounded-lg border border-gray-100 bg-gray-50/80 px-3 py-2">
@@ -3461,9 +3483,6 @@ await directPrintReceipt({
                               {(o.items as any[]).slice(0, 3).map((it: any) => `${it.quantity}× ${it.name}`).join(', ')}
                               {o.items.length > 3 ? ` +${o.items.length - 3} more` : ''}
                             </p>
-                          )}
-                          {Number((o as any).credit || 0) > 0 && (
-                            <p className="text-[10px] text-red-500 font-semibold mt-0.5">Udhaar (Credited): Rs {Number((o as any).credit).toFixed(2)}</p>
                           )}
                           <p className="text-[9px] text-gray-300 mt-0.5">{o.timestamp || new Date(o.createdAt).toLocaleString()}</p>
                         </div>
@@ -3581,7 +3600,7 @@ await directPrintReceipt({
                       {parseFloat(cashReceived) > total 
                         ? `(Change: Rs ${(parseFloat(cashReceived) - total).toFixed(2)})` 
                         : parseFloat(cashReceived) < total 
-                        ? `(Credit: Rs ${(total - parseFloat(cashReceived)).toFixed(2)})` 
+                        ? `(Remaining: Rs ${(total - parseFloat(cashReceived)).toFixed(2)})` 
                         : ''}
                     </span>
                   )}
@@ -3633,7 +3652,7 @@ await directPrintReceipt({
                         <span className="font-semibold">Rs {paid.toFixed(2)}</span>
                       </div>
                       <div className={`text-[11px] flex justify-between font-bold ${remaining > 0 ? 'text-orange-700' : 'text-green-700'}`}>
-                        <span>{remaining > 0 ? 'Credit' : 'Excess'}</span>
+                        <span>{remaining > 0 ? 'Remaining' : 'Excess'}</span>
                         <span>Rs {Math.abs(remaining).toFixed(2)}</span>
                       </div>
                     </div>
@@ -3744,7 +3763,7 @@ await directPrintReceipt({
 
             {/* Action Buttons */}
             {(() => {
-              const handleSettleOrder = (isCredited: boolean = false) => {
+              const handleSettleOrder = (asCredit = false) => {
                 // Validate order before punching
                 const validationResult = validateOrderBeforePunch(
                   unifiedOrder.orderItems,
@@ -3760,6 +3779,20 @@ await directPrintReceipt({
                 // Block save if validation fails
                 if (!validationResult.isValid) {
                   alert(formatValidationErrors(validationResult.errors));
+                  return;
+                }
+
+                // The credit ledger tracks dues per customer, so a credit sale
+                // without a phone would vanish from the ledger — block it.
+                const activePhone =
+                  activeCustomerPhone ||
+                  (unifiedOrder.orderType === 'dine-in'
+                    ? unifiedOrder.dineInPhone
+                    : unifiedOrder.orderType === 'delivery'
+                    ? unifiedOrder.deliveryPhone
+                    : unifiedOrder.takeawayPhone);
+                if (asCredit && !activePhone) {
+                  alert('Customer phone is required for a credit sale — the Credit Ledger tracks dues per customer.');
                   return;
                 }
 
@@ -3818,37 +3851,23 @@ await directPrintReceipt({
                 let cashAmount = 0;
                 let onlineAmount = 0;
                 let cardAmount = 0;
-                let creditAmount = 0;
                 let changeAmount = 0;
 
-                if (isCredited) {
-                  // Credited button pressed: if partial cash was entered, credit the rest; otherwise full credit
-                  const enteredCash = paymentMethod === 'cash' ? (parseFloat(cashReceived) || 0) : paymentMethod === 'split' ? (parseFloat(splitCash) || 0) : 0;
-                  if (enteredCash > 0 && enteredCash < total) {
-                    cashAmount = enteredCash;
-                    creditAmount = total - enteredCash;
-                  } else {
-                    cashAmount = 0;
-                    creditAmount = total;
-                  }
-                  onlineAmount = 0;
-                  cardAmount = 0;
-                  changeAmount = 0;
-                } else {
+                // Credit sale = Pay Now with nothing received: tender stays 0,
+                // so remaining = total and the order lands UNPAID with credit.
+                if (!asCredit) {
                   cashAmount = paymentMethod === 'cash' ? (parseFloat(cashReceived) || 0) : paymentMethod === 'split' ? (parseFloat(splitCash) || 0) : 0;
                   onlineAmount = paymentMethod === 'online' ? (parseFloat(cashReceived) || 0) : paymentMethod === 'split' ? (parseFloat(splitOnline) || 0) : 0;
                   cardAmount = paymentMethod === 'card' ? (parseFloat(cashReceived) || 0) : paymentMethod === 'split' ? (parseFloat(splitCard) || 0) : 0;
-
-                  const totalPaid = cashAmount + onlineAmount + cardAmount;
-                  const remaining = total - totalPaid;
-                  creditAmount = remaining > 0 ? remaining : 0;
-                  changeAmount = remaining < 0 ? Math.abs(remaining) : 0;
                 }
 
-                if ((creditAmount > 0 || isCredited) && (!activeCustomerPhone || activeCustomerPhone.trim().length < 3)) {
-                  alert('Please enter customer phone before completing a credited order.');
-                  return;
-                }
+                const totalPaid = cashAmount + onlineAmount + cardAmount;
+                const remaining = total - totalPaid;
+                changeAmount = remaining < 0 ? Math.abs(remaining) : 0;
+
+                // Credit button = formal credit sale: credit=remaining, ledger transaction.
+                // Pay Now no amount = plain unpaid bill: credit=0, no transaction.
+                const creditAmount = asCredit && remaining > 0 ? remaining : 0;
 
                 const currentDate = settleBusinessDate;
                 const finalToken = settleToken;
@@ -3860,6 +3879,9 @@ await directPrintReceipt({
                 const completedSnapshot = {
                   businessDate: currentDate,
                   id: deductionOrderId,
+                  // Who punched it: the signed-in operator, read by Live Orders
+                  // and Order History in place of their old invented cashier names.
+                  cashier: operatorName,
                   items: unifiedOrder.orderItems.map(item => ({
                     id: item.id,
                     name: item.name,
@@ -3885,16 +3907,18 @@ await directPrintReceipt({
                   cash: cashAmount,
                   online: onlineAmount,
                   card: cardAmount,
-                  credit: creditAmount,
                   change: changeAmount,
+                  credit: creditAmount,
+                  originalCredit: creditAmount,
+                  paidCredit: 0,
                   timestamp: new Date().toLocaleString(),
                   orderNumber: finalOrderNumber,
                   tokenNumber: finalToken,
                   orderType: unifiedOrder.orderType,
-                  paymentMethod: isCredited && creditAmount === total ? 'cash' : paymentMethod,
-                  status: (creditAmount === 0 && changeAmount >= 0 && (cashAmount + onlineAmount + cardAmount) >= total)
+                  paymentMethod,
+                  status: totalPaid >= total
                     ? 'PAID'
-                    : (cashAmount + onlineAmount + cardAmount === 0)
+                    : totalPaid === 0
                     ? 'UNPAID'
                     : 'PARTIAL',
                   kitchenStatus: 'new' as const,
@@ -3945,13 +3969,12 @@ await directPrintReceipt({
                   console.error('[inventory] applySaleDeduction failed:', err);
                 }
 
-                const activePhone =
-                  unifiedOrder.orderType === 'dine-in'
-                    ? unifiedOrder.dineInPhone
-                    : unifiedOrder.orderType === 'delivery'
-                    ? unifiedOrder.deliveryPhone
-                    : unifiedOrder.takeawayPhone;
-
+                // Record the customer for EVERY sale that carries a phone — not
+                // just credit sales — so the CRM directory, spend stats and
+                // segments track unpaid bills too. The ledger row stays
+                // credit-gated inside recordCustomerOrder (it only writes
+                // "Credit Used" when order.credit > 0), so an unpaid bill gets a
+                // customer record but no ledger entry.
                 if (activePhone) {
                   try {
                     recordCustomerOrder({
@@ -4000,14 +4023,14 @@ await directPrintReceipt({
                 liveDraftRef.current = null;
                 {
                   const typeLabel = unifiedOrder.orderType === 'dine-in' ? 'Dine In' : unifiedOrder.orderType === 'takeaway' ? 'Takeaway' : 'Delivery';
-                  const statusLabel = completedSnapshot.status === 'PAID' ? 'Paid' : completedSnapshot.status === 'UNPAID' ? 'Unpaid' : 'Partial';
-                  const methodLabel = isCredited && creditAmount === total ? 'Credit' : paymentMethod.charAt(0).toUpperCase() + paymentMethod.slice(1);
+                  const isCreditSale = completedSnapshot.status === 'UNPAID' && completedSnapshot.credit > 0;
+                  const statusLabel = completedSnapshot.status === 'PAID' ? 'Paid' : completedSnapshot.status === 'UNPAID' ? (isCreditSale ? 'Credited' : 'Unpaid') : 'Partial';
+                  const methodLabel = isCreditSale ? 'Credit' : paymentMethod.charAt(0).toUpperCase() + paymentMethod.slice(1);
                   const itemCount = unifiedOrder.orderItems.length;
                   let extra = '';
                   if (changeAmount > 0) extra = ` • Refund Rs ${changeAmount.toFixed(0)}`;
-                  else if (creditAmount > 0) extra = ` • Pending Rs ${creditAmount.toFixed(0)}`;
                   const notifType = completedSnapshot.status === 'PAID' ? 'paid' : completedSnapshot.status === 'UNPAID' ? 'unpaid' : 'partial';
-                  const pendingForMeta = completedSnapshot.status === 'PAID' ? 0 : creditAmount;
+                  const pendingForMeta = completedSnapshot.status === 'PAID' ? 0 : Math.max(0, remaining);
                   addNotification(
                     notifType,
                     `${typeLabel} Order • ${statusLabel}`,
@@ -4033,7 +4056,6 @@ await directPrintReceipt({
                 setSplitCash('');
                 setSplitOnline('');
                 setSplitCard('');
-                setCreditBalance(0);
                 setPaymentMethod('cash');
                 setDiscountType('percentage');
                 setDiscountInput('');
@@ -4045,21 +4067,15 @@ await directPrintReceipt({
               return (
                 <div className="flex gap-3 pt-[9px] mb-[9px]">
                   <button 
-                    id="btn-confirm-credit-settle"
                     type="button"
-                    style={{ display: 'none' }}
                     onClick={() => handleSettleOrder(true)}
-                  />
-                  <button 
-                    type="button"
-                    onClick={() => setShowPaymentModal(false)}
                     className="flex-1 py-2.5 px-3 border-2 border-gray-200 hover:border-black rounded-lg font-semibold text-xs transition-all duration-150 text-black hover:bg-gray-50"
                   >
-                    Cancel
+                    Credit
                   </button>
                   <button 
                     type="button"
-                    onClick={() => handleSettleOrder(false)}
+                    onClick={() => handleSettleOrder()}
                     className="flex-1 py-2.5 px-3 bg-black text-white rounded-lg font-semibold text-xs hover:bg-gray-900 transition-all duration-150"
                   >
                     Pay Now
@@ -4601,30 +4617,6 @@ await directPrintReceipt({
                   <div 
                     key={index} 
                     onClick={() => {
-                      // Pressing a CREDITED order in the Order Drawer goes to that
-                      // customer's Credit Ledger (Recent Orders + ledger txns);
-                      // every other order opens its receipt exactly as before.
-                      const hCredit = Number((order as any).credit || 0);
-                      const hCredited =
-                        order.status === 'UNPAID' ||
-                        (hCredit > 0 &&
-                          order.status !== 'PAID' &&
-                          order.status !== 'REVERSED' &&
-                          order.status !== 'REFUNDED' &&
-                          order.status !== 'CANCELLED');
-                      if (hCredited) {
-                        const hPhone =
-                          (order as any).customerPhone ||
-                          (order as any).dineInPhone ||
-                          (order as any).deliveryPhone ||
-                          (order as any).takeawayPhone;
-                        const hCust = hPhone ? findCustomerByPhone(hPhone) : null;
-                        if (hCust) {
-                          setDrawerCustomer(hCust);
-                          setShowCustomerDrawer(true);
-                          return;
-                        }
-                      }
                       setSelectedHistoryOrder(order);
                     }}
                     className="p-3 rounded-lg w-full flex justify-between items-start gap-4 transition-all hover:bg-gray-50 cursor-pointer hover:shadow-md border border-gray-200">
@@ -4633,10 +4625,7 @@ await directPrintReceipt({
                         <div className="flex items-center gap-2">
                           <p className="font-bold text-gray-900 text-[11px]">BP-{String(order.orderNumber).padStart(5, '0')}</p>
                           {(order.status === 'UNPAID' || order.status === 'PARTIAL') && (() => {
-                            const leftToPay = order.credit ?? Math.max(
-                              0,
-                              order.total - ((order.cash ?? 0) + (order.card ?? 0) + (order.online ?? 0)),
-                            );
+                            const leftToPay = owedOnOrder(order);
                             return (
                               <p className="text-[10px] font-bold text-orange-600 whitespace-nowrap">
                                 (Left: Rs {leftToPay.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
@@ -4687,7 +4676,14 @@ await directPrintReceipt({
                     </span>
                   )}
                   {(() => {
-                    const statusLabel = order.status;
+                    // An unpaid ticket carrying credit reads as CREDITED (blue),
+                    // mirroring the Order History screen's badge rule.
+                    const isCredited =
+                      order.status === 'UNPAID' &&
+                      (((order.credit as number) ?? 0) > 0 ||
+                        ((order.paidCredit as number) ?? 0) > 0 ||
+                        (order.paymentMethod as string) === 'credit');
+                    const statusLabel = isCredited ? 'CREDITED' : order.status;
                     const statusBg =
                       order.status === 'REFUNDED' || order.status === 'CANCELLED'
                         ? 'bg-red-600'
@@ -4695,6 +4691,8 @@ await directPrintReceipt({
                         ? 'bg-green-600'
                         : order.status === 'REVERSED'
                         ? 'bg-orange-600'
+                        : isCredited
+                        ? 'bg-blue-600'
                         : 'bg-yellow-600';
 
                     return (
@@ -4720,7 +4718,11 @@ await directPrintReceipt({
                         <button 
                           onClick={(e) => {
                             e.stopPropagation();
-                            setPaymentHistoryOrder({ ...order, index });
+                            setPaymentHistoryOrder({
+                              ...order,
+                              index,
+                              pending: owedOnOrder(order),
+                            });
                             setShowPaymentHistoryModal(true);
                             setHistoryPaymentAmount('');
                             setHistoryPaymentMethod('cash');
@@ -4740,7 +4742,7 @@ await directPrintReceipt({
                                 // onClick and opens the receipt detail view, which
                                 // hid the fact that the reversal below had failed.
                                 e.stopPropagation();
-                                const result = reverseOrder(order, 'cashier-001');
+                                const result = reverseOrder(order, operatorName);
                                 if (!result.success) {
                                   alert(result.message);
                                   return;
@@ -4756,7 +4758,7 @@ await directPrintReceipt({
                                       console.error('[v0] Stock return skipped on reverse:', error);
                                     }
                                   }
-                                  // Revert customer spend & credit in CRM
+                                  // Revert customer spend in CRM
                                   const custPhone = order.dineInPhone || (order as any).deliveryPhone || (order as any).takeawayPhone || (order as any).customerPhone;
                                   if (custPhone) {
                                     try {
@@ -4764,7 +4766,6 @@ await directPrintReceipt({
                                         orderNumber: order.orderNumber,
                                         phone: custPhone,
                                         total: order.total || 0,
-                                        credit: (order as any).credit || 0,
                                         staffName: operatorName,
                                       });
                                     } catch (err) {
@@ -4853,7 +4854,7 @@ await directPrintReceipt({
                             <button 
                               onClick={async (e) => {
                                 e.stopPropagation();
-                                const result = refundOrder(order, 'cashier-001');
+                                const result = refundOrder(order, operatorName);
                                 if (!result.success) {
                                   alert(result.message);
                                   return;
@@ -4931,7 +4932,7 @@ await directPrintReceipt({
                             </button>
                           </TooltipTrigger>
                           <TooltipContent>
-                            <p>Refund Order (Rs {(order.status === 'PARTIAL' ? order.total - (order.credit || 0) : order.total).toFixed(2)})</p>
+                            <p>Refund Order (Rs {order.total.toFixed(2)})</p>
                           </TooltipContent>
                         </Tooltip>
                       )}
@@ -4969,7 +4970,7 @@ await directPrintReceipt({
               {/* Bill Summary */}
               <div className="bg-white rounded-lg py-2 px-5 text-black text-center mb-4 -mt-2">
                 <p className="text-gray-600 text-[11px] font-semibold tracking-widest mb-1">PENDING AMOUNT</p>
-                <p className="text-xl font-bold">Rs {paymentHistoryOrder.credit.toFixed(2)}</p>
+                <p className="text-xl font-bold">Rs {paymentHistoryOrder.pending.toFixed(2)}</p>
               </div>
 
 
@@ -4996,10 +4997,10 @@ await directPrintReceipt({
                   <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
                   <div className="grid grid-cols-3 gap-2">
                     <button 
-                      onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.credit.toFixed(2))}
+                      onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.pending.toFixed(2))}
                       className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                     >
-                      Rs {paymentHistoryOrder.credit.toFixed(2)}
+                      Rs {paymentHistoryOrder.pending.toFixed(2)}
                     </button>
                     <button 
                       onClick={() => setHistoryPaymentAmount('500')}
@@ -5023,11 +5024,11 @@ await directPrintReceipt({
                   <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2 flex items-center justify-between">
                     <span>AMOUNT TO PAY</span>
                     {historyPaymentAmount && (
-                      <span className={parseFloat(historyPaymentAmount) > paymentHistoryOrder.credit ? 'text-green-600' : parseFloat(historyPaymentAmount) < paymentHistoryOrder.credit ? 'text-red-600' : 'text-gray-600'}>
-                        {parseFloat(historyPaymentAmount) > paymentHistoryOrder.credit 
-                          ? `(Excess: Rs ${(parseFloat(historyPaymentAmount) - paymentHistoryOrder.credit).toFixed(2)})` 
-                          : parseFloat(historyPaymentAmount) < paymentHistoryOrder.credit 
-                          ? `(Remaining: Rs ${(paymentHistoryOrder.credit - parseFloat(historyPaymentAmount)).toFixed(2)})` 
+                      <span className={parseFloat(historyPaymentAmount) > paymentHistoryOrder.pending ? 'text-green-600' : parseFloat(historyPaymentAmount) < paymentHistoryOrder.pending ? 'text-red-600' : 'text-gray-600'}>
+                        {parseFloat(historyPaymentAmount) > paymentHistoryOrder.pending 
+                          ? `(Excess: Rs ${(parseFloat(historyPaymentAmount) - paymentHistoryOrder.pending).toFixed(2)})` 
+                          : parseFloat(historyPaymentAmount) < paymentHistoryOrder.pending 
+                          ? `(Remaining: Rs ${(paymentHistoryOrder.pending - parseFloat(historyPaymentAmount)).toFixed(2)})` 
                           : ''}
                       </span>
                     )}
@@ -5036,7 +5037,7 @@ await directPrintReceipt({
                     type="number"
                     value={historyPaymentAmount}
                     onChange={(e) => setHistoryPaymentAmount(e.target.value)}
-                    placeholder={`Max: ${paymentHistoryOrder.credit.toFixed(2)}`}
+                    placeholder={`Max: ${paymentHistoryOrder.pending.toFixed(2)}`}
                     className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
                   />
                 </div>
@@ -5049,10 +5050,10 @@ await directPrintReceipt({
                     <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
                     <div className="grid grid-cols-3 gap-2">
                       <button 
-                        onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.credit.toFixed(2))}
+                        onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.pending.toFixed(2))}
                         className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                       >
-                        Rs {paymentHistoryOrder.credit.toFixed(2)}
+                        Rs {paymentHistoryOrder.pending.toFixed(2)}
                       </button>
                       <button 
                         onClick={() => setHistoryPaymentAmount('500')}
@@ -5074,7 +5075,7 @@ await directPrintReceipt({
                       type="number"
                       value={historyPaymentAmount}
                       onChange={(e) => setHistoryPaymentAmount(e.target.value)}
-                      placeholder={`Max: ${paymentHistoryOrder.credit.toFixed(2)}`}
+                      placeholder={`Max: ${paymentHistoryOrder.pending.toFixed(2)}`}
                       className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
                     />
                   </div>
@@ -5088,10 +5089,10 @@ await directPrintReceipt({
                     <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
                     <div className="grid grid-cols-3 gap-2">
                       <button 
-                        onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.credit.toFixed(2))}
+                        onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.pending.toFixed(2))}
                         className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                       >
-                        Rs {paymentHistoryOrder.credit.toFixed(2)}
+                        Rs {paymentHistoryOrder.pending.toFixed(2)}
                       </button>
                       <button 
                         onClick={() => setHistoryPaymentAmount('500')}
@@ -5113,7 +5114,7 @@ await directPrintReceipt({
                       type="number"
                       value={historyPaymentAmount}
                       onChange={(e) => setHistoryPaymentAmount(e.target.value)}
-                      placeholder={`Max: ${paymentHistoryOrder.credit.toFixed(2)}`}
+                      placeholder={`Max: ${paymentHistoryOrder.pending.toFixed(2)}`}
                       className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
                     />
                   </div>
@@ -5149,7 +5150,7 @@ await directPrintReceipt({
                     const cash = parseFloat(historySplitCash) || 0;
                     const online = parseFloat(historySplitOnline) || 0;
                     const paid = cash + online;
-                    const remaining = paymentHistoryOrder.credit - paid;
+                    const remaining = paymentHistoryOrder.pending - paid;
                     return (
                       <div className={`p-[11px] rounded-lg border-2 ${remaining > 0 ? 'bg-orange-50 border-orange-200' : 'bg-green-50 border-green-200'}`}>
                         <div className="text-[11px] flex justify-between mb-[7px] text-gray-700">
@@ -5157,7 +5158,7 @@ await directPrintReceipt({
                           <span className="font-semibold">Rs {paid.toFixed(2)}</span>
                         </div>
                         <div className={`text-[11px] flex justify-between font-bold ${remaining > 0 ? 'text-orange-700' : 'text-green-700'}`}>
-                          <span>{remaining > 0 ? 'Credit' : 'Excess'}</span>
+                          <span>{remaining > 0 ? 'Remaining' : 'Excess'}</span>
                           <span>Rs {Math.abs(remaining).toFixed(2)}</span>
                         </div>
                       </div>
@@ -5171,58 +5172,60 @@ await directPrintReceipt({
                 <button
                   type="button"
                   onClick={() => {
+                    // Credit = tag the whole outstanding amount as credited (same
+                    // completion path as Pay Now, but no money tendered): the order
+                    // keeps UNPAID status yet carries credit, so the history card
+                    // shows CREDITED, the Credit History drawer lists it, and a
+                    // "Credit Used" row lands in the CRM ledger. Any amount typed
+                    // into the modal is ignored — Credit always credits the full
+                    // remaining, matching the checkout payment modal's behavior.
+                    const target = completedOrders[paymentHistoryOrder.index];
+                    const pendingOf = paymentHistoryOrder.pending;
+                    if (target && pendingOf > 0) {
+                      const phone =
+                        target.customerPhone ||
+                        (target as any).dineInPhone ||
+                        (target as any).deliveryPhone ||
+                        (target as any).takeawayPhone ||
+                        (target as any).phone ||
+                        (target as any).customer?.phone;
+                      if (!phone) {
+                        alert('Customer phone is required for a credit sale — the Credit Ledger tracks dues per customer.');
+                        return;
+                      }
+                      const cust = findCustomerByPhone(phone) || upsertCustomer({ phone });
+                      // Write the ledger row FIRST — the ticket is only tagged
+                      // CREDITED if the balance actually moved. A rejected write
+                      // (credit limit / blacklisted) must not create order debt
+                      // with no balance behind it.
+                      const creditTxn = cust
+                        ? addCreditTransaction({
+                            customerId: cust.id,
+                            type: 'Credit Used',
+                            amount: pendingOf,
+                            description: `Order #${target.orderNumber} credited from Cashier history`,
+                            orderId: target.orderNumber,
+                            staffName: operatorName,
+                          })
+                        : undefined;
+                      if (!creditTxn) {
+                        alert(`Credit rejected for Order #${target.orderNumber} — check the customer's credit status. The ticket stays as is.`);
+                        return;
+                      }
+                      const updatedOrder = {
+                        ...target,
+                        credit: pendingOf,
+                        originalCredit: (target as any).originalCredit ?? pendingOf,
+                      };
+                      setCompletedOrders(completedOrders.map((o, i) => (i === paymentHistoryOrder.index ? updatedOrder : o)));
+                      setSelectedHistoryOrder(updatedOrder);
+                    }
                     setShowPaymentHistoryModal(false);
                     setPaymentHistoryOrder(null);
                   }}
                   className="flex-1 py-2.5 px-3 border-2 border-gray-200 hover:border-black rounded-lg font-semibold text-xs transition-all duration-150 text-black hover:bg-gray-50"
                 >
-                  Cancel
-                </button>
-                <button
-                  onClick={() => {
-                    // "Credited" marks the ENTIRE pending balance as customer
-                    // credit (udhaar) — nothing is collected now. The ticket
-                    // keeps its credit amount (UNPAID/PARTIAL), so the history
-                    // table and this drawer both render it as CREDITED, then the
-                    // customer's Credit Ledger drawer opens.
-                    const creditedPending = paymentHistoryOrder.credit || 0;
-                    const creditedNext = completedOrders.map((o, i) =>
-                      i === paymentHistoryOrder.index
-                        ? {
-                            ...o,
-                            credit: creditedPending,
-                            originalCredit: (o as any).originalCredit ?? creditedPending,
-                            paidCredit: (o as any).paidCredit ?? 0,
-                          }
-                        : o,
-                    );
-                    setCompletedOrders(creditedNext);
-                    const creditedUpdated = creditedNext[paymentHistoryOrder.index];
-                    setSelectedHistoryOrder(creditedUpdated);
-                    setCreditBalance((creditedUpdated as any).credit ?? 0);
-
-                    const creditPhone =
-                      (creditedUpdated as any).customerPhone ||
-                      (creditedUpdated as any).dineInPhone ||
-                      (creditedUpdated as any).deliveryPhone ||
-                      (creditedUpdated as any).takeawayPhone;
-                    const creditCust = creditPhone ? findCustomerByPhone(creditPhone) : null;
-                    if (creditCust) {
-                      setDrawerCustomer(creditCust);
-                      setShowCustomerDrawer(true);
-                    }
-
-                    setShowPaymentHistoryModal(false);
-                    setPaymentHistoryOrder(null);
-                    setHistoryPaymentAmount('');
-                    setHistorySplitCash('');
-                    setHistorySplitOnline('');
-                    setHistorySplitCard('');
-                  }}
-                  title="Mark the whole pending balance as customer credit (udhaar)"
-                  className="flex-1 py-2.5 px-3 bg-orange-600 hover:bg-orange-700 text-white rounded-lg font-semibold text-xs transition-all duration-150"
-                >
-                  Credited
+                  Credit
                 </button>
                 <button
                   onClick={() => {
@@ -5238,51 +5241,59 @@ await directPrintReceipt({
                       tender.online = onlineAmount;
                       tender.card = cardAmount;
                     } else {
-                      paymentAmount = parseFloat(historyPaymentAmount) || paymentHistoryOrder.credit;
+                      paymentAmount = parseFloat(historyPaymentAmount) || paymentHistoryOrder.pending;
                       if (historyPaymentMethod === 'cash') tender.cash = paymentAmount;
                       else if (historyPaymentMethod === 'card') tender.card = paymentAmount;
                       else if (historyPaymentMethod === 'online') tender.online = paymentAmount;
                     }
 
-                    // FIFO bulk settlement: the opened order takes its own pending
-                    // first, then the remainder pays the customer's OTHER credited
-                    // orders (oldest first). Only fully covered orders flip to
-                    // PAID — a bulk payment never auto-pays an under-covered order.
-                    const phoneOf = (o: PosOrder) =>
-                      (o as any).customerPhone || o.dineInPhone || (o as any).deliveryPhone || (o as any).takeawayPhone;
-                    const nextOrders = allocateCreditPayment(
-                      completedOrders,
-                      (_o, i) => i === paymentHistoryOrder.index,
-                      phoneOf,
-                      paymentAmount,
-                      tender,
-                    );
-                    const updatedOrder = nextOrders[paymentHistoryOrder.index];
+                    // Plain settlement - a payment settles THIS order only.
+                    // Full coverage flips it to PAID; a short payment leaves it
+                    // PARTIAL with the remainder still owed on the ticket.
+                    if (paymentAmount > 0) {
+                      const target = completedOrders[paymentHistoryOrder.index];
+                      const pendingOf = target ? owedOnOrder(target) : 0;
+                      const applied = Math.min(pendingOf, paymentAmount);
 
-                    setCompletedOrders(nextOrders);
-                    setSelectedHistoryOrder(updatedOrder);
-                    setCreditBalance((updatedOrder as any).credit ?? 0);
+                      const nextOrders = completedOrders.map((o, i) => {
+                        if (i !== paymentHistoryOrder.index) return o;
+                        const remaining = pendingOf - applied;
+                        const settled = {
+                          ...o,
+                          status: remaining === 0 ? ('PAID' as const) : ('PARTIAL' as const),
+                          cash: (o.cash ?? 0) + (tender.cash ?? 0),
+                          card: (o.card ?? 0) + (tender.card ?? 0),
+                          online: (o.online ?? 0) + (tender.online ?? 0),
+                          paidCredit: ((o.paidCredit as number) ?? 0) + (o.credit != null ? applied : 0),
+                        };
+                        return o.credit != null ? { ...settled, credit: remaining } : settled;
+                      });
+                      const updatedOrder = nextOrders[paymentHistoryOrder.index];
+                      setCompletedOrders(nextOrders);
+                      setSelectedHistoryOrder(updatedOrder);
 
-                    // Sync credit payment with CRM
-                    const histPhone = (updatedOrder as any).customerPhone || updatedOrder.dineInPhone || (updatedOrder as any).deliveryPhone || (updatedOrder as any).takeawayPhone;
-                    if (histPhone && paymentAmount > 0) {
-                      const histCust = findCustomerByPhone(histPhone);
-                      if (histCust) {
-                        try {
-                          addCreditTransaction({
-                            customerId: histCust.id,
-                            type: 'Payment Received',
-                            amount: paymentAmount,
-                            description: `Payment for Order #BP-${String(updatedOrder.orderNumber).padStart(5, '0')}`,
-                            orderId: updatedOrder.orderNumber,
-                            staffName: operatorName,
-                          });
-                        } catch (e) {
-                          console.error('[crm] addCreditTransaction failed:', e);
+                      // If this ticket had credit, record the payment in CRM ledger
+                      if (target && (target.credit != null && target.credit > 0) && applied > 0) {
+                        const phone = target.customerPhone || (target as any).dineInPhone || (target as any).deliveryPhone || (target as any).takeawayPhone || (target as any).phone || (target as any).customer?.phone;
+                        if (phone) {
+                          const cust = findCustomerByPhone(phone) || upsertCustomer({ phone });
+                          const payTxn = cust
+                            ? addCreditTransaction({
+                                customerId: cust.id,
+                                type: 'Payment Received',
+                                amount: applied,
+                                description: `Order #${target.orderNumber} credit settled in Cashier`,
+                                orderId: target.orderNumber,
+                                staffName: operatorName,
+                              })
+                            : undefined;
+                          if (!payTxn) {
+                            alert(`Payment ledger write rejected for Order #${target.orderNumber} — the ticket is settled but the CRM ledger row was NOT recorded. Check the customer's status.`);
+                          }
                         }
                       }
                     }
-                    
+
                     setShowPaymentHistoryModal(false);
                     setPaymentHistoryOrder(null);
                     setHistoryPaymentAmount('');

@@ -53,7 +53,7 @@ import {
   moneyExact,
   useToast,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 
 const PAYMENT_METHODS: PaymentMethod[] = ['Cash', 'Bank Transfer', 'Cheque', 'Card'];
 
@@ -96,11 +96,13 @@ export default function PaymentsCredit() {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
         <StatCard label="Total Payable" value={money(summary.outstanding)} delta="" positive hint="Owed across suppliers" icon={Wallet} />
         <StatCard label="Credit Utilized" value={`${summary.util}%`} delta="" positive hint="Of total credit limits" icon={CircleDollarSign} />
         <StatCard label="Overdue Suppliers" value={String(summary.overdue)} delta="" positive hint="Past payment terms" icon={Clock} />
         <StatCard label="Total Paid" value={money(summary.paid)} delta="" positive hint="Recorded payments" icon={Banknote} />
+      </div>
       </div>
 
       {alerts.length > 0 && (

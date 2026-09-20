@@ -16,14 +16,14 @@ import {
   AlertTriangle,
   ChevronDown,
 } from 'lucide-react';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 import {
   usePosTablesState,
   usePosHeldOrdersState,
   type PosTable,
   type PosHeldOrder,
 } from '@/lib/pos-store';
-import { formatCurrency } from '@/utils/calculations';
+import { formatCurrency } from '@/lib/calculations';
 
 /*
  * TABLES / FLOOR PLAN SCREEN
@@ -233,6 +233,7 @@ export default function Tables() {
 
 return (
   <div className="flex flex-col flex-1 gap-5">
+    <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
     {/* KPIs */}
     <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
       {kpis.map((c) => (
@@ -333,6 +334,7 @@ return (
             </div>
           )}
         </div>
+      </div>
       </div>
 
 {ordered.length === 0 ? (

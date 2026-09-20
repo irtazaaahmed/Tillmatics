@@ -11,6 +11,7 @@
  */
 
 import { useState, useEffect } from 'react';
+import { actorName } from '@/lib/session-store';
 
 /* ---------------------------------- Types --------------------------------- */
 
@@ -164,82 +165,18 @@ export interface Complaint {
 
 /* ------------------------------- Seed Data -------------------------------- */
 
-const SEED_CUSTOMERS: Customer[] = [
-  { id: 100, name: 'Customer (...4708)', email: 'customer4708@email.com', phone: '03164604708', avatar: 'C4', dateOfBirth: null, anniversary: null, address: 'Main Bazar', city: 'Lahore', zipCode: '54000', segment: 'Regular', totalOrders: 5, totalSpent: 2450.0, averageOrderValue: 490.0, lastOrderDate: '2026-08-10', lastVisitDate: '2026-08-10', favoriteItems: ['Zinger Burger', 'Fries'], dietaryPreferences: [], allergies: [], creditBalance: 0.0, creditLimit: 200.0, loyaltyPoints: 245, referralCount: 0, notes: 'Saved customer', tags: [], createdAt: '2026-08-01', status: 'Active' },
-  { id: 101, name: 'Customer (...4567)', email: 'customer4567@email.com', phone: '03001234567', avatar: 'C5', dateOfBirth: null, anniversary: null, address: 'Gulberg', city: 'Lahore', zipCode: '54000', segment: 'VIP', totalOrders: 12, totalSpent: 6200.0, averageOrderValue: 516.0, lastOrderDate: '2026-08-09', lastVisitDate: '2026-08-09', favoriteItems: ['Pizza', 'Wings'], dietaryPreferences: [], allergies: [], creditBalance: 0.0, creditLimit: 500.0, loyaltyPoints: 620, referralCount: 1, notes: 'Saved customer', tags: [], createdAt: '2026-07-15', status: 'Active' },
-  { id: 1, name: 'John Doe', email: 'john@email.com', phone: '+15550101', avatar: 'JD', dateOfBirth: '1988-08-22', anniversary: null, address: '123 Main St', city: 'New York', zipCode: '10001', segment: 'VIP', totalOrders: 47, totalSpent: 2840.0, averageOrderValue: 60.43, lastOrderDate: '2026-08-08', lastVisitDate: '2026-08-08', favoriteItems: ['Margherita Pizza', 'Tiramisu'], dietaryPreferences: [], allergies: ['Peanuts'], creditBalance: 125.0, creditLimit: 500.0, loyaltyPoints: 2840, referralCount: 3, notes: 'Loyal since 2019', tags: ['Birthday Month'], createdAt: '2019-03-15', status: 'Active' },
-  { id: 2, name: 'Jane Smith', email: 'jane@email.com', phone: '+15550102', avatar: 'JS', dateOfBirth: '1990-02-14', anniversary: '2015-06-10', address: '456 Oak Ave', city: 'New York', zipCode: '10016', segment: 'VIP', totalOrders: 62, totalSpent: 4100.0, averageOrderValue: 66.13, lastOrderDate: '2026-08-07', lastVisitDate: '2026-08-07', favoriteItems: ['Pasta Carbonara', 'Red Wine'], dietaryPreferences: ['Gluten-Free'], allergies: [], creditBalance: 0.0, creditLimit: 500.0, loyaltyPoints: 4100, referralCount: 5, notes: 'Corporate client', tags: ['Corporate'], createdAt: '2020-01-10', status: 'Active' },
-  { id: 3, name: 'Mike Johnson', email: 'mike@email.com', phone: '+15550103', avatar: 'MJ', dateOfBirth: null, anniversary: null, address: '789 Pine Rd', city: 'Brooklyn', zipCode: '11201', segment: 'Regular', totalOrders: 23, totalSpent: 920.0, averageOrderValue: 40.0, lastOrderDate: '2026-08-05', lastVisitDate: '2026-08-05', favoriteItems: ['Burger', 'Fries'], dietaryPreferences: [], allergies: ['Shellfish'], creditBalance: -45.5, creditLimit: 200.0, loyaltyPoints: 920, referralCount: 1, notes: 'Prefers window seating', tags: [], createdAt: '2021-06-20', status: 'Active' },
-  { id: 4, name: 'Sarah Lee', email: 'sarah@email.com', phone: '+15550104', avatar: 'SL', dateOfBirth: '1992-11-30', anniversary: '2018-08-15', address: '321 Elm St', city: 'New York', zipCode: '10021', segment: 'VIP', totalOrders: 38, totalSpent: 2150.0, averageOrderValue: 56.58, lastOrderDate: '2026-08-09', lastVisitDate: '2026-08-09', favoriteItems: ['Caesar Salad', 'Soup'], dietaryPreferences: ['Vegetarian'], allergies: [], creditBalance: 78.0, creditLimit: 300.0, loyaltyPoints: 2150, referralCount: 2, notes: 'Anniversary on Aug 15', tags: ['Anniversary'], createdAt: '2020-11-05', status: 'Active' },
-  { id: 5, name: 'Tom Brown', email: 'tom@email.com', phone: '+15550105', avatar: 'TB', dateOfBirth: null, anniversary: null, address: '555 Maple Dr', city: 'Queens', zipCode: '11101', segment: 'At Risk', totalOrders: 8, totalSpent: 320.0, averageOrderValue: 40.0, lastOrderDate: '2026-07-15', lastVisitDate: '2026-07-15', favoriteItems: ['Steak'], dietaryPreferences: [], allergies: [], creditBalance: 0.0, creditLimit: 100.0, loyaltyPoints: 320, referralCount: 0, notes: "Hasn't visited in 3 weeks", tags: [], createdAt: '2022-03-12', status: 'Active' },
-  { id: 6, name: 'Anna White', email: 'anna@email.com', phone: '+15550106', avatar: 'AW', dateOfBirth: null, anniversary: null, address: '222 Cedar Ln', city: 'New York', zipCode: '10013', segment: 'New', totalOrders: 3, totalSpent: 145.0, averageOrderValue: 48.33, lastOrderDate: '2026-08-09', lastVisitDate: '2026-08-09', favoriteItems: ['Sushi Roll'], dietaryPreferences: [], allergies: [], creditBalance: 25.0, creditLimit: 100.0, loyaltyPoints: 145, referralCount: 0, notes: 'First visit last week', tags: ['New Customer'], createdAt: '2026-08-02', status: 'Active' },
-  { id: 7, name: 'Robert Chen', email: 'robert@email.com', phone: '+15550107', avatar: 'RC', dateOfBirth: null, anniversary: null, address: '444 Birch St', city: 'Brooklyn', zipCode: '11211', segment: 'Regular', totalOrders: 19, totalSpent: 780.0, averageOrderValue: 41.05, lastOrderDate: '2026-08-06', lastVisitDate: '2026-08-06', favoriteItems: ['Chicken Tikka'], dietaryPreferences: [], allergies: [], creditBalance: 0.0, creditLimit: 200.0, loyaltyPoints: 780, referralCount: 1, notes: 'Lives nearby', tags: [], createdAt: '2021-09-18', status: 'Active' },
-  { id: 8, name: 'Maria Garcia', email: 'maria@email.com', phone: '+15550108', avatar: 'MG', dateOfBirth: null, anniversary: null, address: '777 Spruce Ave', city: 'New York', zipCode: '10012', segment: 'Lost', totalOrders: 12, totalSpent: 480.0, averageOrderValue: 40.0, lastOrderDate: '2026-06-20', lastVisitDate: '2026-06-20', favoriteItems: ['Vegan Bowl'], dietaryPreferences: ['Vegan'], allergies: [], creditBalance: 0.0, creditLimit: 100.0, loyaltyPoints: 480, referralCount: 0, notes: 'No visit in 2 months', tags: [], createdAt: '2021-01-25', status: 'Inactive' },
-  { id: 9, name: 'Alex Turner', email: 'alex@email.com', phone: '+15550109', avatar: 'AT', dateOfBirth: null, anniversary: null, address: '888 Willow Rd', city: 'Queens', zipCode: '11106', segment: 'Regular', totalOrders: 15, totalSpent: 650.0, averageOrderValue: 43.33, lastOrderDate: '2026-08-04', lastVisitDate: '2026-08-04', favoriteItems: ['Pepperoni Pizza'], dietaryPreferences: [], allergies: [], creditBalance: -12.0, creditLimit: 150.0, loyaltyPoints: 650, referralCount: 0, notes: 'Student discount eligible', tags: ['Student'], createdAt: '2022-07-30', status: 'Active' },
-  { id: 10, name: 'Nina Patel', email: 'nina@email.com', phone: '+15550110', avatar: 'NP', dateOfBirth: null, anniversary: null, address: '999 Aspen Dr', city: 'New York', zipCode: '10014', segment: 'VIP', totalOrders: 55, totalSpent: 3680.0, averageOrderValue: 66.91, lastOrderDate: '2026-08-08', lastVisitDate: '2026-08-08', favoriteItems: ['Pad Thai', 'Spring Rolls'], dietaryPreferences: [], allergies: ['Dairy'], creditBalance: 200.0, creditLimit: 500.0, loyaltyPoints: 3680, referralCount: 4, notes: 'Family of 4', tags: ['Family'], createdAt: '2019-08-14', status: 'Active' },
-  { id: 11, name: 'Chris Martin', email: 'chris@email.com', phone: '+15550111', avatar: 'CM', dateOfBirth: null, anniversary: null, address: '111 Poplar St', city: 'Brooklyn', zipCode: '11215', segment: 'New', totalOrders: 2, totalSpent: 89.0, averageOrderValue: 44.5, lastOrderDate: '2026-08-01', lastVisitDate: '2026-08-01', favoriteItems: ['Fish & Chips'], dietaryPreferences: [], allergies: [], creditBalance: 0.0, creditLimit: 100.0, loyaltyPoints: 89, referralCount: 0, notes: 'Referred by John Doe', tags: ['Referred'], createdAt: '2026-08-01', status: 'Active' },
-  { id: 12, name: 'Emma Wilson', email: 'emma@email.com', phone: '+15550112', avatar: 'EW', dateOfBirth: null, anniversary: null, address: '333 Hickory Ln', city: 'New York', zipCode: '10023', segment: 'Regular', totalOrders: 28, totalSpent: 1340.0, averageOrderValue: 47.86, lastOrderDate: '2026-08-07', lastVisitDate: '2026-08-07', favoriteItems: ['Cheesecake', 'Coffee'], dietaryPreferences: [], allergies: [], creditBalance: 50.0, creditLimit: 200.0, loyaltyPoints: 1340, referralCount: 2, notes: 'Coffee enthusiast', tags: [], createdAt: '2020-05-22', status: 'Active' },
-  { id: 13, name: 'Daniel Kim', email: 'daniel@email.com', phone: '+15550113', avatar: 'DK', dateOfBirth: null, anniversary: null, address: '666 Redwood Ave', city: 'Queens', zipCode: '11102', segment: 'At Risk', totalOrders: 6, totalSpent: 240.0, averageOrderValue: 40.0, lastOrderDate: '2026-07-20', lastVisitDate: '2026-07-20', favoriteItems: ['Ramen'], dietaryPreferences: [], allergies: [], creditBalance: 0.0, creditLimit: 100.0, loyaltyPoints: 240, referralCount: 0, notes: 'Used to visit weekly', tags: [], createdAt: '2022-11-10', status: 'Active' },
-  { id: 14, name: 'Lisa Wong', email: 'lisa@email.com', phone: '+15550114', avatar: 'LW', dateOfBirth: '1985-12-01', anniversary: null, address: '444 Cypress Dr', city: 'New York', zipCode: '10019', segment: 'VIP', totalOrders: 41, totalSpent: 2580.0, averageOrderValue: 62.93, lastOrderDate: '2026-08-09', lastVisitDate: '2026-08-09', favoriteItems: ['Dim Sum', 'Tea'], dietaryPreferences: [], allergies: [], creditBalance: 150.0, creditLimit: 400.0, loyaltyPoints: 2580, referralCount: 3, notes: 'Celebrates birthdays here', tags: ['Birthday Month', 'Family'], createdAt: '2018-12-03', status: 'Active' },
-  { id: 15, name: 'James Miller', email: 'james@email.com', phone: '+15550115', avatar: 'JM', dateOfBirth: null, anniversary: null, address: '888 Magnolia St', city: 'Brooklyn', zipCode: '11217', segment: 'Lost', totalOrders: 4, totalSpent: 120.0, averageOrderValue: 30.0, lastOrderDate: '2026-05-10', lastVisitDate: '2026-05-10', favoriteItems: [], dietaryPreferences: [], allergies: [], creditBalance: -200.0, creditLimit: 0.0, loyaltyPoints: 120, referralCount: 0, notes: 'Multiple complaints, no payment', tags: [], createdAt: '2023-02-14', status: 'Blacklisted' },
-];
-
-const SEED_SEGMENTS: Segment[] = [
-  { id: 1, name: 'VIP', type: 'VIP', description: 'High-value loyal customers', criteria: 'totalSpent > 2000', customerCount: 5, totalRevenue: 15470, avgOrderValue: 66.91, color: '#7c3aed', autoAssign: true, rules: [{ field: 'totalSpent', operator: '>', value: 2000 }] },
-  { id: 2, name: 'Regular', type: 'Regular', description: 'Consistent repeat customers', criteria: 'totalOrders >= 10 AND totalSpent <= 2000', customerCount: 6, totalRevenue: 5000, avgOrderValue: 44.64, color: '#2563eb', autoAssign: true, rules: [{ field: 'totalOrders', operator: '>=', value: 10 }, { field: 'totalSpent', operator: '<=', value: 2000 }] },
-  { id: 3, name: 'New', type: 'New', description: 'First-time or recent customers', criteria: 'createdAt > 30 days ago', customerCount: 2, totalRevenue: 234, avgOrderValue: 46.42, color: '#10b981', autoAssign: true, rules: [{ field: 'totalOrders', operator: '<', value: 5 }] },
-  { id: 4, name: 'At Risk', type: 'At Risk', description: 'Declining visit frequency', criteria: 'lastOrderDate < 14 days ago AND totalOrders > 5', customerCount: 2, totalRevenue: 560, avgOrderValue: 40.0, color: '#f59e0b', autoAssign: true, rules: [{ field: 'totalOrders', operator: '>', value: 5 }] },
-  { id: 5, name: 'Corporate', type: 'Corporate', description: 'Business clients', criteria: "tags contains 'Corporate'", customerCount: 1, totalRevenue: 4100, avgOrderValue: 66.13, color: '#0891b2', autoAssign: false, rules: [{ field: 'tags', operator: 'contains', value: 'Corporate' }] },
-];
-
-const SEED_CREDIT: CreditTransaction[] = [
-  { id: 1, customerId: 1, date: '2026-08-08', type: 'Credit Added', amount: 100, balanceAfter: 125, description: 'Loyalty top-up', orderId: null, staffName: 'Priya' },
-  { id: 2, customerId: 1, date: '2026-07-30', type: 'Credit Used', amount: -25, balanceAfter: 25, description: 'Applied to order #4821', orderId: 4821, staffName: 'Sam' },
-  { id: 3, customerId: 3, date: '2026-08-05', type: 'Credit Used', amount: -45.5, balanceAfter: -45.5, description: 'Udhaar on dine-in', orderId: 4810, staffName: 'Sam' },
-  { id: 4, customerId: 4, date: '2026-08-09', type: 'Refund Issued', amount: 78, balanceAfter: 78, description: 'Refund for cancelled order', orderId: 4900, staffName: 'Priya' },
-  { id: 5, customerId: 6, date: '2026-08-09', type: 'Credit Added', amount: 25, balanceAfter: 25, description: 'Welcome bonus', orderId: null, staffName: 'Priya' },
-  { id: 6, customerId: 9, date: '2026-08-04', type: 'Credit Used', amount: -12, balanceAfter: -12, description: 'Partial udhaar', orderId: 4805, staffName: 'Sam' },
-  { id: 7, customerId: 10, date: '2026-08-08', type: 'Credit Added', amount: 150, balanceAfter: 200, description: 'Family loyalty reward', orderId: null, staffName: 'Priya' },
-  { id: 8, customerId: 10, date: '2026-08-01', type: 'Payment Received', amount: 50, balanceAfter: 50, description: 'Cash top-up', orderId: null, staffName: 'Aisha' },
-  { id: 9, customerId: 12, date: '2026-08-07', type: 'Credit Added', amount: 50, balanceAfter: 50, description: 'Referral reward', orderId: null, staffName: 'Priya' },
-  { id: 10, customerId: 14, date: '2026-08-09', type: 'Credit Added', amount: 150, balanceAfter: 150, description: 'Birthday credit', orderId: null, staffName: 'Priya' },
-  { id: 11, customerId: 2, date: '2026-08-07', type: 'Payment Received', amount: 200, balanceAfter: 0, description: 'Settled outstanding balance', orderId: null, staffName: 'Aisha' },
-  { id: 12, customerId: 2, date: '2026-07-20', type: 'Credit Used', amount: -200, balanceAfter: -200, description: 'Corporate event tab', orderId: 4700, staffName: 'Sam' },
-  { id: 13, customerId: 3, date: '2026-07-18', type: 'Adjustment', amount: 10, balanceAfter: 0, description: 'Goodwill adjustment', orderId: null, staffName: 'Manager' },
-  { id: 14, customerId: 5, date: '2026-07-15', type: 'Payment Received', amount: 40, balanceAfter: 0, description: 'Cleared balance', orderId: null, staffName: 'Aisha' },
-  { id: 15, customerId: 7, date: '2026-08-06', type: 'Adjustment', amount: 0, balanceAfter: 0, description: 'No change - review', orderId: null, staffName: 'Manager' },
-  { id: 16, customerId: 8, date: '2026-06-20', type: 'Refund Issued', amount: 30, balanceAfter: 30, description: 'Late delivery refund', orderId: 4500, staffName: 'Priya' },
-  { id: 17, customerId: 8, date: '2026-06-25', type: 'Credit Used', amount: -30, balanceAfter: 0, description: 'Applied to next order', orderId: 4510, staffName: 'Sam' },
-  { id: 18, customerId: 1, date: '2026-07-10', type: 'Adjustment', amount: 50, balanceAfter: 50, description: 'Complaint compensation', orderId: null, staffName: 'Manager' },
-  { id: 19, customerId: 4, date: '2026-07-01', type: 'Credit Added', amount: 60, balanceAfter: 0, description: 'Points converted to credit', orderId: null, staffName: 'Priya' },
-  { id: 20, customerId: 15, date: '2026-05-10', type: 'Credit Used', amount: -200, balanceAfter: -200, description: 'Unpaid tab - escalated', orderId: 4200, staffName: 'Sam' },
-];
-
-const SEED_FEEDBACK: Feedback[] = [
-  { id: 1, customerId: 1, customerName: 'John Doe', orderId: '#4821', date: '2026-08-08', rating: 5, category: 'Food Quality', comment: 'The Margherita was perfect as always. Best in the city!', sentiment: 'Positive', isPublic: true, response: 'Thank you John, see you soon!', respondedBy: 'Priya', respondedAt: '2026-08-08', helpful: 12 },
-  { id: 2, customerId: 2, customerName: 'Jane Smith', orderId: '#4815', date: '2026-08-07', rating: 4, category: 'Service', comment: 'Great service but the wait was a little long.', sentiment: 'Positive', isPublic: true, response: null, respondedBy: null, respondedAt: null, helpful: 3 },
-  { id: 3, customerId: 3, customerName: 'Mike Johnson', orderId: '#4810', date: '2026-08-05', rating: 2, category: 'Delivery', comment: 'Food arrived cold and 40 minutes late.', sentiment: 'Negative', isPublic: false, response: null, respondedBy: null, respondedAt: null, helpful: 1 },
-  { id: 4, customerId: 4, customerName: 'Sarah Lee', orderId: '#4900', date: '2026-08-09', rating: 5, category: 'Overall', comment: 'Wonderful anniversary dinner, staff went above and beyond.', sentiment: 'Positive', isPublic: true, response: 'So happy to be part of your celebration!', respondedBy: 'Sam', respondedAt: '2026-08-09', helpful: 8 },
-  { id: 5, customerId: 6, customerName: 'Anna White', orderId: '#4899', date: '2026-08-09', rating: 4, category: 'Ambiance', comment: 'Lovely atmosphere for a first visit.', sentiment: 'Positive', isPublic: true, response: null, respondedBy: null, respondedAt: null, helpful: 2 },
-  { id: 6, customerId: 7, customerName: 'Robert Chen', orderId: '#4806', date: '2026-08-06', rating: 3, category: 'Value', comment: 'Decent but a bit pricey for the portion.', sentiment: 'Neutral', isPublic: false, response: null, respondedBy: null, respondedAt: null, helpful: 0 },
-  { id: 7, customerId: 9, customerName: 'Alex Turner', orderId: '#4805', date: '2026-08-04', rating: 4, category: 'Food Quality', comment: 'Pizza was great, will order again.', sentiment: 'Positive', isPublic: true, response: null, respondedBy: null, respondedAt: null, helpful: 4 },
-  { id: 8, customerId: 10, customerName: 'Nina Patel', orderId: '#4820', date: '2026-08-08', rating: 5, category: 'Service', comment: 'The team remembered our usual order. Amazing!', sentiment: 'Positive', isPublic: true, response: 'You are family to us, Nina!', respondedBy: 'Priya', respondedAt: '2026-08-08', helpful: 15 },
-  { id: 9, customerId: 12, customerName: 'Emma Wilson', orderId: '#4816', date: '2026-08-07', rating: 4, category: 'Overall', comment: 'The cheesecake and coffee combo is unbeatable.', sentiment: 'Positive', isPublic: true, response: null, respondedBy: null, respondedAt: null, helpful: 6 },
-  { id: 10, customerId: 13, customerName: 'Daniel Kim', orderId: '#4750', date: '2026-07-20', rating: 2, category: 'Service', comment: 'Felt ignored, had to ask twice for water.', sentiment: 'Negative', isPublic: false, response: null, respondedBy: null, respondedAt: null, helpful: 0 },
-  { id: 11, customerId: 14, customerName: 'Lisa Wong', orderId: '#4901', date: '2026-08-09', rating: 5, category: 'Food Quality', comment: 'Dim sum was fresh and delicious. Perfect tea pairing.', sentiment: 'Positive', isPublic: true, response: null, respondedBy: null, respondedAt: null, helpful: 9 },
-  { id: 12, customerId: 5, customerName: 'Tom Brown', orderId: '#4600', date: '2026-07-15', rating: 1, category: 'Food Quality', comment: 'Steak was overcooked and dry. Very disappointed.', sentiment: 'Negative', isPublic: false, response: null, respondedBy: null, respondedAt: null, helpful: 2 },
-];
-
-const SEED_COMPLAINTS: Complaint[] = [
-  { id: 1, customerId: 3, customerName: 'Mike Johnson', orderId: '#4810', date: '2026-08-05', category: 'Delivery', priority: 'High', status: 'Open', subject: 'Cold food delivered late', description: 'Order arrived 40 minutes late and completely cold.', assignedTo: 'Priya', resolution: null, resolvedAt: null, compensation: 0, followUpDate: '2026-08-12' },
-  { id: 2, customerId: 5, customerName: 'Tom Brown', orderId: '#4600', date: '2026-07-15', category: 'Food Quality', priority: 'Medium', status: 'Resolved', subject: 'Overcooked steak', description: 'Steak was dry and overcooked, sent back once.', assignedTo: 'Sam', resolution: 'Offered replacement and $20 credit.', resolvedAt: '2026-07-16', compensation: 20, followUpDate: null },
-  { id: 3, customerId: 13, customerName: 'Daniel Kim', orderId: '#4750', date: '2026-07-20', category: 'Service', priority: 'Medium', status: 'In Progress', subject: 'Slow and inattentive service', description: 'Waited a long time for basic requests.', assignedTo: 'Sam', resolution: null, resolvedAt: null, compensation: 0, followUpDate: '2026-08-10' },
-  { id: 4, customerId: 15, customerName: 'James Miller', orderId: '#4200', date: '2026-05-10', category: 'Billing', priority: 'Critical', status: 'Escalated', subject: 'Disputed charge, unpaid tab', description: 'Customer disputes charges and has an unpaid balance.', assignedTo: 'Manager', resolution: null, resolvedAt: null, compensation: 0, followUpDate: '2026-08-15' },
-  { id: 5, customerId: 8, customerName: 'Maria Garcia', orderId: '#4500', date: '2026-06-20', category: 'Delivery', priority: 'Low', status: 'Closed', subject: 'Missing side item', description: 'A side of fries was missing from the order.', assignedTo: 'Priya', resolution: 'Refunded item cost as credit.', resolvedAt: '2026-06-21', compensation: 30, followUpDate: null },
-  { id: 6, customerId: 2, customerName: 'Jane Smith', orderId: '#4700', date: '2026-07-20', category: 'Billing', priority: 'High', status: 'Resolved', subject: 'Double charged for event', description: 'Corporate event was billed twice.', assignedTo: 'Manager', resolution: 'Reversed duplicate charge.', resolvedAt: '2026-07-21', compensation: 0, followUpDate: null },
-  { id: 7, customerId: 7, customerName: 'Robert Chen', orderId: '#4806', date: '2026-08-06', category: 'Hygiene', priority: 'High', status: 'Open', subject: 'Cleanliness concern at table', description: 'Table was not properly cleaned before seating.', assignedTo: null, resolution: null, resolvedAt: null, compensation: 0, followUpDate: '2026-08-11' },
-  { id: 8, customerId: 1, customerName: 'John Doe', orderId: '#4700', date: '2026-07-09', category: 'Other', priority: 'Low', status: 'Resolved', subject: 'Reservation mix-up', description: 'Reserved table was given away briefly.', assignedTo: 'Priya', resolution: 'Apologized and issued $50 goodwill credit.', resolvedAt: '2026-07-10', compensation: 50, followUpDate: null },
-];
+/**
+ * The seed scaffold stays wired into `loadState()` so a fresh install still
+ * flows through the same seeding path as any future import/seed source — but
+ * the seeds themselves are EMPTY. The CRM sub-tabs (Customers, Segments,
+ * Credit Ledger, Feedback, Complaints) render real records only; the demo rows
+ * that used to be defined here have been removed.
+ */
+const SEED_CUSTOMERS: Customer[] = [];
+const SEED_SEGMENTS: Segment[] = [];
+const SEED_CREDIT: CreditTransaction[] = [];
+const SEED_FEEDBACK: Feedback[] = [];
+const SEED_COMPLAINTS: Complaint[] = [];
 
 /* ----------------------------- Store & State ------------------------------ */
 
@@ -252,6 +189,105 @@ interface CrmState {
 }
 
 const STORAGE_KEY = 'bistro_crm_state_v1';
+
+/**
+ * One-time purge marker. A device that used the app before the demo seed was
+ * deleted still holds those rows in `localStorage`, and `loadState()` prefers a
+ * persisted blob over the (now empty) seeds — so the marker below forces the
+ * purge to run exactly once per device. Same pattern as SHIFT_SEED_KEY in
+ * lib/pos-store.ts: a later deliberate deletion is never re-applied on reload.
+ */
+const SEED_MARKER_KEY = 'bistro_crm_seed';
+const SEED_MARKER_VERSION = 'demo-rows-and-segments-purged';
+
+/**
+ * Identities that only ever shipped in the deleted demo seed, matched on the
+ * EXACT email or phone. Deliberately not matched on name: the seed's
+ * `Customer (...4708)` rows share the naming `upsertCustomer` generates for
+ * real walk-ins, so a name pattern would delete real customers.
+ */
+const DEMO_CUSTOMER_EMAILS = new Set([
+  'john@email.com',
+  'jane@email.com',
+  'mike@email.com',
+  'sarah@email.com',
+  'tom@email.com',
+  'anna@email.com',
+  'robert@email.com',
+  'maria@email.com',
+  'alex@email.com',
+  'nina@email.com',
+  'chris@email.com',
+  'emma@email.com',
+  'daniel@email.com',
+  'lisa@email.com',
+  'james@email.com',
+  'customer4708@email.com',
+  'customer4567@email.com',
+]);
+
+const DEMO_CUSTOMER_PHONES = new Set([
+  '+15550101',
+  '+15550102',
+  '+15550103',
+  '+15550104',
+  '+15550105',
+  '+15550106',
+  '+15550107',
+  '+15550108',
+  '+15550109',
+  '+15550110',
+  '+15550111',
+  '+15550112',
+  '+15550113',
+  '+15550114',
+  '+15550115',
+  '03164604708',
+  '03001234567',
+]);
+
+function isDemoCustomer(c: Customer): boolean {
+  return (
+    DEMO_CUSTOMER_EMAILS.has((c.email || '').trim().toLowerCase()) ||
+    DEMO_CUSTOMER_PHONES.has((c.phone || '').trim())
+  );
+}
+
+/**
+ * The five segments that shipped in the deleted demo seed, matched on the
+ * exact name+description pair: a real segment a user later names "VIP" or
+ * "New" carries their own description and must survive the purge.
+ */
+const DEMO_SEGMENT_SIGNS = new Set([
+  'At Risk|Declining visit frequency',
+  'Corporate|Business clients',
+  'New|First-time or recent customers',
+  'Regular|Consistent repeat customers',
+  'VIP|High-value loyal customers',
+]);
+
+function isDemoSegment(s: Segment): boolean {
+  return DEMO_SEGMENT_SIGNS.has(`${s.name}|${s.description}`);
+}
+
+/**
+ * Strip every row that shipped in the deleted demo seed. Credit / feedback /
+ * complaint rows are demo-only when they point at a demo customer, so they go
+ * too rather than linger as orphans referencing a customer that no longer
+ * exists. Returns `loaded` untouched when there is nothing to purge.
+ */
+function purgeDemoRows(loaded: CrmState): CrmState {
+  const demoIds = new Set(loaded.customers.filter(isDemoCustomer).map((c) => c.id));
+  const hasDemoSegments = loaded.segments.some(isDemoSegment);
+  if (demoIds.size === 0 && !hasDemoSegments) return loaded;
+  return {
+    customers: loaded.customers.filter((c) => !demoIds.has(c.id)),
+    segments: loaded.segments.filter((s) => !isDemoSegment(s)),
+    creditTransactions: loaded.creditTransactions.filter((t) => !demoIds.has(t.customerId)),
+    feedback: loaded.feedback.filter((f) => !demoIds.has(f.customerId)),
+    complaints: loaded.complaints.filter((c) => !demoIds.has(c.customerId)),
+  };
+}
 
 function loadState(): CrmState {
   if (typeof window === 'undefined') {
@@ -267,23 +303,23 @@ function loadState(): CrmState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed.customers) && parsed.customers.length > 0) {
-        const has0316 = parsed.customers.some((c: any) => c.phone && c.phone.includes('03164604708'));
-        const customerList = has0316
-          ? parsed.customers
-          : [
-              { id: 100, name: 'Customer (...4708)', email: 'customer4708@email.com', phone: '03164604708', avatar: 'C4', dateOfBirth: null, anniversary: null, address: 'Main Bazar', city: 'Lahore', zipCode: '54000', segment: 'Regular', totalOrders: 5, totalSpent: 2450.0, averageOrderValue: 490.0, lastOrderDate: '2026-08-10', lastVisitDate: '2026-08-10', favoriteItems: ['Zinger Burger', 'Fries'], dietaryPreferences: [], allergies: [], creditBalance: 0.0, creditLimit: 200.0, loyaltyPoints: 245, referralCount: 0, notes: 'Saved customer', tags: [], createdAt: '2026-08-01', status: 'Active' },
-              { id: 101, name: 'Customer (...4567)', email: 'customer4567@email.com', phone: '03001234567', avatar: 'C5', dateOfBirth: null, anniversary: null, address: 'Gulberg', city: 'Lahore', zipCode: '54000', segment: 'VIP', totalOrders: 12, totalSpent: 6200.0, averageOrderValue: 516.0, lastOrderDate: '2026-08-09', lastVisitDate: '2026-08-09', favoriteItems: ['Pizza', 'Wings'], dietaryPreferences: [], allergies: [], creditBalance: 0.0, creditLimit: 500.0, loyaltyPoints: 620, referralCount: 1, notes: 'Saved customer', tags: [], createdAt: '2026-07-15', status: 'Active' },
-              ...parsed.customers,
-            ];
-        return {
-          customers: customerList,
-          segments: Array.isArray(parsed.segments) ? parsed.segments : SEED_SEGMENTS,
-          creditTransactions: Array.isArray(parsed.creditTransactions) ? parsed.creditTransactions : SEED_CREDIT,
-          feedback: Array.isArray(parsed.feedback) ? parsed.feedback : SEED_FEEDBACK,
-          complaints: Array.isArray(parsed.complaints) ? parsed.complaints : SEED_COMPLAINTS,
-        };
+      const loaded: CrmState = {
+        customers: Array.isArray(parsed.customers) ? parsed.customers : SEED_CUSTOMERS,
+        segments: Array.isArray(parsed.segments) ? parsed.segments : SEED_SEGMENTS,
+        creditTransactions: Array.isArray(parsed.creditTransactions) ? parsed.creditTransactions : SEED_CREDIT,
+        feedback: Array.isArray(parsed.feedback) ? parsed.feedback : SEED_FEEDBACK,
+        complaints: Array.isArray(parsed.complaints) ? parsed.complaints : SEED_COMPLAINTS,
+      };
+      if (localStorage.getItem(SEED_MARKER_KEY) !== SEED_MARKER_VERSION) {
+        const cleaned = purgeDemoRows(loaded);
+        localStorage.setItem(SEED_MARKER_KEY, SEED_MARKER_VERSION);
+        // The marker stops this purge from re-running, so the cleaned blob has
+        // to replace the stale one NOW — otherwise the demo rows it just dropped
+        // would simply load again on the next visit.
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+        return cleaned;
       }
+      return loaded;
     }
   } catch (err) {
     console.error('[crm-store] Failed to load from localStorage:', err);
@@ -430,7 +466,7 @@ export function upsertCustomer(input: Partial<Customer> & { phone: string; name?
     dietaryPreferences: input.dietaryPreferences || [],
     allergies: input.allergies || [],
     creditBalance: input.creditBalance || 0,
-    creditLimit: input.creditLimit ?? 200,
+    creditLimit: input.creditLimit ?? 10000,
     loyaltyPoints: input.loyaltyPoints || 0,
     referralCount: input.referralCount || 0,
     notes: input.notes || 'Created via POS',
@@ -460,6 +496,10 @@ export function updateCustomer(id: number, patch: Partial<Customer>): Customer |
 export function deleteCustomer(id: number) {
   state.customers = state.customers.filter((c) => c.id !== id);
   state.creditTransactions = state.creditTransactions.filter((t) => t.customerId !== id);
+  // Drop the customer's feedback/complaints too so no tab shows rows for a
+  // customer that no longer exists (same dependency sweep the demo purge does).
+  state.feedback = state.feedback.filter((f) => f.customerId !== id);
+  state.complaints = state.complaints.filter((c) => c.customerId !== id);
   emit();
 }
 
@@ -471,10 +511,52 @@ export function addCreditTransaction(input: {
   orderId?: number | null;
   staffName?: string;
 }): CreditTransaction | undefined {
-  // Credit wiring removed — customer-credit transactions are no longer
-  // recorded and balances are never updated. Signatures stay in place so the
-  // customer pages keep rendering untouched.
-  return undefined;
+  const customer = state.customers.find((c) => c.id === input.customerId);
+  if (!customer) return undefined;
+  // Blacklisted customers are blocked from NEW credit (debt), but must still be
+  // able to pay off what they already owe — otherwise the debt freezes forever.
+  if (customer.status === 'Blacklisted' && input.type !== 'Payment Received') return undefined;
+
+  // Sign convention per type:
+  // creditBalance < 0: Customer owes money (debt / credit used)
+  // creditBalance > 0: Customer has prepaid credit
+  // 'Credit Used': Reduces balance (more negative / deeper debt) -> -Math.abs(amount)
+  // 'Payment Received': Increases balance (pays off debt / adds prepaid) -> +Math.abs(amount)
+  // 'Credit Added': Increases balance (prepaid/loyalty credit) -> +Math.abs(amount)
+  // 'Refund Issued': Increases balance -> +Math.abs(amount)
+  // 'Adjustment': Direct signed delta
+  const signedDelta =
+    input.type === 'Credit Used'      ? -Math.abs(input.amount) :
+    input.type === 'Payment Received' ? Math.abs(input.amount) :
+    input.type === 'Credit Added'     ? Math.abs(input.amount) :
+    input.type === 'Refund Issued'    ? Math.abs(input.amount) :
+    input.amount;
+
+  const newBalance = +(customer.creditBalance + signedDelta).toFixed(2);
+  if (newBalance < -customer.creditLimit) return undefined;
+
+  const nextId = state.creditTransactions.length > 0
+    ? Math.max(...state.creditTransactions.map((t) => t.id)) + 1
+    : 1;
+
+  const txn: CreditTransaction = {
+    id: nextId,
+    customerId: customer.id,
+    date: new Date().toISOString().split('T')[0],
+    type: input.type,
+    amount: signedDelta,
+    balanceAfter: newBalance,
+    description: input.description,
+    orderId: input.orderId ?? null,
+    staffName: input.staffName || actorName(),
+  };
+
+  state.creditTransactions = [txn, ...state.creditTransactions];
+  state.customers = state.customers.map((c) =>
+    c.id === customer.id ? { ...c, creditBalance: newBalance } : c,
+  );
+  emit();
+  return txn;
 }
 
 /**
@@ -548,12 +630,21 @@ export function recordCustomerOrder(order: {
     lastVisitDate: today,
     favoriteItems: updatedFavorites,
     segment: updatedSegment,
-    loyaltyPoints: customer.loyaltyPoints + Math.floor(order.total),
+    // Loyalty points are earned on collected money only — an order fully on
+    // credit earns nothing until it's paid (points are not re-awarded on the
+    // later settlement; that's the deliberate ceiling of this simplification).
+    loyaltyPoints: customer.loyaltyPoints + Math.floor(Math.max(0, order.total - (order.credit ?? 0))),
   };
 
   state.customers = state.customers.map((c) => (c.id === customer!.id ? updatedCustomer : c));
   emit();
-  return updatedCustomer;
+
+  // If order carries credit (unpaid amount), automatically record credit usage
+  if (order.credit && order.credit > 0) {
+    recordCreditUsedOnOrder(customer.id, order.orderNumber, order.credit, order.staffName || 'Cashier');
+  }
+
+  return state.customers.find((c) => c.id === customer!.id) ?? updatedCustomer;
 }
 
 /**
@@ -572,6 +663,13 @@ export function reverseCustomerOrder(order: {
   const customer = findCustomerByPhone(phone);
   if (!customer) return undefined;
 
+  // Idempotency guard: a second reversal of the same order must not
+  // double-refund stats or double-credit the ledger.
+  const alreadyReversed = state.creditTransactions.some(
+    (t) => t.orderId === order.orderNumber && t.type === 'Adjustment' && t.description.endsWith('reversed'),
+  );
+  if (alreadyReversed) return customer;
+
   const newTotalOrders = Math.max(0, customer.totalOrders - 1);
   const newTotalSpent = Math.max(0, +(customer.totalSpent - (order.total || 0)).toFixed(2));
   const newAov = newTotalOrders > 0 ? +(newTotalSpent / newTotalOrders).toFixed(2) : 0;
@@ -584,12 +682,27 @@ export function reverseCustomerOrder(order: {
     totalSpent: newTotalSpent,
     averageOrderValue: newAov,
     segment: updatedSegment,
-    loyaltyPoints: Math.max(0, customer.loyaltyPoints - Math.floor(order.total)),
+    // Claw back only the loyalty that was actually awarded at sale time —
+    // credited orders earned points on (total - credit), so reversal must
+    // subtract the same amount, not the full total.
+    loyaltyPoints: Math.max(0, customer.loyaltyPoints - Math.floor(Math.max(0, (order.total || 0) - (order.credit ?? 0)))),
   };
 
   state.customers = state.customers.map((c) => (c.id === customer.id ? updatedCustomer : c));
   emit();
-  return updatedCustomer;
+
+  if (order.credit && order.credit > 0) {
+    addCreditTransaction({
+      customerId: customer.id,
+      type: 'Adjustment',
+      amount: Math.abs(order.credit),
+      description: `Order #${order.orderNumber} reversed`,
+      orderId: order.orderNumber,
+      staffName: order.staffName || actorName(),
+    });
+  }
+
+  return state.customers.find((c) => c.id === customer.id) ?? updatedCustomer;
 }
 
 export function setFeedbackList(updater: (prev: Feedback[]) => Feedback[]) {
@@ -605,6 +718,248 @@ export function setComplaintsList(updater: (prev: Complaint[]) => Complaint[]) {
 export function setSegmentsList(updater: (prev: Segment[]) => Segment[]) {
   state.segments = updater(state.segments);
   emit();
+}
+
+/* --------------------------- FIFO credit allocation ------------------------- */
+
+/** Minimal order shape the FIFO walker needs. PosOrder from pos-store satisfies
+ *  this structurally; we type the param as this so the walker stays in crm-store
+ *  without a circular import. */
+export interface FifoOrder {
+  orderNumber: number;
+  createdAt?: number;
+  total: number;
+  credit?: number;
+  cash?: number;
+  card?: number;
+  online?: number;
+  paidCredit?: number;
+  status: string;
+  phone?: string;
+  customerPhone?: string;
+  customer?: { phone?: string };
+}
+
+export interface FifoAllocation {
+  orderNumber: number;
+  amountApplied: number;
+  resultingStatus: 'PAID' | 'PARTIAL';
+}
+
+export interface FifoResult<T extends FifoOrder = FifoOrder> {
+  updatedOrders: T[];
+  allocations: FifoAllocation[];
+  excess: number;
+}
+
+/** Normalize a phone to digits-only so two orders with the same number in
+ *  different formats (e.g. "0300-1234567" vs "03001234567") still match. */
+function digits(s?: string | null): string {
+  return (s || '').replace(/\D/g, '');
+}
+
+function remainingOf(o: FifoOrder): number {
+  if (typeof o.credit === 'number') return Math.max(0, o.credit);
+  const paid =
+    (o.paidCredit ?? 0) +
+    (o.cash ?? 0) +
+    (o.card ?? 0) +
+    (o.online ?? 0);
+  return Math.max(0, (o.total ?? 0) - paid);
+}
+
+const FIFO_SKIP_STATUSES = new Set(['CANCELLED', 'REVERSED', 'REFUNDED', 'PAID']);
+
+/**
+ * Distribute a payment across a customer's outstanding credited orders,
+ * oldest-first. Returns the mutated orders array plus a breakdown the caller
+ * can use to build a ledger description. Doesn't write to the pos-store — the
+ * caller is expected to push `updatedOrders` back through `setOrders`. This
+ * keeps crm-store and pos-store decoupled (separate module-state singletons)
+ * and the walker pure: same input, same output, easy to test.
+ */
+export function allocatePaymentToFifo<T extends FifoOrder>(
+  orders: T[],
+  customerPhone: string,
+  amount: number,
+): FifoResult<T> {
+  if (amount <= 0) return { updatedOrders: orders, allocations: [], excess: 0 };
+  const phoneKey = digits(customerPhone);
+  if (!phoneKey) return { updatedOrders: orders, allocations: [], excess: amount };
+
+  const isTarget = (o: FifoOrder) => {
+    const phones = [
+      o.customerPhone,
+      o.phone,
+      o.customer?.phone,
+      (o as any).takeawayPhone,
+      (o as any).dineInPhone,
+      (o as any).deliveryPhone,
+    ];
+    return phones.some((item) => {
+      const p = digits(item);
+      if (!p) return false;
+      if (p === phoneKey) return true;
+      // Fuzzy suffix match only for long-enough numbers — a short fragment
+      // (e.g. "1234") would otherwise allocate payments to a stranger's orders.
+      const shorter = Math.min(p.length, phoneKey.length);
+      return shorter >= 7 && (p.endsWith(phoneKey) || phoneKey.endsWith(p));
+    });
+  };
+
+  const candidates = orders
+    .filter((o) => !FIFO_SKIP_STATUSES.has(o.status) && isTarget(o))
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+
+  if (candidates.length === 0) {
+    return { updatedOrders: orders, allocations: [], excess: amount };
+  }
+
+  const allocations: FifoAllocation[] = [];
+  let remaining = amount;
+  const settled = new Set<number>();
+
+  for (const o of candidates) {
+    if (remaining <= 0) break;
+    const owed = remainingOf(o);
+    if (owed <= 0) continue;
+    const applied = Math.min(owed, remaining);
+    remaining = +(remaining - applied).toFixed(2);
+    settled.add(o.orderNumber);
+    allocations.push({
+      orderNumber: o.orderNumber,
+      amountApplied: applied,
+      resultingStatus: applied >= owed ? 'PAID' : 'PARTIAL',
+    });
+  }
+
+  if (allocations.length === 0) {
+    return { updatedOrders: orders, allocations: [], excess: amount };
+  }
+
+  const updatedOrders = orders.map((o) => {
+    const a = allocations.find((x) => x.orderNumber === o.orderNumber);
+    if (!a) return o;
+    const newCredit = Math.max(0, remainingOf(o) - a.amountApplied);
+    return {
+      ...o,
+      credit: newCredit,
+      paidCredit: (o.paidCredit ?? 0) + a.amountApplied,
+      status: a.resultingStatus,
+    } as T;
+  });
+
+  return { updatedOrders, allocations, excess: +remaining.toFixed(2) };
+}
+
+/** Result of a bulk bill settlement: the mutated orders (caller writes them
+ *  back to whichever store it owns) plus whether any order was settled. */
+export interface BillSettlement<T extends FifoOrder = FifoOrder> {
+  result: FifoResult<T>;
+  settled: boolean;
+}
+
+/**
+ * Pay a customer's whole outstanding bill: FIFO-allocate `amount` across their
+ * credited orders and write the matching ledger rows (one "Payment Received"
+ * describing the settled orders, plus a "Credit Added" row for any excess).
+ * Shared by the CRM Credit Ledger tab, the Order History credit drawer and the
+ * cashier credit drawer so every bulk-payment path behaves identically.
+ * Does NOT write orders anywhere — the caller pushes `result.updatedOrders`
+ * back through its own store setter.
+ */
+export function settleCustomerBill<T extends FifoOrder>(input: {
+  customerId: number;
+  orders: T[];
+  amount: number;
+  staffName?: string;
+  description?: string;
+}): BillSettlement<T> {
+  const { customerId, orders, amount, staffName = actorName(), description } = input;
+  const customer = state.customers.find((c) => c.id === customerId);
+  const phone = customer ? normalizePhone(customer.phone) : '';
+  const rs = (n: number) => `Rs ${n.toLocaleString('en-US')}`;
+
+  if (phone && amount > 0) {
+    const result = allocatePaymentToFifo(orders, phone, amount);
+    if (result.allocations.length > 0) {
+      const summary = result.allocations
+        .map((a) => `#${a.orderNumber} ${a.resultingStatus} (${rs(a.amountApplied)})`)
+        .join(', ');
+      const n = result.allocations.length;
+      const finalDescription =
+        description && description !== 'Payment Received'
+          ? `${description} — settled ${n} order${n === 1 ? '' : 's'}: ${summary}`
+          : `Settled ${n} order${n === 1 ? '' : 's'}: ${summary}`;
+      addCreditTransaction({
+        customerId,
+        type: 'Payment Received',
+        amount,
+        description: finalDescription,
+        orderId: null,
+        staffName,
+      });
+      // Excess payment becomes positive credit (prepaid).
+      if (result.excess > 0) {
+        addCreditTransaction({
+          customerId,
+          type: 'Credit Added',
+          amount: result.excess,
+          description: 'Bulk payment overage — prepaid credit',
+          orderId: null,
+          staffName,
+        });
+      }
+      return { result, settled: true };
+    }
+  }
+
+  // Nothing to settle — the payment becomes balance-only prepaid credit.
+  const noop: FifoResult<T> = { updatedOrders: orders, allocations: [], excess: amount };
+  if (amount > 0) {
+    addCreditTransaction({
+      customerId,
+      type: 'Credit Added',
+      amount,
+      description: description || 'Payment without outstanding orders',
+      orderId: null,
+      staffName,
+    });
+  }
+  return { result: noop, settled: false };
+}
+
+/**
+ * Record a "Credit Used" transaction for a specific order. Used by any
+ * future per-order Pay Now button (or by callers that flip an order to
+ * CREDITED outside the FIFO walker). Does not mutate the order's status —
+ * that's the caller's job — only appends a ledger row and reduces the
+ * customer's credit balance by `amount`.
+ */
+export function recordCreditUsedOnOrder(
+  customerId: number,
+  orderNumber: number,
+  amount: number,
+  staffName: string = actorName(),
+): CreditTransaction | undefined {
+  if (amount <= 0) return undefined;
+  const customer = state.customers.find((c) => c.id === customerId);
+  // ponytail: the credit limit is auto-raised to fit order-credit conversions.
+  // Deliberate: rejecting here would flip orders to CREDITED with no ledger row
+  // (balance/order drift), which is worse than a soft limit. Bounded: raises
+  // only high enough to fit `amount`, floor 10000. Upgrade path: manager
+  // approval prompt before raising.
+  if (customer && customer.creditLimit < Math.abs(customer.creditBalance) + amount) {
+    customer.creditLimit = Math.max(customer.creditLimit, Math.abs(customer.creditBalance) + amount, 10000);
+  }
+  return addCreditTransaction({
+    customerId,
+    type: 'Credit Used',
+    amount,
+    description: `Order #${orderNumber} credited`,
+    orderId: orderNumber,
+    staffName,
+  });
 }
 
 /* -------------------------------- React Hooks ----------------------------- */

@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ReceiptPaymentDisplay } from '@/components/ReceiptPaymentDisplay';
+import { ReceiptPaymentDisplay } from '@/components/cashier/ReceiptPaymentDisplay';
 import {
   TEST_CASE_A_UNPAID_REVERSED,
   TEST_CASE_B_UNPAID_REFUNDED,

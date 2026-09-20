@@ -27,15 +27,20 @@ import {
   ADJUSTMENT_META,
   STANDARD_DAY_HOURS,
   OVERTIME_MULTIPLIER,
+  WORKING_DAYS_PER_MONTH,
+  DEFAULT_LATENESS_RULE,
+  buildStaffSeed,
   periodOf,
   periodLabel,
+  staffShiftIds,
+  type AttendanceStatus,
+  type LatenessRule,
   type StaffMember,
   type PermissionMatrix,
   type Permission,
   type Shift,
   type ShiftTemplate,
   type AttendanceRecord,
-  type AttendanceStatus,
   type CustomRole,
   type RoleOverrides,
   type LeaveRequest,
@@ -43,6 +48,7 @@ import {
   type PayrollRun,
   type ActivityEntry,
 } from '@/components/staff/staff-data';
+import { lateDeductionFor, minutesLate } from '@/lib/attendance-rule';
 
 type Updater<T> = T | ((prev: T) => T);
 const resolve = <T,>(u: Updater<T>, prev: T): T =>
@@ -65,6 +71,7 @@ const ACTIVITY_KEY = 'rms:staff-activity';
 const TEMPLATES_KEY = 'rms:staff-shift-templates';
 const PREV_SHIFTS_KEY = 'rms:staff-prev-shifts';
 const RUNS_KEY = 'rms:staff-payroll-runs';
+const LATE_RULE_KEY = 'rms:staff-lateness-rule';
 
 let staff: StaffMember[] = INITIAL_STAFF;
 let permissions: PermissionMatrix = INITIAL_PERMISSIONS;
@@ -89,23 +96,54 @@ let paidLedger: Record<string, boolean> = {};
 // The currently "signed-in" staff member. This is the missing session concept:
 // every permission check resolves against THIS user's role, and audit entries
 // are attributed to them. Defaults to the owner.
-let currentUserId: string = INITIAL_STAFF[0]?.id ?? 's1';
+let currentUserId: string = INITIAL_STAFF[0]?.id ?? '';
 // Append-only audit trail of staff-module actions.
 let activity: ActivityEntry[] = [];
 // Global "Cashier View" filter. Lives in the store (not component state) so it
 // persists as the admin shell remounts this module for each sub-tab.
 let cashierDetached = false;
+// The lateness ladder in force. Store-level rather than a constant because the
+// Attendance screen lets the owner tune it, and every payroll figure — not just
+// the sheet on screen — has to be priced against the same copy.
+let latenessRule: LatenessRule = DEFAULT_LATENESS_RULE;
 
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
+
+const STAFF_PURGE_KEY = 'rms:staff-purged-dummy-v1';
+// One-shot demo seeding, separate from the purge above: a profile that already
+// has data still gets a team, a rota and a priced history to look at, while a
+// demo row the manager deletes stays deleted (no by-id merge here).
+const DEMO_SEED_KEY = 'rms:staff-demo-seeded-v1';
 
 let hydrated = false;
 function hydrate() {
   if (hydrated || typeof window === 'undefined') return;
   hydrated = true;
   try {
+    if (window.localStorage.getItem(STAFF_PURGE_KEY) !== 'done') {
+      window.localStorage.removeItem(STAFF_KEY);
+      window.localStorage.removeItem(SHIFTS_KEY);
+      window.localStorage.removeItem(ATT_KEY);
+      window.localStorage.removeItem(LEAVE_KEY);
+      window.localStorage.removeItem(ADJ_KEY);
+      window.localStorage.removeItem(PREV_SHIFTS_KEY);
+      window.localStorage.removeItem(PAID_KEY);
+      window.localStorage.removeItem(RUNS_KEY);
+      window.localStorage.setItem(STAFF_PURGE_KEY, 'done');
+      staff = [];
+      shifts = [];
+      attendance = [];
+      leave = [];
+      adjustments = [];
+      previousWeekShifts = [];
+    }
     const s = window.localStorage.getItem(STAFF_KEY);
     if (s) staff = JSON.parse(s);
+    // A profile that saved its roster before these defaults existed must still
+    // show them. Matching on id means an edited default is never overwritten.
+    const missing = INITIAL_STAFF.filter((d) => !staff.some((m) => m.id === d.id));
+    if (missing.length) staff = [...staff, ...missing];
     const p = window.localStorage.getItem(PERMS_KEY);
     if (p) permissions = JSON.parse(p);
     const sh = window.localStorage.getItem(SHIFTS_KEY);
@@ -134,6 +172,25 @@ function hydrate() {
     if (pw) previousWeekShifts = JSON.parse(pw);
     const rn = window.localStorage.getItem(RUNS_KEY);
     if (rn) payrollRuns = JSON.parse(rn);
+    const lr = window.localStorage.getItem(LATE_RULE_KEY);
+    if (lr) latenessRule = sanitizeRule(JSON.parse(lr));
+
+    if (window.localStorage.getItem(DEMO_SEED_KEY) !== 'done') {
+      window.localStorage.setItem(DEMO_SEED_KEY, 'done');
+      const seed = buildStaffSeed();
+      const fresh = <T extends { id: string }>(next: T[], into: T[]) =>
+        next.filter((n) => !into.some((x) => x.id === n.id));
+      staff = [...staff, ...fresh(seed.staff, staff)];
+      shifts = [...shifts, ...fresh(seed.shifts, shifts)];
+      attendance = [...attendance, ...fresh(seed.attendance, attendance)];
+      leave = [...leave, ...fresh(seed.leave, leave)];
+      adjustments = [...adjustments, ...fresh(seed.adjustments, adjustments)];
+      persist(STAFF_KEY, staff);
+      persist(SHIFTS_KEY, shifts);
+      persist(ATT_KEY, attendance);
+      persist(LEAVE_KEY, leave);
+      persist(ADJ_KEY, adjustments);
+    }
   } catch {
     /* ignore parse / privacy-mode errors */
   }
@@ -156,6 +213,7 @@ function hydrate() {
       else if (e.key === TEMPLATES_KEY && e.newValue) shiftTemplates = JSON.parse(e.newValue);
       else if (e.key === PREV_SHIFTS_KEY && e.newValue) previousWeekShifts = JSON.parse(e.newValue);
       else if (e.key === RUNS_KEY && e.newValue) payrollRuns = JSON.parse(e.newValue);
+      else if (e.key === LATE_RULE_KEY && e.newValue) latenessRule = sanitizeRule(JSON.parse(e.newValue));
       else return;
       emit();
     } catch {
@@ -163,6 +221,24 @@ function hydrate() {
     }
   });
   emit();
+}
+
+/**
+ * Clamp an owner-edited rule so a bad save can never zero or invert a payslip:
+ * grace floors at 0, cuts stay 0–1, slabs sort, and the last one covers the day.
+ */
+function sanitizeRule(r: Partial<LatenessRule> | null | undefined): LatenessRule {
+  const graceMin = Math.max(0, Math.round(Number(r?.graceMin) || 0));
+  const slabs = (Array.isArray(r?.slabs) ? r.slabs : [])
+    .map((s) => ({
+      upToMin: Math.max(1, Math.round(Number(s?.upToMin) || 0)),
+      dayCut: Math.min(1, Math.max(0, Number(s?.dayCut) || 0)),
+    }))
+    .filter((s) => s.upToMin > graceMin)
+    .sort((a, b) => a.upToMin - b.upToMin);
+  if (!slabs.length) return DEFAULT_LATENESS_RULE;
+  slabs[slabs.length - 1] = { upToMin: 1440, dayCut: slabs[slabs.length - 1].dayCut };
+  return { graceMin, slabs };
 }
 
 const persist = (key: string, value: unknown) => {
@@ -185,6 +261,20 @@ export function setStaff(u: Updater<StaffMember[]>) {
   staff = resolve(u, staff);
   persist(STAFF_KEY, staff);
   emit();
+}
+
+/** Assign or unassign a staff member to/from a shift window */
+export function setShiftMembership(staffId: string, windowId: string, member: boolean) {
+  setStaff((prev) =>
+    prev.map((s) => {
+      if (s.id !== staffId) return s;
+      const cur = staffShiftIds(s);
+      const next = member
+        ? Array.from(new Set([...cur, windowId]))
+        : cur.filter((id) => id !== windowId);
+      return { ...s, shiftIds: next };
+    }),
+  );
 }
 export function setPermissions(u: Updater<PermissionMatrix>) {
   permissions = resolve(u, permissions);
@@ -219,6 +309,13 @@ export function setAttendance(u: Updater<AttendanceRecord[]>) {
 export function setCashierDetached(u: Updater<boolean>) {
   cashierDetached = resolve(u, cashierDetached);
   persist(CASHIER_KEY, cashierDetached);
+  emit();
+}
+/** Sanitized on write too: a half-typed edit from the Attendance screen must not reach storage. */
+export function setLatenessRule(u: Updater<LatenessRule>) {
+  hydrate();
+  latenessRule = sanitizeRule(resolve(u, latenessRule));
+  persist(LATE_RULE_KEY, latenessRule);
   emit();
 }
 export function setCustomRoles(u: Updater<CustomRole[]>) {
@@ -283,6 +380,12 @@ const getPaidLedger = () => paidLedger;
 const getCurrentUserId = () => currentUserId;
 const getActivity = () => activity;
 
+/** The ladder in force, hydrated first so callers outside React get the saved rule. */
+export function getLatenessRule(): LatenessRule {
+  hydrate();
+  return latenessRule;
+}
+
 // Stable server snapshots (SSR) — always the seed references.
 const serverStaff = () => INITIAL_STAFF;
 const serverPermissions = () => INITIAL_PERMISSIONS;
@@ -301,12 +404,20 @@ const serverLeave = () => INITIAL_LEAVE;
 const serverAdjustments = () => INITIAL_ADJUSTMENTS;
 const EMPTY_PAID: Record<string, boolean> = {};
 const serverPaidLedger = () => EMPTY_PAID;
-const serverCurrentUserId = () => INITIAL_STAFF[0]?.id ?? 's1';
+const serverCurrentUserId = () => INITIAL_STAFF[0]?.id ?? '';
 const EMPTY_ACTIVITY: ActivityEntry[] = [];
 const serverActivity = () => EMPTY_ACTIVITY;
 
 export function useStaff(): StaffMember[] {
   return useSyncExternalStore(subscribe, getStaff, serverStaff);
+}
+/**
+ * The live roster for callers outside React (e.g. the shift PIN check at
+ * submit time), so they read the saved records rather than the seed.
+ */
+export function getStaffSnapshot(): StaffMember[] {
+  hydrate();
+  return staff;
 }
 export function usePermissions(): PermissionMatrix {
   return useSyncExternalStore(subscribe, getPermissions, serverPermissions);
@@ -328,6 +439,9 @@ export function useAttendance(): AttendanceRecord[] {
 }
 export function useCashierDetached(): boolean {
   return useSyncExternalStore(subscribe, getCashierDetached, serverCashierDetached);
+}
+export function useLatenessRule(): LatenessRule {
+  return useSyncExternalStore(subscribe, getLatenessRule, () => DEFAULT_LATENESS_RULE);
 }
 export function useCustomRoles(): CustomRole[] {
   return useSyncExternalStore(subscribe, getCustomRoles, serverCustomRoles);
@@ -382,8 +496,10 @@ export function weeklyHoursFor(staffId: string, list: Shift[]): number {
 }
 
 /** Standard paid working days used to convert a fixed monthly salary into a
- *  per-day rate for attendance-based deductions. */
-export const WORKING_DAYS_PER_MONTH = 26;
+ *  per-day rate for attendance-based deductions. Declared with the other pay
+ *  constants so the lateness rule prices a "day" exactly as payroll does;
+ *  re-exported here because every consumer of this module already looks here. */
+export { WORKING_DAYS_PER_MONTH };
 
 /** Attendance rollup for one staff member across the shared attendance list —
  *  the single source the Attendance and Payroll screens both read from. */
@@ -394,16 +510,19 @@ export function attendanceStatsFor(staffId: string, list: AttendanceRecord[]) {
   const late = mine.filter((a) => a.status === 'late').length;
   const absent = mine.filter((a) => a.status === 'absent').length;
   const hours = mine.reduce((sum, a) => sum + a.totalHours, 0);
-  return { recorded: mine.length, present, late, absent, hours };
+  const lateMinutes = mine.reduce((sum, a) => sum + (a.lateMinutes ?? 0), 0);
+  return { recorded: mine.length, present, late, lateMinutes, absent, hours };
 }
 
-/** Decide on-time vs late by comparing an actual clock-in against the member's
- *  scheduled shift start, allowing a short grace period. */
-export function lateStatus(clockIn: string, shiftStart: string, graceMins = 10): AttendanceStatus {
-  const [ch, cm] = clockIn.split(':').map(Number);
-  const [sh, sm] = shiftStart.split(':').map(Number);
-  const diff = ch * 60 + cm - (sh * 60 + sm);
-  return diff > graceMins ? 'late' : 'on-time';
+/** Decide on-time vs late by comparing an actual clock-in against the planned
+ *  start, allowing the rule's grace. Midnight-aware: a 00:40 arrival on a 23:00
+ *  night shift is 100 minutes late, not "13 hours early". */
+export function lateStatus(
+  clockIn: string,
+  shiftStart: string,
+  graceMins = DEFAULT_LATENESS_RULE.graceMin,
+): AttendanceStatus {
+  return minutesLate(clockIn, shiftStart) > graceMins ? 'late' : 'on-time';
 }
 
 /* --------------------------- Permission checks ---------------------------- */
@@ -495,6 +614,7 @@ export function statsForAttendance(mine: AttendanceRecord[]) {
   let overtimeHours = 0;
   let present = 0; // full present days (incl on-time/late)
   let late = 0;
+  let lateMinutes = 0;
   let absent = 0;
   let halfDays = 0;
   let leaveDays = 0;
@@ -514,6 +634,7 @@ export function statsForAttendance(mine: AttendanceRecord[]) {
     }
     if (a.status === 'half-day') {
       halfDays += 1;
+      lateMinutes += a.lateMinutes ?? 0;
       regularHours += Math.min(a.totalHours, STANDARD_DAY_HOURS);
       overtimeHours += Math.max(0, a.totalHours - STANDARD_DAY_HOURS);
       continue;
@@ -521,6 +642,7 @@ export function statsForAttendance(mine: AttendanceRecord[]) {
     // present-type
     present += 1;
     if (a.status === 'late') late += 1;
+    lateMinutes += a.lateMinutes ?? 0;
     regularHours += Math.min(a.totalHours, STANDARD_DAY_HOURS);
     overtimeHours += Math.max(0, a.totalHours - STANDARD_DAY_HOURS);
   }
@@ -530,6 +652,7 @@ export function statsForAttendance(mine: AttendanceRecord[]) {
     recorded: mine.length,
     present,
     late,
+    lateMinutes,
     absent,
     halfDays,
     leaveDays,
@@ -569,6 +692,8 @@ export interface PayrollLine {
   absentDays: number;
   unpaidAbsentDays: number;
   absentDeduction: number; // salaried only
+  lateMinutes: number; // total minutes late across the scope
+  lateDeduction: number; // what the lateness ladder costs them in this scope
   adjustmentsNet: number; // bonus − advance − deduction
   gross: number;
   net: number;
@@ -618,14 +743,19 @@ export function rangeScope(from: string, to: string): PayrollScope {
 }
 
 /** The real payroll engine, generalised over a scope: hourly vs salaried,
- *  overtime at 1.5×, one-off bonuses / advances / deductions, and salary
- *  deductions for UNPAID absences only (approved paid leave is protected). */
+ *  overtime at 1.5×, one-off bonuses / advances / deductions, salary
+ *  deductions for UNPAID absences only (approved paid leave is protected), and
+ *  the lateness ladder priced against the shift the day was actually worked.
+ *
+ *  `rule` defaults to the ladder in force in the store, not the factory one, so
+ *  a caller that forgets to pass it still cannot pay out a stale rate. */
 export function payrollForScope(
   member: StaffMember,
   attendance: AttendanceRecord[],
   adjustments: PayrollAdjustment[],
   leave: LeaveRequest[],
   scope: PayrollScope,
+  rule: LatenessRule = getLatenessRule(),
 ): PayrollLine {
   const mine = attendance.filter((a) => a.staffId === member.id && scope.matchDate(a.date));
   const stats = statsForAttendance(mine);
@@ -664,9 +794,17 @@ export function payrollForScope(
     absentDeduction = unpaidAbsentDays * perDay;
   }
 
+  // Priced per record against that day's own window, so the same 40 minutes cost
+  // less on a 6-hour shift than a 10-hour one. Absent/leave/holiday return 0 —
+  // the absence rule above owns those days and must not bill them twice.
+  const lateDeduction = mine.reduce((sum, a) => sum + lateDeductionFor(member, a, rule), 0);
+
   const adjustmentsNet = bonus - advance - extraDeduction;
   const gross = regularPay + overtimePay + bonus;
-  const net = Math.max(0, regularPay + overtimePay - absentDeduction + adjustmentsNet);
+  const net = Math.max(
+    0,
+    regularPay + overtimePay - absentDeduction - lateDeduction + adjustmentsNet,
+  );
 
   return {
     employmentType: member.employmentType,
@@ -680,6 +818,8 @@ export function payrollForScope(
     absentDays: stats.absent,
     unpaidAbsentDays,
     absentDeduction,
+    lateMinutes: stats.lateMinutes,
+    lateDeduction,
     adjustmentsNet,
     gross,
     net,
@@ -693,8 +833,9 @@ export function payrollFor(
   adjustments: PayrollAdjustment[],
   leave: LeaveRequest[],
   period: string,
+  rule: LatenessRule = getLatenessRule(),
 ): PayrollLine {
-  return payrollForScope(member, attendance, adjustments, leave, monthScope(period));
+  return payrollForScope(member, attendance, adjustments, leave, monthScope(period), rule);
 }
 
 /** Stable ledger key for a paid mark. */
@@ -720,6 +861,8 @@ export function payrollCSV(
     'Deduction',
     'Absent Days',
     'Absent Deduction',
+    'Late Minutes',
+    'Late Deduction',
     'Net Pay',
     'Status',
   ];
@@ -741,6 +884,8 @@ export function payrollCSV(
       Math.round(r.line.extraDeduction),
       r.line.unpaidAbsentDays,
       Math.round(r.line.absentDeduction),
+      r.line.lateMinutes,
+      Math.round(r.line.lateDeduction),
       Math.round(r.line.net),
       r.paid ? 'Paid' : 'Pending',
     ]

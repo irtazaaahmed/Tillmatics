@@ -111,7 +111,7 @@ export default function AdminSidebar({
   const flyoutRef = useRef<HTMLDivElement | null>(null);
   const flyoutTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const transition = reducedMotion ? '' : 'transition-all duration-500 ease-[cubic-bezier(0.4,0,0.2,1)]';
+  const transition = reducedMotion ? '' : 'transition-all duration-150 ease-[cubic-bezier(0.4,0,0.2,1)]';
 
   // Anchor the fixed-position flyout to the trigger element's viewport rect.
   // Fixed positioning is required because the scrollable <nav> clips overflow-x.

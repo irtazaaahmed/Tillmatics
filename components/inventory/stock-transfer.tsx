@@ -157,6 +157,7 @@ export default function StockTransferTab() {
 
   return (
     <div className="flex flex-col gap-4">
+      <div className="sticky top-0 z-20 -mb-4 flex flex-col gap-4 bg-gray-50 pb-4">
       {/* SUMMARY */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <SummaryCard label="Pending Approval" value={stats.pending} hint="awaiting sign-off" icon={ShieldCheck} />
@@ -203,6 +204,7 @@ export default function StockTransferTab() {
           </div>
         </div>
       </Card>
+      </div>
 
       {/* LIST / HISTORY */}
       {filtered.length === 0 ? (
@@ -684,7 +686,10 @@ function TransferDetail({ transfer, onClose }: { transfer: StockTransfer; onClos
             </Button>
             <Button
               onClick={() => {
-                completeStockTransfer(transfer.id);
+                if (!completeStockTransfer(transfer.id)) {
+                  push(`${transfer.transferNumber} rejected — source location does not hold the stock`, 'error');
+                  return;
+                }
                 push(`${transfer.transferNumber} completed — posted to ledger`, 'success');
                 onClose();
               }}

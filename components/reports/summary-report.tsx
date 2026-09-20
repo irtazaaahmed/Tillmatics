@@ -22,7 +22,7 @@ import {
   Panel,
   StatCard,
   type PeriodId,
-} from '@/components/report-ui';
+} from '@/components/reports/report-ui';
 
 /* ------------------------------------------------------------------ *
  * Business Summary — a single, consolidated "state of the business"

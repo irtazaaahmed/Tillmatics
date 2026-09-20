@@ -45,6 +45,7 @@ import {
   type PurchaseOrder,
   type POItem,
 } from '@/lib/inventory-store';
+import { actorName } from '@/lib/session-store';
 import {
   Badge,
   Button,
@@ -63,7 +64,7 @@ import {
   money,
   useToast,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -472,7 +473,7 @@ function ReceivingWorksheetModal({
     if (draft) return { ...draft };
     return Object.fromEntries(lineItems.map((it) => [it.itemId, emptyEntry()]));
   });
-  const [receivedBy, setReceivedBy] = useState('Faisal (Store)');
+  const [receivedBy, setReceivedBy] = useState(actorName());
   const [notes, setNotes] = useState('');
   // Flips true the moment a GRN is confirmed so the action button reads
   // "Received" before the worksheet closes.
@@ -1043,7 +1044,7 @@ function DirectReceiveModal({ onClose }: { onClose: () => void }) {
   const toast = useToast();
 
   const [supplierId, setSupplierId] = useState<number>(suppliers[0]?.id ?? 0);
-  const [receivedBy, setReceivedBy] = useState('Faisal (Store)');
+  const [receivedBy, setReceivedBy] = useState(actorName());
   const [notes, setNotes] = useState('');
   const [search, setSearch] = useState('');
   const [lines, setLines] = useState<{ itemId: number; qty: number; unitCost: number; condition: 'Good' | 'Damaged'; expiry: string }[]>([]);

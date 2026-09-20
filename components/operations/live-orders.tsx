@@ -15,7 +15,7 @@ import {
   PackageCheck,
   HandPlatter,
 } from 'lucide-react';
-import { currency } from '@/components/report-ui';
+import { currency } from '@/components/reports/report-ui';
 import {
   usePosOrders,
   usePosCounters,
@@ -48,9 +48,6 @@ import {
 
 /** Fallback registers used only if the managed counters list is momentarily empty. */
 const FALLBACK_TERMINALS = ['Counter 1', 'Counter 2', 'Counter 3', 'Bar Terminal', 'Drive-Thru'];
-
-/** Deterministic fallback cashiers, used only when nothing else resolves. */
-const FALLBACK_CASHIERS = ['A. Khan', 'R. Mehta', 'P. Nair', 'M. Rossi', 'S. Ali'];
 
 /**
  * Per-type SLA shown in the board's copy: dine-in & takeaway tickets get a
@@ -148,13 +145,17 @@ function tableOrTerminal(o: PosOrder, names: string[]): string {
   return terminalOf(o, names);
 }
 
-/** Cashier assigned to the order: counter binding → waiter on ticket → fallback. */
+/**
+ * Cashier who punched the order: stamped by the till at checkout, else the
+ * cashier bound to its terminal. A dash rather than an invented name when
+ * neither resolves — an old ticket predates the stamp and guessing a person
+ * on a supervision board is worse than admitting the record is silent.
+ */
 function assignedCashierOf(o: PosOrder, counters: PosCounter[], names: string[]): string {
   if (o.cashier) return o.cashier;
   const t = terminalOf(o, names);
   const matched = counters.find((c) => c.name === t);
-  if (matched?.currentCashier) return matched.currentCashier;
-  return FALLBACK_CASHIERS[hashString(orderKey(o)) % FALLBACK_CASHIERS.length];
+  return matched?.assignedCashier || '—';
 }
 
 /* --------------------------- Elapsed (mm:ss) ------------------------------ */

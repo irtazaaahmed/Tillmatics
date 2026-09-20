@@ -13,7 +13,7 @@ import {
   Minus,
   Ban,
 } from 'lucide-react';
-import { currency, Panel, StatCard } from '@/components/report-ui';
+import { currency, Panel, StatCard } from '@/components/reports/report-ui';
 import { usePosOrders, usePosRefunds, type PosOrder, type PosRefund, type RefundMethod, type RefundReason } from '@/lib/pos-store';
 import {
   StatusBadge,
@@ -36,6 +36,8 @@ import {
   decideRefund,
   finalizeRefund,
 } from '@/lib/refund-service';
+import { verifyApproverPin } from '@/lib/manager-store';
+import { actorName } from '@/lib/session-store';
 
 /**
  * Refunds — Operations screen.
@@ -47,10 +49,9 @@ import {
  * money-return and writes a linked record visible in Order History.
  */
 
-// Manager PIN required to release a refund above the configurable threshold.
-const MANAGER_PIN = '222222';
+// Manager PIN required to release a refund above the configurable threshold:
+// any active owner/manager's saved 6-digit Staff password (see verifyApproverPin).
 const DEFAULT_THRESHOLD = 2000;
-const REQUESTED_BY = 'Admin';
 
 const STATUS_TONE: Record<PosRefund['status'], BadgeTone> = {
   pending: 'warning',
@@ -180,11 +181,13 @@ export default function Refunds() {
         </div>
       </div>
 
+      <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
       {/* KPIs */}
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
+      </div>
       </div>
 
       {/* Tabs */}
@@ -291,8 +294,8 @@ export default function Refunds() {
                       <RowActions
                         refund={r}
                         threshold={threshold}
-                        onApprove={() => decideRefund(r.id, 'approved', 'Manager')}
-                        onReject={() => decideRefund(r.id, 'rejected', 'Manager')}
+                        onApprove={() => decideRefund(r.id, 'approved', actorName())}
+                        onReject={() => decideRefund(r.id, 'rejected', actorName())}
                         onComplete={() => handleComplete(r)}
                       />
                     </td>
@@ -401,7 +404,7 @@ function ManagerPinModal({
   const [error, setError] = useState(false);
 
   const submit = () => {
-    if (pin === MANAGER_PIN) onVerified();
+    if (verifyApproverPin(pin)) onVerified();
     else setError(true);
   };
 
@@ -538,7 +541,7 @@ function NewRefundModal({
       reason,
       notes: notes.trim() || undefined,
       method,
-      requestedBy: REQUESTED_BY,
+      requestedBy: actorName(),
       refundNumber: nextRefundNumber(existingRefunds),
     });
     onClose();

@@ -17,14 +17,9 @@ export interface DirectReceiptData {
   orderNumber: number;
   tokenNumber: number;
   businessDate?: string;
-  items: Array<{
-    name: string;
-    quantity: number;
-    price: number;
-    total?: number;
-    notes?: string;
-    category?: string;
-  }>;
+  // Same item shape the category-token printer consumes, so deal lines keep
+  // their dealItems/dealComponents metadata end to end (see TokenSourceItem).
+  items: TokenSourceItem[];
   subtotal: number;
   discount?: { type: 'percentage' | 'fixed'; value: number; amount: number };
   tax?: { name: string; rate: number; amount: number };
@@ -50,6 +45,9 @@ export interface DirectReceiptData {
   deliveryFee?: number;
   deliveryAddress?: string;
   deliveryPhone?: string;
+  /** Customer's total outstanding credit (udhaar) across ALL their orders.
+   *  Positive = owed; printed under the per-order Credit line. */
+  customerCreditBalance?: number;
 }
 
 /**
@@ -199,6 +197,7 @@ function buildReceiptHTML(data: DirectReceiptData, widthMm: number): string {
     data.card > 0 ? '<div class="row"><span>Card</span><span>Rs ' + data.card.toFixed(2) + '</span></div>' : '',
     data.online > 0 ? '<div class="row"><span>Online</span><span>Rs ' + data.online.toFixed(2) + '</span></div>' : '',
     data.credit > 0 ? '<div class="row"><span>Credit</span><span>Rs ' + data.credit.toFixed(2) + '</span></div>' : '',
+    (data.customerCreditBalance ?? 0) > 0 ? '<div class="row"><span>Total Credit (All Orders)</span><span>Rs ' + (data.customerCreditBalance as number).toFixed(2) + '</span></div>' : '',
     data.change > 0 ? '<div class="row"><span>Change</span><span>Rs ' + data.change.toFixed(2) + '</span></div>' : '',
   ].join('');
 
@@ -580,6 +579,9 @@ function buildESCPOSBytes(data: DirectReceiptData, widthMm: number): Uint8Array 
     }
     if (data.status === 'UNPAID' && data.credit > 0) {
       pushStr('Amount Due          Rs ' + data.credit.toFixed(2) + '\n');
+    }
+    if ((data.customerCreditBalance ?? 0) > 0) {
+      pushStr('All Orders Credit'.padEnd(20) + ' Rs ' + (data.customerCreditBalance as number).toFixed(2) + '\n');
     }
   }
   pushStr('--------------------------------\n');

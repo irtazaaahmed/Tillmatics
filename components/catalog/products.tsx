@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Package, LayoutGrid, Tag, FileText, Search, ChevronDown, Pencil, Plus, Trash2, X, ImagePlus, UploadCloud, ChefHat } from 'lucide-react';
-import { Panel, StatCard, currency } from '@/components/report-ui';
+import { Panel, StatCard, currency } from '@/components/reports/report-ui';
 import { StatusBadge, type BadgeTone } from '@/components/operations/operations-ui';
 import {
   usePosCatalogProducts,
@@ -11,7 +11,13 @@ import {
   removeCatalogProduct,
 } from '@/lib/pos-products';
 import { usePosCategories } from '@/lib/pos-store';
-import { useRecipes } from '@/lib/inventory-store';
+import {
+  useRecipes,
+  renameRecipesForProduct,
+  renameVariantInRecipes,
+  deactivateRecipesForProduct,
+} from '@/lib/inventory-store';
+import { renameProductInDeals, removeProductFromDeals } from '@/lib/pos-deals';
 import Recipes, { type RecipeSeed } from '@/components/catalog/recipes';
 
 type Variant = {
@@ -634,6 +640,27 @@ export default function Products({
   };
 
   const handleSave = (updated: Product) => {
+    const prev = editingProduct;
+    if (prev) {
+      // Recipes link to products by NAME and deals by item label — cascade a
+      // rename, otherwise the till sale of the renamed product would find no
+      // recipe and the checkout would block with "No Recipe Found".
+      if (prev.name.trim().toLowerCase() !== updated.name.trim().toLowerCase()) {
+        renameRecipesForProduct(prev.name, updated.name);
+        renameProductInDeals(prev.name, updated.name);
+      }
+      // Variant renames re-key the per-variant recipes. Only cascade when the
+      // change is UNAMBIGUOUS (exactly one label left the set, one arrived) —
+      // positional pairing would silently mismap recipes when the variant list
+      // is also reordered/added/removed; those the admin rebuilds in Recipes.
+      const oldLabels = prev.variants.map((v) => v.label);
+      const newLabels = updated.variants.map((v) => v.label);
+      const removed = oldLabels.filter((l) => !newLabels.includes(l));
+      const added = newLabels.filter((l) => !oldLabels.includes(l));
+      if (removed.length === 1 && added.length === 1) {
+        renameVariantInRecipes(prev.name, removed[0], added[0]);
+      }
+    }
     updateCatalogProduct(updated);
     setEditingId(null);
   };
@@ -645,6 +672,15 @@ export default function Products({
   };
 
   const handleDelete = (id: string) => {
+    const victim = products.find((p) => p.id === id);
+    if (victim) {
+      // Cascade the removal: deactivate the product's recipes (they stay
+      // visible as Inactive in Recipes and cannot be silently inherited by a
+      // future product re-created with the same name) and drop the product
+      // from any deals that include it by label.
+      deactivateRecipesForProduct(victim.name);
+      removeProductFromDeals(victim.name);
+    }
     removeCatalogProduct(id);
     if (editingId === id) setEditingId(null);
   };
@@ -657,7 +693,8 @@ export default function Products({
     ];
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex h-full flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       <div className="grid w-full grid-cols-4 gap-2">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
@@ -706,8 +743,14 @@ export default function Products({
           )}
         </div>
       </div>
+      </div>
 
-      <Panel title="Products" subtitle="Add, edit and price every product available for sale" hideHeader>
+      <Panel
+        title="Products"
+        subtitle="Add, edit and price every product available for sale"
+        hideHeader
+        className="scrollbar-hide min-h-0 flex-1 overflow-y-auto"
+      >
         <div className="flex flex-col gap-6">
           {groups.map((group) => (
             <section key={group.category} className="flex flex-col gap-3">

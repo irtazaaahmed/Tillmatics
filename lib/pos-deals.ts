@@ -394,6 +394,50 @@ export function reslugDealCategory(from: string, to: string) {
   );
 }
 
+/**
+ * Cascade a product rename into every deal: deals reference products by their
+ * catalog NAME (`item.label`), so an admin rename would otherwise leave a dead
+ * label inside each deal. Choice items (`choice: true`) resolve their options
+ * live from product categories, so only plain label items are rewritten.
+ * Case-insensitive on the old name.
+ */
+export function renameProductInDeals(from: string, to: string) {
+  const fromKey = (from ?? '').trim().toLowerCase();
+  const toName = (to ?? '').trim();
+  if (!fromKey || !toName || fromKey === toName.toLowerCase()) return;
+  setDeals((prev) =>
+    prev.map((d) => ({
+      ...d,
+      items: d.items.map((item) =>
+        !item.choice && item.label.trim().toLowerCase() === fromKey
+          ? { ...item, label: toName }
+          : item,
+      ),
+    })),
+  );
+}
+
+/**
+ * Cascade a product delete into every deal: drop the dead plain-label item
+ * from each deal (choice items stay — they resolve live from categories).
+ * Deals left with zero items are removed entirely: an empty combo can never
+ * be built at the till, so keeping it would only render a dead tile.
+ */
+export function removeProductFromDeals(productName: string) {
+  const key = (productName ?? '').trim().toLowerCase();
+  if (!key) return;
+  setDeals((prev) =>
+    prev
+      .map((d) => ({
+        ...d,
+        items: d.items.filter(
+          (item) => item.choice || item.label.trim().toLowerCase() !== key,
+        ),
+      }))
+      .filter((d) => d.items.length > 0),
+  );
+}
+
 /* ---------------------------- Id-based helpers ---------------------------- */
 // Backwards-compatible, snapshot-reading helpers the cashier calls by deal id.
 

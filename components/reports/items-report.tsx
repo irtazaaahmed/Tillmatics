@@ -22,14 +22,14 @@ import {
   ChartTooltip,
   GRID_STROKE,
   TOOLTIP_CURSOR,
-} from '@/components/chart-ui';
+} from '@/components/reports/chart-ui';
 import {
   currency,
   PERIOD_FACTOR,
   Panel,
   StatCard,
   type PeriodId,
-} from '@/components/report-ui';
+} from '@/components/reports/report-ui';
 
 type ItemRow = {
   name: string;
@@ -93,10 +93,12 @@ export default function ItemsReport({ period = '7d' }: { period?: PeriodId }) {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
       <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
+      </div>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

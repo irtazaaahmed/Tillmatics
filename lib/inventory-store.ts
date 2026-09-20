@@ -18,6 +18,7 @@ import {
   type InventoryPermission,
 } from '@/lib/inventory-permissions';
 import { setNotifications, type PosNotification } from '@/lib/pos-store';
+import { actorName } from '@/lib/session-store';
 import { formatCurrency } from '@/lib/payment-logic';
 
 /* ---------------------------------- Types --------------------------------- */
@@ -586,6 +587,8 @@ export interface WastageLog {
    * the loss was absorbed and not charged back to a supplier.
    */
   claim?: { supplierId: number; amount: number } | null;
+  /** Idempotency key — a repeat call with the same key is a no-op. */
+  clientRef?: string;
 }
 
 export type MovementType =
@@ -2036,12 +2039,16 @@ export function adjustStock(
   qtyChange: number,
   type: MovementType,
   reason: string,
-  user = 'Current User',
+  user = actorName(),
 ) {
   const item = state.items.find((i) => i.id === itemId);
   if (!item) return;
   const prevStock = item.currentStock;
   const newStock = Math.max(0, +(item.currentStock + qtyChange).toFixed(2));
+  // Log what ACTUALLY moved, not what was requested — the 0-floor clamps
+  // overshoots, and an audit row whose quantity disagrees with its balance
+  // math would make the trail drift from reality.
+  const actualDelta = +(newStock - prevStock).toFixed(2);
   const updated = deriveItem({ ...item, currentStock: newStock, lastUpdated: today() });
   state.items = state.items.map((i) => (i.id === itemId ? updated : i));
   state.movements = [
@@ -2050,7 +2057,7 @@ export function adjustStock(
       itemId,
       date: today(),
       type,
-      qtyChange,
+      qtyChange: actualDelta,
       balanceAfter: newStock,
       reason,
       user,
@@ -2060,7 +2067,7 @@ export function adjustStock(
   recordInventoryTransaction({
     itemId,
     type: qtyChange >= 0 ? 'STOCK_ADJUSTMENT_IN' : 'STOCK_ADJUSTMENT_OUT',
-    quantity: qtyChange,
+    quantity: actualDelta,
     previousBalance: prevStock,
     newBalance: newStock,
     referenceType: 'Adjustment',
@@ -2237,10 +2244,14 @@ function syncItemFromBatches(
   reason: string,
   user: string,
 ) {
+  const before = state.items.find((i) => i.id === itemId)?.currentStock ?? 0;
   const updated = recalcItemBalance(itemId);
   if (!updated) return;
+  // Movement logs what ACTUALLY moved (the recalc may clamp/round), not the
+  // requested delta — keeps the audit trail consistent with balances.
+  const actual = +(updated.currentStock - before).toFixed(2);
   state.movements = [
-    { id: nextId(state.movements), itemId, date: today(), type, qtyChange, balanceAfter: updated.currentStock, reason, user },
+    { id: nextId(state.movements), itemId, date: today(), type, qtyChange: actual, balanceAfter: updated.currentStock, reason, user },
     ...state.movements,
   ];
 }
@@ -2299,7 +2310,7 @@ export function procureAndReceive(input: {
     poId: po.id,
     supplierId: input.supplierId,
     dateReceived: today(),
-    receivedBy: input.receivedBy ?? 'Current User',
+    receivedBy: input.receivedBy ?? actorName(),
     notes: input.notes ?? '',
     items: lines.map((l) => ({
       itemId: l.itemId,
@@ -2352,7 +2363,7 @@ export function procurePending(input: {
   });
 }
 
-export function restockItem(itemId: number, lot: RestockLot, user = 'Current User') {
+export function restockItem(itemId: number, lot: RestockLot, user = actorName()) {
   const item = state.items.find((i) => i.id === itemId);
   if (!item || lot.qty <= 0) return;
   // A restock raises a real, pending purchase order — it does NOT add stock on
@@ -2391,7 +2402,7 @@ export function adjustStockManual(
   itemId: number,
   qtyChange: number,
   reason: string,
-  user = 'Current User',
+  user = actorName(),
   unitCost?: number,
 ) {
   const item = state.items.find((i) => i.id === itemId);
@@ -2437,7 +2448,7 @@ export function adjustStockManual(
     itemId,
     batchId: adjBatchId,
     type: qtyChange > 0 ? 'STOCK_ADJUSTMENT_IN' : 'STOCK_ADJUSTMENT_OUT',
-    quantity: qtyChange,
+    quantity: +(newStock - prevStock).toFixed(2),
     previousBalance: prevStock,
     newBalance: newStock,
     referenceType: 'Adjustment',
@@ -2619,7 +2630,7 @@ export function saveItem(input: SaveItemInput): InventoryItem {
       qtyChange: input.openingStock,
       balanceAfter: input.openingStock,
       reason: 'Opening Balance',
-      user: 'Current User',
+      user: actorName(),
     },
     ...state.movements,
   ];
@@ -2726,6 +2737,69 @@ export function recipeFor(
 export function deleteRecipe(id: number) {
   state.recipes = state.recipes.filter((r) => r.id !== id);
   emit();
+}
+
+/* --------------------- Product rename/delete cascades --------------------- */
+// Recipes link to products by NAME (`linkedProduct`), not id. Without these
+// cascades a product rename would orphan its recipes (till sale of the renamed
+// product would find no recipe and the checkout would block with "No Recipe
+// Found"), and a product delete would leave its recipes active forever — where
+// a future product re-created with the same name silently inherits the stale
+// ingredient list and the till deducts the OLD recipe.
+
+/** Point every recipe of `from` at the renamed product `to`. Case-insensitive. */
+export function renameRecipesForProduct(from: string, to: string): number {
+  const fromKey = (from ?? '').trim().toLowerCase();
+  const toName = (to ?? '').trim();
+  if (!fromKey || !toName || fromKey === toName.toLowerCase()) return 0;
+  let count = 0;
+  state.recipes = state.recipes.map((r) => {
+    if (r.linkedProduct.trim().toLowerCase() !== fromKey) return r;
+    count++;
+    return { ...r, linkedProduct: toName };
+  });
+  if (count) emit();
+  return count;
+}
+
+/** Re-key a product's recipes after a variant-label rename (S → Regular etc). */
+export function renameVariantInRecipes(
+  productName: string,
+  fromVariant: string,
+  toVariant: string,
+): number {
+  const key = (productName ?? '').trim().toLowerCase();
+  const fromKey = normalizeVariant(fromVariant);
+  const to = (toVariant ?? '').trim();
+  if (!key || !fromKey) return 0;
+  let count = 0;
+  state.recipes = state.recipes.map((r) => {
+    if (!r.active || r.linkedProduct.trim().toLowerCase() !== key) return r;
+    if (normalizeVariant(r.variant) !== fromKey) return r;
+    count++;
+    return { ...r, variant: to };
+  });
+  if (count) emit();
+  return count;
+}
+
+/**
+ * Cascade a product delete: deactivate its recipes (not delete — the history
+ * stays in the Recipes tab, and `recipeFor` only reads active recipes, so a
+ * product later re-created with the same name cannot silently inherit a stale
+ * ingredient list). Returns the number deactivated.
+ */
+export function deactivateRecipesForProduct(productName: string): number {
+  const key = (productName ?? '').trim().toLowerCase();
+  if (!key) return 0;
+  let count = 0;
+  state.recipes = state.recipes.map((r) => {
+    if (!r.active || r.linkedProduct.trim().toLowerCase() !== key) return r;
+    count++;
+    return { ...r, active: false };
+  });
+  if (count) emit();
+  return count;
 }
 
 /* -------------------------- Sale-deduction engine ------------------------- */
@@ -3133,7 +3207,7 @@ export function recordRefundWastage(
   orderId: string | number,
   refundKey?: string,
   quantityRatio = 1,
-  user = 'Cashier',
+  user = actorName(),
 ) {
   const orderKey = String(orderId);
   const marker = refundKey ?? `order-${orderKey}`;
@@ -3527,7 +3601,7 @@ export function createRestockRequest(input: NewRestockInput): RestockRequest {
     status: 'Requested',
     supplierId: input.supplierId ?? item?.preferredSupplierId ?? 0,
     createdAt: today(),
-    createdBy: input.createdBy ?? 'Current User',
+    createdBy: input.createdBy ?? actorName(),
     notes: input.notes ?? '',
     purchaseOrderId: null,
     sourceKey: input.sourceKey,
@@ -4473,7 +4547,7 @@ export interface CorrectReceiptResult {
 export function correctReceipt(
   receiptId: number,
   corrections: ReceiptCorrection[],
-  user = 'Current User',
+  user = actorName(),
 ): CorrectReceiptResult {
   const receipt = state.receipts.find((r) => r.id === receiptId);
   if (!receipt) return { ok: false, reason: 'Receipt not found' };
@@ -4811,6 +4885,11 @@ interface WastageInput {
    */
   batchId?: number;
   /**
+   * Idempotency key: a repeat call with the same key is a no-op, so a
+   * double-click / double event can never draw stock down twice.
+   */
+  clientRef?: string;
+  /**
    * When set, the wastage cost is charged back to this supplier as a claim,
    * reducing their outstanding payable (used for goods that arrived damaged or
    * short-dated). Typically the item's preferred supplier.
@@ -4858,6 +4937,10 @@ interface WastageInput {
   export function logWastage(input: WastageInput) {
   const item = state.items.find((i) => i.id === input.itemId);
   if (!item) return;
+  // Idempotency guard — same module convention as the sale-deduction key and
+  // the GRN signature: a repeat submission (double-click, duplicate event)
+  // with the same clientRef must never draw stock down a second time.
+  if (input.clientRef && state.wastage.some((w) => w.clientRef === input.clientRef)) return;
   if (!Number.isFinite(input.qtyWasted) || input.qtyWasted <= 0) return;
 
   // Materialize unbatched opening stock before committing the FIFO draw. This
@@ -4910,6 +4993,7 @@ interface WastageInput {
       comped: input.reason === COMP_REASON,
       consumed,
       claim,
+      clientRef: input.clientRef,
     },
     ...state.wastage,
   ];
@@ -5209,8 +5293,8 @@ export function createStockCount(input: CreateStockCountInput): StockCount {
     scope: input.scope,
     batchLevel,
     status: 'Draft',
-    createdBy: input.createdBy ?? 'Current User',
-    assignedTo: input.assignedTo ?? (input.createdBy ?? 'Current User'),
+    createdBy: input.createdBy ?? actorName(),
+    assignedTo: input.assignedTo ?? (input.createdBy ?? actorName()),
     createdAt: new Date().toISOString(),
     startedAt: null,
     completedAt: null,
@@ -5733,7 +5817,7 @@ export function createStockTransfer(input: CreateTransferInput): StockTransfer |
     destinationLocationId: input.destinationLocationId,
     status: 'Draft',
     reason: input.reason ?? '',
-    requestedBy: input.requestedBy ?? 'Current User',
+    requestedBy: input.requestedBy ?? actorName(),
     approvedBy: null,
     createdAt: new Date().toISOString(),
     approvedAt: null,
@@ -5810,11 +5894,25 @@ export function dispatchStockTransfer(id: number) {
  * completion idempotent. Batch identity is preserved: batches are untouched,
  * and a batch-specific line carries its `batchId` onto both ledger rows.
  */
-export function completeStockTransfer(id: number, user = 'Current User') {
+export function completeStockTransfer(id: number, user = actorName()): boolean {
   const t = state.transfers.find((x) => x.id === id);
-  if (!t) return;
-  if (t.status === 'Completed') return;
-  if (t.status !== 'In Transit' && t.status !== 'Approved') return;
+  if (!t) return false;
+  if (t.status === 'Completed') return false;
+  if (t.status !== 'In Transit' && t.status !== 'Approved') return false;
+
+  // Source availability gate — previously the one stock-out path that posted
+  // without validating. The derived per-location projection only counts
+  // COMPLETED transfers, so this transfer's own outflow is not yet subtracted
+  // and the check is against real availability. In-flight transfers from the
+  // same source validate sequentially: the first completion updates the
+  // projection for the next. Overtyped lines are rejected, not clamped — same
+  // policy as production/wastage, which block impossible draws.
+  for (const line of t.lines) {
+    const item = state.items.find((i) => i.id === line.itemId);
+    if (!item) continue;
+    const atSource = computeItemLocationStock(item, state.transfers)[t.sourceLocationId] ?? 0;
+    if (line.qty > +atSource.toFixed(2) + 1e-9) return false;
+  }
 
   const srcName = state.locations.find((l) => l.id === t.sourceLocationId)?.name ?? t.sourceLocationId;
   const dstName = state.locations.find((l) => l.id === t.destinationLocationId)?.name ?? t.destinationLocationId;
@@ -5867,6 +5965,7 @@ export function completeStockTransfer(id: number, user = 'Current User') {
     x.id === id ? { ...x, status: 'Completed', completedAt: now, dispatchedAt: x.dispatchedAt ?? now } : x,
   );
   emit();
+  return true;
 }
 
 /** Cancel a transfer any time before it is Completed. No stock change. */
@@ -6119,7 +6218,7 @@ export interface CreateProductionResult {
  */
 export function createProductionBatch(
   input: CreateProductionInput,
-  user = 'Current User',
+  user = actorName(),
 ): CreateProductionResult {
   const recipe = state.productionRecipes.find((r) => r.id === input.recipeId);
   if (!recipe) return { ok: false, preview: null, error: 'Preparation recipe not found' };
@@ -6569,7 +6668,7 @@ export function editBatchMetadata(input: EditBatchMetaInput): MutationResult {
     return { ok: false, reason: 'This batch was changed elsewhere — reload and try again.' };
   }
   const at = new Date().toISOString();
-  const by = input.user ?? 'Current User';
+  const by = input.user ?? actorName();
   const edits: BatchEdit[] = [];
   const patch: Partial<ItemBatch> = {};
   const track = (
@@ -6675,7 +6774,7 @@ export function adjustBatchQuantity(input: AdjustBatchInput): MutationResult {
       version: nextVersion(b.version),
     };
   });
-  syncItemFromBatches(batch.itemId, 'Manual Adjust', qtyChange, `${input.type}: ${input.reason.trim()}`, input.user ?? 'Current User');
+  syncItemFromBatches(batch.itemId, 'Manual Adjust', qtyChange, `${input.type}: ${input.reason.trim()}`, input.user ?? actorName());
   const newStock = state.items.find((i) => i.id === batch.itemId)?.currentStock ?? prev;
   recordInventoryTransaction({
     itemId: batch.itemId,
@@ -6687,7 +6786,7 @@ export function adjustBatchQuantity(input: AdjustBatchInput): MutationResult {
     newBalance: newStock,
     referenceType: 'Adjustment',
     reason: `${input.type}: ${input.reason.trim()}`,
-    userId: input.user ?? 'Current User',
+    userId: input.user ?? actorName(),
     chain: {
       restockRequestId: batch.restockRequestId ?? null,
       purchaseOrderId: batch.poId ?? null,
@@ -6766,7 +6865,7 @@ export function amendPurchaseOrder(input: AmendPOInput): MutationResult {
   const amendment: POAmendment = {
     id: (po.amendments?.length ?? 0) + 1,
     at: today(),
-    by: input.by ?? 'Current User',
+    by: input.by ?? actorName(),
     approvedBy: input.approvedBy ?? null,
     reason: input.reason.trim(),
     lines: amendmentLines,
@@ -6828,7 +6927,7 @@ export function closePOLineShortfall(
   poId: number,
   itemId: number,
   reason: string,
-  by = 'Current User',
+  by = actorName(),
 ): MutationResult {
   const po = state.purchaseOrders.find((p) => p.id === poId);
   const line = po?.items.find((i) => i.itemId === itemId);
@@ -6971,7 +7070,7 @@ export function returnToSupplier(input: ReturnToSupplierInput): ReturnResult {
   const id = nextId(state.returns);
   const year = new Date().getFullYear();
   const returnNumber = `RET-${year}-${String(id).padStart(4, '0')}`;
-  const by = input.createdBy ?? 'Current User';
+  const by = input.createdBy ?? actorName();
   const retLines: SupplierReturnLine[] = [];
   let creditAmount = 0;
 
@@ -7181,7 +7280,7 @@ export function receiveReplacementForReturn(input: ReplacementInput): Replacemen
     poId: ret.poId,
     supplierId: ret.supplierId,
     dateReceived: today(),
-    receivedBy: input.receivedBy ?? 'Current User',
+    receivedBy: input.receivedBy ?? actorName(),
     notes: `Replacement for return ${ret.returnNumber}`,
     items: ret.lines.map((l) => ({
       itemId: l.itemId,

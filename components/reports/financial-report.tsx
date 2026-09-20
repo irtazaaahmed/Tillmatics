@@ -22,14 +22,14 @@ import {
   GRID_STROKE,
   TOOLTIP_CURSOR,
   renderLegend,
-} from '@/components/chart-ui';
+} from '@/components/reports/chart-ui';
 import {
   currency,
   PERIOD_FACTOR,
   Panel,
   StatCard,
   type PeriodId,
-} from '@/components/report-ui';
+} from '@/components/reports/report-ui';
 
 const BASE_MONTHS = [
   { period: 'Wk 1', revenue: 1180000, cogs: 472000, expenses: 318000 },
@@ -88,10 +88,12 @@ export default function FinancialReport({ period = '7d' }: { period?: PeriodId }
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
       <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
+      </div>
       </div>
 
       <Panel title="Revenue vs Cost & Expenses" subtitle="Profit contribution across the period">

@@ -30,6 +30,7 @@ import {
   type ItemBatch,
   type InventoryItem,
 } from '@/lib/inventory-store';
+import { actorName } from '@/lib/session-store';
 import {
   Badge,
   Button,
@@ -48,7 +49,7 @@ import {
   moneyExact,
   useToast,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
@@ -576,11 +577,14 @@ function WastageModal({ prefill, onClose }: { prefill?: Prefill; onClose: () => 
   const [batchId, setBatchId] = useState<number>(prefill?.batchId ?? 0); // 0 = auto FIFO
   const [qty, setQty] = useState<number>(1);
   const [reason, setReason] = useState<WastageReason>(prefill?.reason ?? 'Expired');
-  const [reportedBy, setReportedBy] = useState('Current User');
+  const [reportedBy, setReportedBy] = useState(actorName());
   const [notes, setNotes] = useState('');
   const [batchOpen, setBatchOpen] = useState(false);
   const [modalReasonOpen, setModalReasonOpen] = useState(false);
   const [claimFromSupplier, setClaimFromSupplier] = useState(false);
+  // Idempotency key for this modal-open: a double-click on Save can only
+  // produce one wastage entry (the store dedupes on this ref).
+  const [clientRef] = useState(() => `wst-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
   const item = items.find((i) => i.id === itemId);
   const openBatches = useMemo(
@@ -620,6 +624,7 @@ function WastageModal({ prefill, onClose }: { prefill?: Prefill; onClose: () => 
       reportedBy,
       notes,
       claimSupplierId: willClaim ? claimSupplier!.id : undefined,
+      clientRef,
     });
     toast.push(
       willClaim && claimAmount > 0

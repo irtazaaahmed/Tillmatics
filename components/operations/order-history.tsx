@@ -2,7 +2,7 @@
 
 import { Fragment, useMemo, useState } from 'react';
 import { History, ShoppingBag, CheckCircle2, Clock, Wallet, X } from 'lucide-react';
-import { currency, StatCard } from '@/components/report-ui';
+import { currency, StatCard } from '@/components/reports/report-ui';
 import { usePosOrdersState, type PosOrder } from '@/lib/pos-store';
 import {
   reverseOrder,
@@ -11,13 +11,7 @@ import {
   canRefundOrder,
 } from '@/services/orderActions';
 import { reverseSaleDeduction, recordRefundWastage } from '@/lib/inventory-store';
-import {
-  reverseCustomerOrder,
-  findCustomerByPhone,
-  getCreditTransactions,
-  normalizePhone,
-  type Customer as CrmCustomer,
-} from '@/lib/crm-store';
+import { reverseCustomerOrder, findCustomerByPhone, getCreditTransactions, normalizePhone, addCreditTransaction, settleCustomerBill, upsertCustomer, type Customer as CrmCustomer } from '@/lib/crm-store';
 import { ReceiptUpdateService } from '@/services/receiptUpdateService';
 import type { CompletedOrder } from '@/types/cashier';
 import {
@@ -35,6 +29,7 @@ import {
   SearchInput,
 } from '@/components/operations/operations-ui';
 import { FloatingSelect } from '@/components/cashier/floating-select';
+import { actorName } from '@/lib/session-store';
 
 /**
  * Order History — Operations screen.
@@ -59,6 +54,22 @@ import { FloatingSelect } from '@/components/cashier/floating-select';
 type HistStatus = 'PAID' | 'UNPAID' | 'PARTIAL' | 'REVERSED' | 'REFUNDED' | 'CANCELLED';
 
 const statusOf = (o: PosOrder): HistStatus => (o.status as HistStatus) ?? 'UNPAID';
+
+/**
+ * A ticket renders as CREDITED only when credit was formally taken on it — the
+ * Credit button or a ledger payment set `credit`/`paidCredit`, or the payment
+ * method is credit. Money merely owed (Pay Now with no amount → credit = 0) is
+ * a plain UNPAID bill, NOT credited — it stays out of the ledger until someone
+ * presses Credit.
+ */
+const isCreditedOrder = (o: PosOrder): boolean => {
+  const s = statusOf(o);
+  return (s === 'UNPAID' || s === 'PARTIAL') && (
+    (o.credit ?? 0) > 0 ||
+    ((o.paidCredit as number) ?? 0) > 0 ||
+    (o.paymentMethod as string) === 'credit'
+  );
+};
 
 /** Soft tonal badge palette — background + text + status-dot color. */
 const STATUS_PILL: Record<HistStatus, string> = {
@@ -97,16 +108,18 @@ const typeText = (o: PosOrder) =>
  * shared store as payments come in, so this reflects the live amount owed.
  */
 function leftToPay(o: PosOrder): number {
-  return (
-    (o.credit as number) ??
-    Math.max(0, (o.total ?? 0) - (((o.cash as number) ?? 0) + ((o.card as number) ?? 0) + ((o.online as number) ?? 0)))
-  );
+  // Credit orders: return credit field (may be partial or full)
+  // Non-credit orders: calculate from total minus payments
+  if (o.credit != null && o.credit > 0) {
+    return o.credit;
+  }
+  return Math.max(0, (o.total ?? 0) - (((o.cash as number) ?? 0) + ((o.card as number) ?? 0) + ((o.online as number) ?? 0)));
 }
 
 /* --------------------------------- Filters -------------------------------- */
 
 type TypeFilter = 'ALL' | 'dine-in' | 'takeaway' | 'delivery';
-type StatusFilter = 'ALL' | HistStatus;
+type StatusFilter = 'ALL' | HistStatus | 'CREDITED';
 
 const TYPE_OPTIONS = [
   { value: 'dine-in', label: 'Dine-In' },
@@ -118,6 +131,7 @@ const STATUS_OPTIONS = [
   { value: 'PAID', label: 'Paid' },
   { value: 'PARTIAL', label: 'Partial' },
   { value: 'UNPAID', label: 'Unpaid' },
+  { value: 'CREDITED', label: 'Credited' },
   { value: 'REVERSED', label: 'Reversed' },
   { value: 'REFUNDED', label: 'Refunded' },
   { value: 'CANCELLED', label: 'Cancelled' },
@@ -147,55 +161,36 @@ export default function OrderHistory() {
   const [splitCash, setSplitCash] = useState('');
   const [splitOnline, setSplitOnline] = useState('');
 
-  // Amount still owed on the ticket being settled.
-  const pending = payOrder ? (payOrder.credit ?? leftToPay(payOrder)) : 0;
-
-  // Customer Credit History Drawer state
+  // Customer Credit History Drawer state (UI only — no credited-order logic).
   const [creditCustomer, setCreditCustomer] = useState<CrmCustomer | null>(null);
   const [creditDrawerOrder, setCreditDrawerOrder] = useState<PosOrder | null>(null);
   const [showCreditDrawer, setShowCreditDrawer] = useState(false);
+  const [billPayAmount, setBillPayAmount] = useState('');
 
-  const openCreditDrawer = (o: PosOrder) => {
-    const phone = (o as any).customerPhone || o.dineInPhone || (o as any).deliveryPhone || (o as any).takeawayPhone;
-    const c = phone ? findCustomerByPhone(phone) : null;
-    if (c) {
-      setCreditCustomer(c);
-    } else if (phone) {
-      setCreditCustomer({
-        id: 0,
-        name: (o as any).customerName || `Customer (...${phone.slice(-4)})`,
-        email: '',
-        phone: phone,
-        avatar: 'CP',
-        dateOfBirth: null,
-        anniversary: null,
-        address: (o as any).deliveryAddress || (o as any).takeawayAddress || '',
-        city: '',
-        zipCode: '',
-        segment: 'New',
-        totalOrders: 1,
-        totalSpent: o.total || 0,
-        averageOrderValue: o.total || 0,
-        lastOrderDate: null,
-        lastVisitDate: null,
-        favoriteItems: [],
-        dietaryPreferences: [],
-        allergies: [],
-        creditBalance: -(o.credit || leftToPay(o)),
-        creditLimit: 200,
-        loyaltyPoints: 0,
-        referralCount: 0,
-        notes: '',
-        tags: [],
-        createdAt: new Date().toISOString().split('T')[0],
-        status: 'Active',
-      });
-    } else {
-      setCreditCustomer(null);
+  // Settle the drawer customer's WHOLE outstanding bill: FIFO oldest-first
+  // (oldest orders flip to PAID, the newest can stay PARTIAL, excess becomes
+  // prepaid credit) with the ledger rows written by the shared helper — the
+  // exact same path the CRM Credit Ledger's bulk payment uses, so orders and
+  // ledger always agree no matter where the payment was taken.
+  const payDrawerBill = (phone: string, totalOwed: number) => {
+    const amount = parseFloat(billPayAmount) || totalOwed;
+    setBillPayAmount('');
+    if (!(amount > 0)) return;
+    const cust = findCustomerByPhone(phone) || upsertCustomer({ phone });
+    const { result } = settleCustomerBill({
+      customerId: cust.id,
+      orders,
+      amount,
+      staffName: actorName(),
+      description: 'Bill payment (Order History drawer)',
+    });
+    if (result.allocations.length > 0) {
+      setOrders(result.updatedOrders);
     }
-    setCreditDrawerOrder(o);
-    setShowCreditDrawer(true);
   };
+
+  // Amount still owed on the ticket being settled.
+  const pending = payOrder ? leftToPay(payOrder) : 0;
 
   const openPayModal = (o: PosOrder) => {
     setPayOrder(o);
@@ -242,30 +237,75 @@ export default function OrderHistory() {
       closePayModal();
       return;
     }
+    const target = orders.find((o) => keyOf(o) === payKey);
+    const pendingOf = target ? Math.max(0, leftToPay(target)) : 0;
+    const applied = Math.min(pendingOf, paymentAmount);
+    const wasUnpaidNoCredit = target && target.status === 'UNPAID' && (target.credit == null || target.credit === 0);
+    const phone = target ? ((target as any).customerPhone || (target as any).dineInPhone || (target as any).deliveryPhone || (target as any).takeawayPhone || (target as any).phone || (target as any).customer?.phone) : null;
+
+    // DYNAMIC CREDIT CONVERSION: if the order is UNPAID with no credit yet
+    // (created via Pay Now without amount) and has a customer phone, convert
+    // it to a credit order before settlement so it shows CREDITED badge and
+    // receipt displays credit lines. Write "Credit Used" to ledger FIRST and
+    // only flip the order if the write actually landed — a rejected write
+    // (credit limit / blacklisted) must never create order debt with no
+    // balance behind it.
+    let converted = false;
+    if (wasUnpaidNoCredit && phone && pendingOf > 0) {
+      const cust = findCustomerByPhone(phone) || upsertCustomer({ phone });
+      if (cust) {
+        converted = !!addCreditTransaction({
+          customerId: cust.id,
+          type: 'Credit Used',
+          amount: pendingOf,
+          description: `Order #${target.orderNumber} converted to credit in Order History`,
+          orderId: target.orderNumber,
+          staffName: actorName(),
+        });
+        if (!converted) {
+          alert(`Credit conversion rejected for Order #${target.orderNumber} — check the customer's credit status. The ticket stays ${target.status}.`);
+        }
+      }
+    }
+
     setOrders((prev) =>
       prev.map((o) => {
         if (keyOf(o) !== payKey) return o;
-        const isCredit = o.credit != null;
-        const pendingOf = Math.max(0, isCredit ? (o.credit ?? 0) : leftToPay(o));
-        const applied = Math.min(pendingOf, paymentAmount);
-        const remaining = pendingOf - applied;
+        const remaining = Math.max(0, pendingOf - applied);
+        // If converting UNPAID→CREDITED, set credit and originalCredit before payment
+        const needsConversion = converted;
         const settled = {
           ...o,
-          status: remaining === 0 ? ('PAID' as const) : ('PARTIAL' as const),
+          status: remaining <= 0 ? ('PAID' as const) : ('PARTIAL' as const),
           cash: (o.cash ?? 0) + (tender.cash ?? 0),
           card: (o.card ?? 0) + (tender.card ?? 0),
           online: (o.online ?? 0) + (tender.online ?? 0),
+          credit: needsConversion ? remaining : (o.credit != null ? remaining : undefined),
+          originalCredit: needsConversion ? pendingOf : (o as any).originalCredit,
+          paidCredit: ((o.paidCredit as number) ?? 0) + (needsConversion || o.credit != null ? applied : 0),
         };
-        return isCredit
-          ? {
-              ...settled,
-              credit: remaining,
-              paidCredit: ((o as any).paidCredit ?? 0) + applied,
-              originalCredit: (o as any).originalCredit ?? pendingOf,
-            }
-          : settled;
+        return settled as PosOrder;
       }),
     );
+
+    // If the ticket carried credit (or was just converted), sync payment to ledger
+    const hadOrGotCredit = (target && target.credit != null && target.credit > 0) || converted;
+    if (target && hadOrGotCredit && applied > 0 && phone) {
+      const cust = findCustomerByPhone(phone) || upsertCustomer({ phone });
+      if (cust) {
+        const payTxn = addCreditTransaction({
+          customerId: cust.id,
+          type: 'Payment Received',
+          amount: applied,
+          description: `Order #${target.orderNumber} credit settled in Order History`,
+          orderId: target.orderNumber,
+          staffName: actorName(),
+        });
+        if (!payTxn) {
+          alert(`Payment ledger write rejected for Order #${target.orderNumber} — the ticket is settled but the CRM ledger row was NOT recorded. Check the customer's status.`);
+        }
+      }
+    }
 
     closePayModal();
   };
@@ -279,7 +319,7 @@ export default function OrderHistory() {
   // reflects it too.
   const handleReverse = async (o: PosOrder) => {
     const order = o as unknown as CompletedOrder;
-    const result = reverseOrder(order, 'admin-001');
+    const result = reverseOrder(order, actorName());
     if (!result.success || !result.updatedOrder) {
       alert(result.message);
       return;
@@ -292,13 +332,13 @@ export default function OrderHistory() {
     // and that must not stop the order from being reversed.
     if (order.id != null) {
       try {
-        reverseSaleDeduction(order.id, 'admin-001');
+        reverseSaleDeduction(order.id, actorName());
       } catch (error) {
         console.error('[v0] Stock return skipped on reverse:', error);
       }
     }
 
-    // Revert customer spend & credit in CRM
+    // Revert customer spend in CRM
     const custPhone = (order as any).customerPhone || (order as any).dineInPhone || (order as any).deliveryPhone || (order as any).takeawayPhone;
     if (custPhone) {
       try {
@@ -306,8 +346,7 @@ export default function OrderHistory() {
           orderNumber: Number(order.orderNumber),
           phone: custPhone,
           total: order.total || 0,
-          credit: (order as any).credit || 0,
-          staffName: 'admin-001',
+          staffName: actorName(),
         });
       } catch (error) {
         console.error('[crm] Customer reversal skipped on reverse:', error);
@@ -339,7 +378,7 @@ export default function OrderHistory() {
   // shared store so both histories agree.
   const handleRefund = async (o: PosOrder) => {
     const order = o as unknown as CompletedOrder;
-    const result = refundOrder(order, 'admin-001');
+    const result = refundOrder(order, actorName());
     if (!result.success || !result.updatedOrder) {
       alert(result.message);
       return;
@@ -360,7 +399,7 @@ export default function OrderHistory() {
           order.id,
           `${order.id}-${refundedAt instanceof Date ? refundedAt.getTime() : Date.now()}`,
           refundRatio,
-          'admin-001',
+          actorName(),
         );
       } catch (error) {
         console.error('[v0] Wastage record skipped on refund:', error);
@@ -387,7 +426,13 @@ export default function OrderHistory() {
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
       .filter((o) => {
         if (typeFilter !== 'ALL' && o.orderType !== typeFilter) return false;
-        if (statusFilter !== 'ALL' && statusOf(o) !== statusFilter) return false;
+        if (statusFilter !== 'ALL') {
+          if (statusFilter === 'CREDITED') {
+            if (!isCreditedOrder(o)) return false;
+          } else if (statusOf(o) !== statusFilter) {
+            return false;
+          }
+        }
         if (search) {
           const q = search.replace(/\D/g, '');
           const num = String(o.orderNumber ?? '').padStart(5, '0');
@@ -511,20 +556,7 @@ export default function OrderHistory() {
                   return (
                     <Fragment key={key}>
                       <tr
-                        onClick={() => {
-                          // A credited ticket (still owed or settled-from-credit)
-                          // opens the customer's Credit Ledger drawer on press;
-                          // every other order keeps the expand-items behavior.
-                          if (
-                            (owed > 0 || (o as any).originalCredit > 0) &&
-                            status !== 'REVERSED' &&
-                            status !== 'REFUNDED'
-                          ) {
-                            openCreditDrawer(o);
-                          } else {
-                            setOpenKey(open ? null : key);
-                          }
-                        }}
+                        onClick={() => setOpenKey(open ? null : key)}
                         className={`group cursor-pointer text-center transition-colors [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0 ${
                           open ? 'bg-gray-50' : 'bg-white hover:bg-gray-50/70'
                         }`}
@@ -553,13 +585,29 @@ export default function OrderHistory() {
                         </td>
                         <td className="px-3 py-3 text-center text-[12px] font-normal tabular-nums text-gray-900">
                           {currency(o.total ?? 0)}
+                          {owed > 0 && (
+                            <p className="text-[10px] font-bold text-orange-600">
+                              Left: Rs {owed.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </p>
+                          )}
                         </td>
                         <td className="px-3 py-3">
-                          <span
-                            className={`inline-flex w-24 items-center justify-center rounded-md px-2.5 py-1 text-[12px] font-normal ${STATUS_PILL[status]}`}
-                          >
-                            {status.charAt(0) + status.slice(1).toLowerCase()}
-                          </span>
+                          {(() => {
+                            const isCredited = isCreditedOrder(o);
+                            const pillClass = isCredited && status === 'UNPAID'
+                              ? 'bg-blue-600 text-white ring-1 ring-blue-600'
+                              : STATUS_PILL[status];
+                            const pillLabel = isCredited && status === 'UNPAID'
+                              ? 'Credited'
+                              : status.charAt(0) + status.slice(1).toLowerCase();
+                            return (
+                              <span
+                                className={`inline-flex w-24 items-center justify-center rounded-md px-2.5 py-1 text-[12px] font-normal ${pillClass}`}
+                              >
+                                {pillLabel}
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="px-3 py-3">
                           <div className="flex items-center justify-center gap-2">
@@ -629,14 +677,7 @@ export default function OrderHistory() {
                                         </button>
                                       </TooltipTrigger>
                                       <TooltipContent>
-                                        <p>
-                                          Refund Order (Rs{' '}
-                                          {(status === 'PARTIAL'
-                                            ? o.total - (o.credit || 0)
-                                            : o.total
-                                          ).toFixed(2)}
-                                          )
-                                        </p>
+                                        <p>Refund Order (Rs {o.total.toFixed(2)})</p>
                                       </TooltipContent>
                                     </Tooltip>
                                   )}
@@ -853,7 +894,7 @@ export default function OrderHistory() {
                             remaining > 0 ? 'text-orange-700' : 'text-green-700'
                           }`}
                         >
-                          <span>{remaining > 0 ? 'Credit' : 'Excess'}</span>
+                          <span>{remaining > 0 ? 'Pending' : 'Excess'}</span>
                           <span>Rs {Math.abs(remaining).toFixed(2)}</span>
                         </div>
                       </div>
@@ -866,10 +907,71 @@ export default function OrderHistory() {
               <div className="flex gap-2 pb-4 pt-4">
                 <button
                   type="button"
-                  onClick={closePayModal}
+                  onClick={() => {
+                    // Credit = tag the whole outstanding amount as credited (same
+                    // completion path as Pay Now, but no money tendered): the order
+                    // keeps UNPAID status yet carries credit, so the history table
+                    // shows CREDITED, the Credit History drawer lists it, and a
+                    // "Credit Used" row lands in the CRM ledger. Any amount typed
+                    // into the modal is ignored — Credit always credits the full
+                    // remaining, matching the cashier's checkout payment modal.
+                    if (!payOrder || !payKey) return;
+                    const target = orders.find((o) => keyOf(o) === payKey) ?? payOrder;
+                    const pendingOf = Math.max(0, leftToPay(target));
+                    if (pendingOf <= 0) {
+                      closePayModal();
+                      return;
+                    }
+                    const phone =
+                      (target as any).customerPhone ||
+                      (target as any).dineInPhone ||
+                      (target as any).deliveryPhone ||
+                      (target as any).takeawayPhone ||
+                      (target as any).phone ||
+                      (target as any).customer?.phone ||
+                      null;
+                    if (!phone) {
+                      alert('Customer phone is required for a credit sale — the Credit Ledger tracks dues per customer.');
+                      return;
+                    }
+                    const wasUnpaidNoCredit = target.status === 'UNPAID' && (target.credit == null || target.credit === 0);
+                    const cust = findCustomerByPhone(phone) || upsertCustomer({ phone });
+                    // Ledger row FIRST — only tag the ticket credited if the
+                    // balance actually moved (same contract as the cashier's
+                    // Credit button and the settlePayment path above).
+                    const creditTxn = cust
+                      ? addCreditTransaction({
+                          customerId: cust.id,
+                          type: 'Credit Used',
+                          amount: pendingOf,
+                          description: wasUnpaidNoCredit
+                            ? `Order #${target.orderNumber} converted to credit in Order History`
+                            : `Order #${target.orderNumber} credited in Order History`,
+                          orderId: target.orderNumber,
+                          staffName: actorName(),
+                        })
+                      : undefined;
+                    if (!creditTxn) {
+                      alert(`Credit rejected for Order #${target.orderNumber} — check the customer's credit status. The ticket stays as is.`);
+                      closePayModal();
+                      return;
+                    }
+                    setOrders((prev) =>
+                      prev.map((o) =>
+                        keyOf(o) === payKey
+                          ? {
+                              ...o,
+                              credit: pendingOf,
+                              originalCredit: (o as any).originalCredit ?? pendingOf,
+                            }
+                          : o,
+                      ),
+                    );
+                    closePayModal();
+                  }}
                   className="flex-1 py-2.5 px-3 border-2 border-gray-200 hover:border-black rounded-lg font-semibold text-xs transition-all duration-150 text-black hover:bg-gray-50"
                 >
-                  Cancel
+                  Credit
                 </button>
                 <button
                   onClick={settlePayment}
@@ -1043,6 +1145,44 @@ export default function OrderHistory() {
                   </div>
                 </div>
 
+                {/* Pay Bill — settles the customer's whole outstanding balance
+                    FIFO (oldest orders clear first) and updates the ledger. */}
+                {(() => {
+                  // Mirrors the FIFO walker's "owed" rule in lib/crm-store.ts:
+                  // credit === 0 (Pay Now without amount) is a plain unpaid bill
+                  // the walker skips, so it stays out of this bulk total too —
+                  // settle it per-order via its own Pay Now button instead.
+                  const totalOwed = custOrders.reduce((sum, o) => {
+                    const s = statusOf(o);
+                    if (s !== 'UNPAID' && s !== 'PARTIAL') return sum;
+                    return o.credit !== 0 ? sum + leftToPay(o) : sum;
+                  }, 0);
+                  if (totalOwed <= 0 || !targetCust.phone) return null;
+                  return (
+                    <div className="shrink-0 border-b bg-gray-50 px-5 py-3">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          value={billPayAmount}
+                          onChange={(e) => setBillPayAmount(e.target.value)}
+                          placeholder={`Total owed: Rs ${totalOwed.toFixed(0)}`}
+                          className="flex-1 rounded-lg border-2 border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 outline-none transition-all focus:border-black"
+                        />
+                        <button
+                          onClick={() => payDrawerBill(targetCust.phone, totalOwed)}
+                          className="rounded-lg bg-black px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-gray-900"
+                        >
+                          Pay Bill
+                        </button>
+                      </div>
+                      <p className="mt-1.5 text-[10px] text-gray-500">
+                        Oldest orders clear first; a short payment leaves the newest order partial.
+                        Leave empty to pay the full Rs {totalOwed.toFixed(0)}.
+                      </p>
+                    </div>
+                  );
+                })()}
+
                 {/* Body Content */}
                 <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
                   {/* Recent Orders */}
@@ -1076,15 +1216,22 @@ export default function OrderHistory() {
                                     // A credit order prints as CREDITED here (the
                                     // ledger's own Recent Orders list), never as
                                     // the raw UNPAID/PARTIAL ticket status —
-                                    // mirroring the history drawer's badge rule.
+                                    // mirroring the history table's badge rule.
                                     const st = statusOf(o);
+                                    const isCredited =
+                                      st === 'UNPAID' &&
+                                      ((o.credit ?? 0) > 0 ||
+                                        ((o.paidCredit as number) ?? 0) > 0 ||
+                                        (o.paymentMethod as string) === 'credit');
                                     return (
                                       <span
                                         className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
-                                          STATUS_PILL[st]
+                                          isCredited
+                                            ? 'bg-blue-600 text-white'
+                                            : STATUS_PILL[st]
                                         }`}
                                       >
-                                        {o.status}
+                                        {isCredited ? 'CREDITED' : o.status}
                                       </span>
                                     );
                                   })()}

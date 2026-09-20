@@ -1,5 +1,5 @@
 import { CompletedOrder, OrderItem } from '@/types/cashier';
-import { generateOrderNumber, calculateTotal } from '@/utils/calculations';
+import { generateOrderNumber, calculateTotal } from '@/lib/calculations';
 
 /**
  * Service layer for order operations

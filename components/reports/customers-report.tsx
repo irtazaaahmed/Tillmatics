@@ -20,7 +20,7 @@ import {
   StatCard,
   type PeriodId,
   PERIOD_FACTOR,
-} from '@/components/report-ui';
+} from '@/components/reports/report-ui';
 
 type CustomerRow = {
   id: number;
@@ -101,6 +101,7 @@ export default function CustomersReport({ period = '7d' }: { period?: PeriodId }
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
@@ -132,6 +133,7 @@ export default function CustomersReport({ period = '7d' }: { period?: PeriodId }
           <LayoutGrid className="h-4 w-4" />
           {sortActive ? 'Finish Sorting' : 'Sort by Spend'}
         </button>
+      </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-2 lg:grid-cols-4">

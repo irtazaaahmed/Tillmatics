@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ReceiptPaymentDisplay } from '@/components/ReceiptPaymentDisplay';
+import { ReceiptPaymentDisplay } from '@/components/cashier/ReceiptPaymentDisplay';
 import { dummyOrders } from '@/lib/dummyOrders';
 
 export default function TestAllCasesPage() {

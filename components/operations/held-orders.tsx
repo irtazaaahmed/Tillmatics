@@ -7,7 +7,7 @@ import {
   AlertTriangle,
   Pause,
 } from 'lucide-react';
-import { currency } from '@/components/report-ui';
+import { currency } from '@/components/reports/report-ui';
 import {
   usePosHeldOrders,
   setHeldOrders,

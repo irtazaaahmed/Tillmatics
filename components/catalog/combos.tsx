@@ -17,7 +17,7 @@ import {
   ChevronRight,
   ChevronDown,
 } from 'lucide-react';
-import { Panel, StatCard, currency } from '@/components/report-ui';
+import { Panel, StatCard, currency } from '@/components/reports/report-ui';
 import { StatusBadge } from '@/components/operations/operations-ui';
 import {
   usePosDeals,
@@ -117,7 +117,8 @@ export default function Combos() {
   ];
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex h-full flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
@@ -136,8 +137,13 @@ export default function Combos() {
           />
         </div>
       </div>
+      </div>
 
-      <Panel title="Combos & Deals" subtitle="Bundle products into combos and time-limited deals">
+      <Panel
+        title="Combos & Deals"
+        subtitle="Bundle products into combos and time-limited deals"
+        className="scrollbar-hide min-h-0 flex-1 overflow-y-auto"
+      >
         {view === 'list' ? (
           <div className="-mx-1 overflow-x-auto">
             <table className="w-full min-w-[880px] border-collapse text-sm [&_td]:!text-center [&_th]:!text-center">

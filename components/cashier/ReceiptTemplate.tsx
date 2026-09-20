@@ -2,6 +2,18 @@
 
 import React, { useState } from 'react';
 
+/** Receipt parts that Settings → Receipt can switch off. */
+export type ReceiptSectionId =
+  | 'header'
+  | 'orderInfo'
+  | 'items'
+  | 'subtotal'
+  | 'discount'
+  | 'tax'
+  | 'total'
+  | 'payments'
+  | 'footer';
+
 interface ReceiptTemplateProps {
   data: {
     orderNumber: number;
@@ -37,11 +49,18 @@ interface ReceiptTemplateProps {
     businessAddress?: string;
     taxNumber?: string;
     receiptNumber?: number;
+    /** Customer's total outstanding credit (udhaar) across ALL their orders.
+     *  Positive = owed; shown under the per-order Credit line. */
+    customerCreditBalance?: number;
   };
   isPreview?: boolean;
+  hiddenSections?: ReceiptSectionId[];
   onClose?: () => void;
   onPrintComplete?: () => void;
 }
+
+/** The receipt payload — reused by the Settings → Receipt live preview. */
+export type ReceiptTemplateData = ReceiptTemplateProps['data'];
 
 /**
  * Thermal receipt template (288px / 80mm class).
@@ -52,11 +71,15 @@ interface ReceiptTemplateProps {
  */
 export function ReceiptTemplate({
   data,
+  hiddenSections = [],
   isPreview = false,
   onClose = () => {},
   onPrintComplete,
 }: ReceiptTemplateProps) {
   const [printing, setPrinting] = useState(false);
+
+  /** Every section is on unless the Settings → Receipt toggle turned it off. */
+  const show = (id: ReceiptSectionId) => !hiddenSections.includes(id);
 
   const detectPrinterType = (): string => {
     if (typeof window === 'undefined') return 'standard';
@@ -110,6 +133,10 @@ export function ReceiptTemplate({
     </div>
   );
 
+  /** Any sub-total row on screen — keeps TOTAL's divider from doubling up. */
+  const totalRowsVisible =
+    show('subtotal') || (show('discount') && !!data.discount) || (show('tax') && !!data.tax);
+
   const receipt = (
     <div
       className="receipt-template"
@@ -126,75 +153,88 @@ export function ReceiptTemplate({
         boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
       }}
     >
-      {/* Header */}
-      <div className="text-center" style={{ marginBottom: '6px' }}>
-        <h2 style={{ fontSize: '14px', fontWeight: 'bold', margin: 0 }}>
-          {data.businessName || 'BistroOS'}
-        </h2>
-        {data.businessTagline && <p style={{ fontSize: '9px', margin: 0 }}>{data.businessTagline}</p>}
-        <p style={{ fontSize: '9px', margin: 0 }}>
-          {data.businessAddress || '123 Restaurant Street, City'}
-        </p>
-        <p style={{ fontSize: '9px', margin: 0 }}>Tel: {data.businessPhone || '+92 300 1234567'}</p>
-        <p style={{ fontSize: '9px', margin: 0 }}>{data.taxNumber || 'NTN: 1234567-8'}</p>
-      </div>
-
-      <Divider />
-
-      {/* Order Info */}
-      <div style={{ marginBottom: '4px' }}>
-        <Row label="Order:" value={`BP-${String(data.orderNumber).padStart(5, '0')}`} />
-        <Row label="Token:" value={String(data.tokenNumber)} />
-        <Row label="Date:" value={`${formatDate(data.timestamp)} ${formatTime(data.timestamp)}`} />
-        <Row label="Type:" value={data.orderType.toUpperCase()} />
-        {data.tableNumber && <Row label="Table:" value={data.tableNumber} />}
-        {data.waiterName && <Row label="Waiter:" value={data.waiterName} />}
-        {data.customerName && <Row label="Customer:" value={data.customerName} />}
-        {data.riderName && <Row label="Rider:" value={data.riderName} />}
-      </div>
-
-      <Divider />
-
-      {/* Items */}
-      <div style={{ marginBottom: '4px' }}>
-        <div className="grid grid-cols-[1fr_auto_auto_auto] text-[9px] font-bold" style={{ gap: '8px' }}>
-          <span>ITEM</span>
-          <span>QTY</span>
-          <span>PRICE</span>
-          <span>TOTAL</span>
-        </div>
-        <div style={{ borderTop: '1px dashed #000', margin: '2px 0' }} />
-        {data.items.map((item, index) => (
-          <div key={index}>
-            <div className="flex justify-between py-1">
-              <div className="flex-1 text-[11px]">{item.name}</div>
-              <span className="text-center text-[9px]" style={{ width: '28px' }}>
-                {item.quantity}
-              </span>
-              <span className="text-right text-[9px]" style={{ width: '56px' }}>
-                Rs {item.price.toFixed(2)}
-              </span>
-              <span className="text-right text-[9px]" style={{ width: '56px' }}>
-                Rs {(item.total ?? item.price * item.quantity).toFixed(2)}
-              </span>
-            </div>
-            {item.notes && (
-              <div className="text-[8px] text-gray-500" style={{ marginLeft: '4px' }}>
-                &gt; {item.notes}
-              </div>
-            )}
+      {show('header') && (
+        <>
+          {/* Header */}
+          <div className="text-center" style={{ marginBottom: '6px' }}>
+            <h2 style={{ fontSize: '14px', fontWeight: 'bold', margin: 0 }}>
+              {data.businessName || 'BistroOS'}
+            </h2>
+            {data.businessTagline && <p style={{ fontSize: '9px', margin: 0 }}>{data.businessTagline}</p>}
+            <p style={{ fontSize: '9px', margin: 0 }}>
+              {data.businessAddress || '123 Restaurant Street, City'}
+            </p>
+            <p style={{ fontSize: '9px', margin: 0 }}>Tel: {data.businessPhone || '+92 300 1234567'}</p>
+            <p style={{ fontSize: '9px', margin: 0 }}>{data.taxNumber || 'NTN: 1234567-8'}</p>
           </div>
-        ))}
-      </div>
 
-      <Divider />
+          <Divider />
+        </>
+      )}
 
-      {/* Totals */}
-      <div className="flex justify-between text-[11px]" style={{ marginTop: '2px' }}>
-        <span>Subtotal</span>
-        <span>Rs {data.subtotal.toFixed(2)}</span>
-      </div>
-      {data.discount && (
+      {show('orderInfo') && (
+        <>
+          {/* Order Info */}
+          <div style={{ marginBottom: '4px' }}>
+            <Row label="Order:" value={`BP-${String(data.orderNumber).padStart(5, '0')}`} />
+            <Row label="Token:" value={String(data.tokenNumber)} />
+            <Row label="Date:" value={`${formatDate(data.timestamp)} ${formatTime(data.timestamp)}`} />
+            <Row label="Type:" value={data.orderType.toUpperCase()} />
+            {data.tableNumber && <Row label="Table:" value={data.tableNumber} />}
+            {data.waiterName && <Row label="Waiter:" value={data.waiterName} />}
+            {data.customerName && <Row label="Customer:" value={data.customerName} />}
+            {data.riderName && <Row label="Rider:" value={data.riderName} />}
+          </div>
+
+          <Divider />
+        </>
+      )}
+
+      {show('items') && (
+        <>
+          {/* Items */}
+          <div style={{ marginBottom: '4px' }}>
+            <div className="grid grid-cols-[1fr_auto_auto_auto] text-[9px] font-bold" style={{ gap: '8px' }}>
+              <span>ITEM</span>
+              <span>QTY</span>
+              <span>PRICE</span>
+              <span>TOTAL</span>
+            </div>
+            <div style={{ borderTop: '1px dashed #000', margin: '2px 0' }} />
+            {data.items.map((item, index) => (
+              <div key={index}>
+                <div className="flex justify-between py-1">
+                  <div className="flex-1 text-[11px]">{item.name}</div>
+                  <span className="text-center text-[9px]" style={{ width: '28px' }}>
+                    {item.quantity}
+                  </span>
+                  <span className="text-right text-[9px]" style={{ width: '56px' }}>
+                    Rs {item.price.toFixed(2)}
+                  </span>
+                  <span className="text-right text-[9px]" style={{ width: '56px' }}>
+                    Rs {(item.total ?? item.price * item.quantity).toFixed(2)}
+                  </span>
+                </div>
+                {item.notes && (
+                  <div className="text-[8px] text-gray-500" style={{ marginLeft: '4px' }}>
+                    &gt; {item.notes}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <Divider />
+        </>
+      )}
+
+      {show('subtotal') && (
+        <div className="flex justify-between text-[11px]" style={{ marginTop: '2px' }}>
+          <span>Subtotal</span>
+          <span>Rs {data.subtotal.toFixed(2)}</span>
+        </div>
+      )}
+      {show('discount') && data.discount && (
         <div className="flex justify-between text-[10px]">
           <span>
             Disc (
@@ -203,7 +243,7 @@ export function ReceiptTemplate({
           <span>- Rs {data.discount.amount.toFixed(2)}</span>
         </div>
       )}
-      {data.tax && (
+      {show('tax') && data.tax && (
         <div className="flex justify-between text-[10px]">
           <span>
             {data.tax.name} ({data.tax.rate}%)
@@ -212,35 +252,46 @@ export function ReceiptTemplate({
         </div>
       )}
 
-      <Divider />
+      {totalRowsVisible && <Divider />}
 
-      <div className="flex justify-between text-[12px] font-bold">
-        <span>TOTAL</span>
-        <span>Rs {data.total.toFixed(2)}</span>
-      </div>
+      {show('total') && (
+        <div className="flex justify-between text-[12px] font-bold">
+          <span>TOTAL</span>
+          <span>Rs {data.total.toFixed(2)}</span>
+        </div>
+      )}
 
-      {/* Payments */}
-      <div style={{ borderTop: '2px solid #000', padding: '4px 0', marginTop: '4px' }}>
-        {data.cash > 0 && <Row label="Cash" value={`Rs ${data.cash.toFixed(2)}`} />}
-        {data.card > 0 && <Row label="Card" value={`Rs ${data.card.toFixed(2)}`} />}
-        {data.online > 0 && <Row label="Online" value={`Rs ${data.online.toFixed(2)}`} />}
-        {data.credit > 0 && <Row label="Credit" value={`Rs ${data.credit.toFixed(2)}`} />}
-        {data.change > 0 && <Row label="Change" value={`Rs ${data.change.toFixed(2)}`} />}
-      </div>
+      {show('payments') && (
+        <>
+          {/* Payments */}
+          <div style={{ borderTop: '2px solid #000', padding: '4px 0', marginTop: '4px' }}>
+            {data.cash > 0 && <Row label="Cash" value={`Rs ${data.cash.toFixed(2)}`} />}
+            {data.card > 0 && <Row label="Card" value={`Rs ${data.card.toFixed(2)}`} />}
+            {data.online > 0 && <Row label="Online" value={`Rs ${data.online.toFixed(2)}`} />}
+            {data.credit > 0 && <Row label="Credit" value={`Rs ${data.credit.toFixed(2)}`} />}
+            {(data.customerCreditBalance ?? 0) > 0 && (
+              <Row label="Total Credit (All Orders)" value={`Rs ${(data.customerCreditBalance as number).toFixed(2)}`} />
+            )}
+            {data.change > 0 && <Row label="Change" value={`Rs ${data.change.toFixed(2)}`} />}
+          </div>
 
-      <Divider />
+          <Divider />
+        </>
+      )}
 
-      {/* Footer */}
-      <div className="text-center text-[9px]">
-        <p className="font-bold">Thank you for visiting!</p>
-        <p className="text-gray-500">Please visit again</p>
-        {data.receiptNumber !== undefined && (
-          <p className="text-[8px] text-gray-500">Receipt #{data.receiptNumber}</p>
-        )}
-        <p className="text-[8px] text-gray-500">
-          Printer: {detectPrinterType()} ({getPrintableWidth()}mm)
-        </p>
-      </div>
+      {show('footer') && (
+        /* Footer */
+        <div className="text-center text-[9px]">
+          <p className="font-bold">Thank you for visiting!</p>
+          <p className="text-gray-500">Please visit again</p>
+          {data.receiptNumber !== undefined && (
+            <p className="text-[8px] text-gray-500">Receipt #{data.receiptNumber}</p>
+          )}
+          <p className="text-[8px] text-gray-500">
+            Printer: {detectPrinterType()} ({getPrintableWidth()}mm)
+          </p>
+        </div>
+      )}
     </div>
   );
 

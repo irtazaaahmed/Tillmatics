@@ -427,6 +427,7 @@ export default function RegisterShifts() {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
       {/* KPI strip */}
       <div className="grid grid-cols-4 gap-3">
         <KpiCard
@@ -455,6 +456,7 @@ export default function RegisterShifts() {
           hint={weekVariance === 0 ? 'Drawers balanced' : weekVariance > 0 ? 'Net over' : 'Net short'}
           accent={weekVariance === 0 ? 'text-emerald-600' : weekVariance > 0 ? 'text-sky-600' : 'text-red-600'}
         />
+      </div>
       </div>
 
       {/* Current session */}

@@ -2,9 +2,10 @@
 
 import { useState, useEffect, useMemo, useTransition } from 'react';
 import { usePosOrders } from '@/lib/pos-store';
-import { DashboardSkeleton, TableSkeleton, FleetSkeleton, InventorySkeleton } from '@/components/LoadingStates';
+import { DashboardSkeleton, TableSkeleton, FleetSkeleton, InventorySkeleton } from '@/components/shared/LoadingStates';
 import {
   LayoutDashboard,
+  LayoutGrid,
   UtensilsCrossed,
   Users,
   Settings,
@@ -46,18 +47,19 @@ import {
   Cog,
   PauseCircle,
   HandCoins,
-  BookUser,
   MessageSquare,
   Gauge,
   Download,
   CheckCircle2,
+  ChevronDown,
+  Check,
 } from 'lucide-react';
-import AdminSidebar, { type AdminNavItem } from '@/components/admin-sidebar';
-import OverviewDashboard from '@/components/overview-dashboard';
-import AnalyticsDashboard from '@/components/analytics-dashboard';
-import CashierScreen from '@/components/cashier-screen';
-import NotificationsScreen from '@/components/notifications-screen';
-import SalesReport, { type PeriodId } from '@/components/sales-report';
+import AdminSidebar, { type AdminNavItem } from '@/components/admin/admin-sidebar';
+import OverviewDashboard from '@/components/admin/overview-dashboard';
+import AnalyticsDashboard from '@/components/admin/analytics-dashboard';
+import CashierScreen from '@/components/cashier/cashier-screen';
+import NotificationsScreen from '@/components/admin/notifications-screen';
+import SalesReport, { type PeriodId } from '@/components/reports/sales-report';
 import SummaryReport from '@/components/reports/summary-report';
 import ItemsReport from '@/components/reports/items-report';
 import InventoryReport from '@/components/reports/inventory-report';
@@ -86,7 +88,9 @@ import Suppliers from '@/components/inventory/suppliers';
 import Wastage from '@/components/inventory/wastage';
 import Procurement from '@/components/inventory/procurement';
 import Integrations from '@/components/admin/integrations';
+import AuditLog from '@/components/admin/audit-log';
 import { useAdminSidebarPreference } from '@/hooks/useAdminSidebarPreference';
+import SettingsScreen, { SETTINGS_SECTIONS, type SettingsSectionId } from '@/components/admin/settings-screen';
 import { RANGES, type RangeId } from '@/lib/dashboard-filters';
 
 interface AdminPanelProps {
@@ -159,8 +163,8 @@ const NAV_ITEMS: AdminNavItem[] = [
     label: 'CRM',
     icon: Contact,
     children: [
+      { id: 'segments', label: 'Segments', icon: LayoutGrid },
       { id: 'customers', label: 'Customers', icon: Users },
-      { id: 'segments', label: 'Segments', icon: BookUser },
       { id: 'credit-ledger', label: 'Credit Ledger', icon: HandCoins },
       { id: 'feedback', label: 'Feedback', icon: Heart },
       { id: 'complaints', label: 'Complaints', icon: MessageSquare },
@@ -223,6 +227,15 @@ const NAV_ITEMS: AdminNavItem[] = [
   },
 ];
 
+/** One honest line under the page title. Tabs with no entry show no caption —
+ *  the previous single generic sentence described none of the screens it sat on. */
+const TAB_CAPTIONS: Record<string, string> = {
+  team: 'Everyone on payroll — role, shift assignment and pay basis.',
+  shifts: 'The four service windows — their hours and who is assigned to each.',
+  attendance: 'Who turned up, how late they were, and what it cost the month.',
+  payroll: 'Month close — hours, overtime, lateness and absence deductions.',
+};
+
 const FOOTER_ITEMS: AdminNavItem[] = [];
 
 // Flat lookup used for the header title + icon, walking groups + children.
@@ -235,72 +248,6 @@ function findNavItem(id: string): AdminNavItem | undefined {
   return undefined;
 }
 
-// Content copy per placeholder section.
-const SECTION_COPY: Record<string, { description: string; action: string }> = {
-  // Dashboard
-  analytics: { description: 'Explore sales, traffic and performance trends across branches.', action: 'Export' },
-  notifications: { description: 'Review system alerts, approvals and operational notifications.', action: 'Mark All Read' },
-  // Reports
-  'rpt-summary': { description: 'A single, consolidated view of overall business health — the good and the bad.', action: 'Run Report' },
-  'rpt-sales': { description: 'Sales by day, hour, order type, branch and payment method.', action: 'Run Report' },
-  'rpt-items': { description: 'Best and worst sellers, category mix and item profitability.', action: 'Run Report' },
-  'rpt-inventory': { description: 'Stock movement, consumption, wastage and valuation reports.', action: 'Run Report' },
-  'rpt-financial': { description: 'Revenue, cost of goods, expenses and profit & loss summaries.', action: 'Run Report' },
-  'rpt-tax': { description: 'Collected tax breakdown by rate, category and period for filing.', action: 'Run Report' },
-  'rpt-staff': { description: 'Sales per cashier, shift takings and productivity reports.', action: 'Run Report' },
-  'rpt-customer': { description: 'Customer spend, frequency, credit (udhaar) and loyalty reports.', action: 'Run Report' },
-  'rpt-discounts': { description: 'Discounts, comps, refunds and voids with reasons and approvals.', action: 'Run Report' },
-  // Catalog
-  categories: { description: 'Organize your menu into categories shown on the POS.', action: 'Add Category' },
-  products: { description: 'Add, edit and price every product available for sale.', action: 'Add Product' },
-  combos: { description: 'Bundle products into combos and time-limited deals.', action: 'Add Deal' },
-  recipes: { description: 'Define recipes and link ingredients for cost tracking.', action: 'Add Recipe' },
-  // Inventory
-  'stock-levels': { description: 'Track live stock quantities across every outlet.', action: 'Adjust Stock' },
-  suppliers: { description: 'Manage supplier records and contact details.', action: 'Add Supplier' },
-
-  wastage: { description: 'Log wastage and stock adjustments with reasons.', action: 'Log Wastage' },
-  // POS & Operations (mirrors the cashier screen)
-  'live-orders': { description: 'Monitor open orders currently being taken on the POS.', action: 'New Order' },
-  'held-orders': { description: 'Review parked / held orders waiting to be settled.', action: 'Export' },
-  'order-history': { description: 'Search, review and re-print past orders and receipts.', action: 'Export' },
-  refunds: { description: 'Process refunds and record voided transactions.', action: 'New Refund' },
-  discounts: { description: 'Review discounts and manager overrides applied at the till.', action: 'New Rule' },
-  // CRM
-  customers: { description: 'View and manage your customer directory.', action: 'Add Customer' },
-  segments: { description: 'Group customers into segments for targeting and reporting.', action: 'New Segment' },
-  'credit-ledger': { description: 'Track customer credit (udhaar), balances and repayments.', action: 'Record Payment' },
-  feedback: { description: 'Read customer feedback and star ratings from receipts.', action: 'Export' },
-  complaints: { description: 'Log, assign and resolve customer complaints.', action: 'New Complaint' },
-  // Front of House
-  tables: { description: 'Design floor plans and manage tables per outlet.', action: 'Add Table' },
-  waiters: { description: 'Manage waiters and all dine-in tables end to end.', action: 'Add Waiter' },
-  reservations: { description: 'Manage table reservations and booking requests.', action: 'New Booking' },
-  'waiter-app': { description: 'Configure devices and access for the waiter POS app.', action: 'Add Device' },
-  'kds-settings': { description: 'Configure kitchen display stations and routing rules.', action: 'Add Station' },
-  delivery: { description: 'Track delivery orders and manage riders end to end.', action: 'New Order' },
-  // Loyalty & Marketing
-  'loyalty-program': { description: 'Configure loyalty tiers, points and rewards.', action: 'New Rule' },
-  coupons: { description: 'Create coupons and promotional discount codes.', action: 'New Coupon' },
-  'gift-cards': { description: 'Issue and manage gift cards and balances.', action: 'Issue Card' },
-  campaigns: { description: 'Create and schedule marketing campaigns.', action: 'New Campaign' },
-  // Staff
-  team: { description: 'Manage employees and their profile details.', action: 'Add Employee' },
-    shifts: { description: 'Live lanes, weekly roster and register cash sessions — one shift, one ledger.', action: 'Open Shift' },
-  attendance: { description: 'Track clock-in / clock-out and time records.', action: 'Export' },
-  payroll: { description: 'Review labor cost and run payroll periods.', action: 'Run Payroll' },
-  // Finance
-  payments: { description: 'Configure payment methods and processors.', action: 'Add Method' },
-  taxes: { description: 'Set up tax rates and applicable rules.', action: 'Add Tax' },
-  reconciliation: { description: 'Reconcile drawers and close out the day.', action: 'Start EOD' },
-  'financial-reports': { description: 'Review P&L, cash flow and settlement reports.', action: 'Export' },
-  // Administration
-  settings: { description: 'Configure store details, receipts and preferences.', action: 'Save' },
-  integrations: { description: 'Connect third-party apps and services.', action: 'Add Integration' },
-  'audit-log': { description: 'Review a chronological log of system actions.', action: 'Export' },
-  backup: { description: 'Back up your data or restore from a snapshot.', action: 'Backup Now' },
-};
-
 export default function AdminPanel({ onLogout }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<string>('overview');
   const [expandedGroups, setExpandedGroups] = useState<string[]>(['dashboard']);
@@ -309,6 +256,9 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   // Product handed off from a "create recipe" click, used to pre-seed the
   // Recipe builder when we jump to the Recipes tab.
   const [recipeSeed, setRecipeSeed] = useState<RecipeSeed | null>(null);
+  // Settings tab: which section the header dropdown switches between.
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('general');
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const { collapsed, toggleCollapsed } = useAdminSidebarPreference();
 
   // Default filter windows for Overview + Analytics and the report tabs.
@@ -363,6 +313,17 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
     return () => window.removeEventListener('pos:launch-cashier', onLaunch as EventListener);
   }, []);
 
+  // Close the settings-section dropdown when clicking outside of it.
+  useEffect(() => {
+    if (!settingsMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('[data-settings-dropdown]')) return;
+      setSettingsMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [settingsMenuOpen]);
+
   const handleToggleGroup = (id: string) => {
     setExpandedGroups((prev) =>
       prev.includes(id) ? prev.filter((g) => g !== id) : [...prev, id],
@@ -413,12 +374,48 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
               <p className="text-xs text-white/60">
               {isDashboard
                 ? rangeLabel
-                : 'System overview and performance analytics.'}
+                : TAB_CAPTIONS[activeTab] ?? ''}
             </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            {activeTab === 'settings' && (
+              <div className="relative" data-settings-dropdown>
+                <button
+                  type="button"
+                  onClick={() => setSettingsMenuOpen((o) => !o)}
+                  aria-haspopup="listbox"
+                  aria-expanded={settingsMenuOpen}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
+                >
+                  {SETTINGS_SECTIONS.find((s) => s.id === settingsSection)?.label ?? 'General'}
+                  <ChevronDown className={`h-4 w-4 transition-transform ${settingsMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {settingsMenuOpen && (
+                  <div role="listbox" className="absolute right-0 z-50 mt-2 w-44 rounded-lg border border-gray-200 bg-white p-1 shadow-xl">
+                    {SETTINGS_SECTIONS.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        role="option"
+                        aria-selected={settingsSection === s.id}
+                        onClick={() => {
+                          setSettingsSection(s.id);
+                          setSettingsMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+                          settingsSection === s.id ? 'bg-gray-100 font-bold text-black' : 'text-gray-700 hover:bg-gray-50'
+                        }`}
+                      >
+                        {s.label}
+                        {settingsSection === s.id && <Check className="h-4 w-4 text-black" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {activeTab === 'categories' && (
               <button
                 type="button"
@@ -469,16 +466,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                 Add Staff Member
               </button>
             )}
-            {activeTab === 'shifts' && (
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('pos:add-shift'))}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
-              >
-                <Plus className="h-4 w-4" />
-                Add Shift
-              </button>
-            )}
             {activeTab === 'delivery' && (
               <button
                 type="button"
@@ -489,6 +476,16 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                 Add Rider
               </button>
             )}
+            {activeTab === 'segments' && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('crm:add-segment'))}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
+              >
+                <Plus className="h-4 w-4" />
+                New Segment
+              </button>
+            )}
             {activeTab === 'customers' && (
               <button
                 type="button"
@@ -496,17 +493,8 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
               >
                 <Plus className="h-4 w-4" />
-                Add Customer
-              </button>
-            )}
-            {activeTab === 'segments' && (
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('crm:add-segment'))}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
-              >
-                <Plus className="h-4 w-4" />
-                New Segment
+                <span className="sr-only">Add customer</span>
+                <span aria-hidden="true">Add Customer</span>
               </button>
             )}
             {activeTab === 'credit-ledger' && (
@@ -593,7 +581,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
         </header>
 
         {/* Content */}
-        <main className={`scrollbar-hide flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${['stock-levels', 'purchase-orders', 'suppliers', 'wastage'].includes(activeTab) ? 'inv-tables ' : ''}${activeTab === 'delivery' ? 'overflow-hidden p-0' : activeTab === 'wastage' ? 'overflow-hidden pl-0 pr-4 py-6' : 'overflow-y-auto pl-0 pr-4 py-6'}`}>
+        <main className={`scrollbar-hide flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${['stock-levels', 'purchase-orders', 'suppliers', 'wastage'].includes(activeTab) ? 'inv-tables ' : ''}${activeTab === 'delivery' ? 'overflow-hidden p-0' : activeTab === 'wastage' ? 'overflow-hidden pl-0 pr-4 py-6' : ['products', 'combos'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-6 pb-4' : 'overflow-y-auto pl-0 pr-4 py-6'}`}>
           {activeTab === 'overview' ? (
             <OverviewDashboard range={range} />
           ) : activeTab === 'analytics' ? (
@@ -661,17 +649,14 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <Suppliers />
           ) : activeTab === 'wastage' ? (
             <Wastage hideLogButton fillHeight />
+          ) : activeTab === 'settings' ? (
+            <SettingsScreen section={settingsSection} />
           ) : activeTab === 'integrations' ? (
             <Integrations />
-          ) : activeTab === 'customers' || activeTab === 'segments' || activeTab === 'credit-ledger' || activeTab === 'feedback' || activeTab === 'complaints' ? (
+          ) : activeTab === 'audit-log' ? (
+            <AuditLog />
+          ) : activeTab === 'segments' || activeTab === 'customers' || activeTab === 'credit-ledger' || activeTab === 'feedback' || activeTab === 'complaints' ? (
             <CRMModule key="crm" initialTab={activeTab} />
-          ) : activeItem ? (
-            <PlaceholderTab
-              title={activeItem.label}
-              description={SECTION_COPY[activeTab]?.description ?? 'This section is ready to configure.'}
-              icon={activeItem.icon}
-              actionLabel={SECTION_COPY[activeTab]?.action ?? 'Add'}
-            />
           ) : null}
         </main>
       </div>
@@ -679,36 +664,3 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   );
 }
 
-function PlaceholderTab({
-  title,
-  description,
-  icon: Icon,
-  actionLabel,
-}: {
-  title: string;
-  description: string;
-  icon: React.ComponentType<{ className?: string }>;
-  actionLabel: string;
-}) {
-  return (
-    <div className="flex flex-col gap-5">
-      <div className="flex items-center justify-between">
-        <p className="max-w-2xl text-sm text-gray-600">{description}</p>
-        <button className="flex items-center gap-1.5 rounded-md bg-black px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-gray-900">
-          <Plus className="h-4 w-4" />
-          {actionLabel}
-        </button>
-      </div>
-
-      <div className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-gray-200 bg-white py-20 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-lg bg-gray-100">
-          <Icon className="h-7 w-7 text-gray-500" />
-        </div>
-        <h3 className="mt-4 text-base font-bold">No {title.toLowerCase()} yet</h3>
-        <p className="mt-1 max-w-sm text-sm text-gray-500">
-          This section is ready. Start by adding your first entry using the button above.
-        </p>
-      </div>
-    </div>
-  );
-}

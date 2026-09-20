@@ -1,102 +1,86 @@
 'use client';
 
-// Manager store — dummy data for the shift open/close authorisation flow.
+// Manager store — the identities allowed to authorise a shift open/close.
 //
-// In a real system manager credentials would be issued by an auth service. Here
-// we keep a fixed list of managers with a 4–6 digit PIN each, in sync with the
-// `owner` and `manager` roles in the staff roster. The PIN is the same value
-// every admin uses in the demo (e.g. "1234"); the open/close dialogs just look
-// the manager up by id and compare what was typed against the stored PIN.
+// Approvers are not a second list of people: they are a live view over the staff
+// roster — every `owner` and `manager` employee, projected onto the shape the
+// approval dialogs read. Same ids, names and PINs as the Employees tab shows, at
+// the moment the PIN is checked, so updating a password in Staff and saving it
+// changes what the shift prompt accepts. This replaced a hand-maintained copy
+// persisted under `pos:managers`, which went stale silently and could not be
+// edited anywhere.
 //
-// The store is intentionally tiny — no audit log, no expiry, no rate limits —
-// because this layer only exists so the Shifts tab can demonstrate the
-// "Global Manager vs Dedicated Manager" rule from the spec.
+// In a real system these credentials would come from an auth service; the PIN is
+// still compared in plain text here, and this layer has no audit log, no expiry
+// and no rate limits by design.
 
-import { useSyncExternalStore } from 'react';
-import type { RoleKey } from '@/components/staff/staff-data';
+import {
+  fullName,
+  type RoleKey,
+  type StaffMember,
+} from '@/components/staff/staff-data';
+import { getStaffSnapshot, useStaff } from '@/lib/staff-store';
 
 export interface ManagerRecord {
   id: string;
   name: string;
   role: RoleKey;
-  /** Demo PIN — compared in plain text against the manager-approval prompt. */
+  /** The staff record's saved POS PIN, compared live against the approval prompt. */
   pin: string;
   active: boolean;
 }
 
-const STORE_KEY = 'pos:managers';
+/** Only an owner or manager may authorise a drawer (`validateManagerAuth` enforces it). */
+const APPROVER_ROLES: RoleKey[] = ['owner', 'manager'];
 
-const DEFAULT_MANAGERS: ManagerRecord[] = [
-  // Ids match INITIAL_STAFF in components/staff/staff-data.ts on purpose:
-  // `ShiftWindow.managerId` is resolved against BOTH lists (the staff module
-  // looks up the employee record, the drawer dialogs look up this one), so a
-  // single id space keeps the Employees and Shifts screens wired together.
-  // PINs match the main login screen's role codes so the same code a user
-  // types at login is also the one they type to authorise a shift open/close.
-  { id: 's1', name: 'Majid Ali', role: 'owner', pin: '333333', active: true },
-  { id: 's2', name: 'Kamran Javed', role: 'manager', pin: '222222', active: true },
-  { id: 's3', name: 'Raja Aleem', role: 'manager', pin: '222222', active: true },
-];
+function toManagerRecord(s: StaffMember): ManagerRecord {
+  return {
+    id: s.id,
+    name: fullName(s),
+    role: s.role,
+    pin: s.pin ?? '',
+    active: s.status !== 'inactive',
+  };
+}
 
-let managers: ManagerRecord[] = DEFAULT_MANAGERS;
+// Cached on the roster reference the staff store hands out, which only changes
+// on a real edit — so React consumers get a stable array between saves.
+let cache: { src: StaffMember[]; out: ManagerRecord[] } | null = null;
 
-const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((l) => l());
-
-let hydrated = false;
-function hydrate() {
-  if (hydrated || typeof window === 'undefined') return;
-  hydrated = true;
-  try {
-    const raw = window.localStorage.getItem(STORE_KEY);
-    if (raw) managers = JSON.parse(raw) as ManagerRecord[];
-    else window.localStorage.setItem(STORE_KEY, JSON.stringify(DEFAULT_MANAGERS));
-  } catch {
-    /* ignore */
+function approversFrom(src: StaffMember[]): ManagerRecord[] {
+  if (!cache || cache.src !== src) {
+    cache = {
+      src,
+      out: src.filter((s) => APPROVER_ROLES.includes(s.role)).map(toManagerRecord),
+    };
   }
-  window.addEventListener('storage', (e) => {
-    if (e.key !== STORE_KEY || !e.newValue) return;
-    try {
-      managers = JSON.parse(e.newValue) as ManagerRecord[];
-      emit();
-    } catch {
-      /* ignore */
-    }
-  });
-  emit();
+  return cache.out;
 }
 
-function persist() {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(STORE_KEY, JSON.stringify(managers));
-  } catch {
-    /* ignore */
-  }
-}
-
-function subscribe(cb: () => void) {
-  hydrate();
-  listeners.add(cb);
-  return () => listeners.delete(cb);
-}
-
-function getSnapshot(): ManagerRecord[] {
-  hydrate();
-  return managers;
-}
-function getServerSnapshot(): ManagerRecord[] {
-  return DEFAULT_MANAGERS;
+/** Live approvers, for callers outside React (the check at submit time). */
+export function approverList(): ManagerRecord[] {
+  return approversFrom(getStaffSnapshot());
 }
 
 export function useManagers(): ManagerRecord[] {
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  return approversFrom(useStaff());
+}
+
+/**
+ * Authenticate a bare PIN from a prompt that has no approver picker (stock
+ * counts, stock transfers): it passes only if an *active* owner or manager has
+ * that exact PIN saved on their staff record right now. Because the roster is
+ * read at call time, changing a password in Staff takes effect on the next
+ * keystroke — no restart, no cached copy.
+ */
+export function verifyApproverPin(pin: string): ManagerRecord | undefined {
+  if (!/^\d{6}$/.test(pin)) return undefined;
+  return approverList().find((m) => m.active && m.pin === pin);
 }
 
 export function getManagerById(id: string | undefined): ManagerRecord | undefined {
-  hydrate();
   if (!id) return undefined;
-  return managers.find((m) => m.id === id && m.active);
+  return approverList().find((m) => m.id === id && m.active);
 }
 
 /* ---------------------- Authorisation: Global vs Dedicated ------------------ */
@@ -124,13 +108,12 @@ export function eligibleManagers(
   mode: ManagerMode | undefined,
   dedicatedManagerId: string | undefined,
 ): ManagerRecord[] {
-  hydrate();
   if (mode === 'dedicated') {
-    const m = managers.find((x) => x.id === dedicatedManagerId && x.active);
+    const m = approverList().find((x) => x.id === dedicatedManagerId && x.active);
     return m ? [m] : [];
   }
   // Default (undefined / 'global') — every active manager.
-  return managers.filter((m) => m.active);
+  return approverList().filter((m) => m.active);
 }
 
 /**
@@ -150,7 +133,6 @@ export function validateManagerAuth(
   approverId: string,
   pin: string,
 ): ManagerAuthResult {
-  hydrate();
   if (!approverId) {
     return { ok: false, reason: 'Select an approver.' };
   }
@@ -160,12 +142,15 @@ export function validateManagerAuth(
   if (!/^\d{6}$/.test(pin.trim())) {
     return { ok: false, reason: 'PIN must be exactly 6 digits.' };
   }
-  const approver = managers.find((m) => m.id === approverId && m.active);
+  const approver = approverList().find((m) => m.id === approverId && m.active);
   if (!approver) {
     return { ok: false, reason: 'Unknown or inactive manager.' };
   }
   if (approver.role !== 'owner' && approver.role !== 'manager') {
     return { ok: false, reason: 'Only an owner or manager can authorise this.' };
+  }
+  if (!approver.pin) {
+    return { ok: false, reason: 'This approver has no PIN. Save a 6-digit password for them in Staff first.' };
   }
   if (approver.pin !== pin.trim()) {
     return { ok: false, reason: 'Incorrect PIN.' };

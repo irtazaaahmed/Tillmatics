@@ -171,16 +171,18 @@ export function StatCard({
   delta,
   positive,
   hint,
+  compact = false,
 }: {
   label: string;
   value: string;
   delta: string;
   positive: boolean;
   hint: string;
+  compact?: boolean;
   icon?: React.ComponentType<{ className?: string }>;
 }) {
   return (
-    <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+    <div className={`flex flex-col rounded-xl border border-gray-200 bg-white shadow-sm ${compact ? 'p-3' : 'p-5'}`}>
       <div className="flex items-center justify-between">
         <p className="text-xs font-bold text-gray-900">{label}</p>
         <span
@@ -196,8 +198,8 @@ export function StatCard({
           {delta}
         </span>
       </div>
-      <p className="mt-3 text-xl font-bold text-gray-900">{value}</p>
-      <p className="mt-2 text-xs text-gray-500">{hint}</p>
+      <p className={`${compact ? 'mt-1.5 text-[15px]' : 'mt-3 text-xl'} font-bold text-gray-900`}>{value}</p>
+      <p className={`${compact ? 'mt-1 text-[11px]' : 'mt-2 text-xs'} text-gray-500`}>{hint}</p>
     </div>
   );
 }

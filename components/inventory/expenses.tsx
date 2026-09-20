@@ -29,7 +29,7 @@ import {
   moneyExact,
   useToast,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/report-ui';
+import { StatCard } from '@/components/reports/report-ui';
 
 const CATEGORIES: ExpenseCategory[] = ['Rent', 'Utilities', 'Supplies', 'Maintenance', 'Marketing', 'Payroll', 'Insurance', 'Other'];
 const METHODS = ['Cash', 'Card', 'Bank Transfer', 'Check'] as const;
@@ -106,11 +106,13 @@ export default function Expenses() {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
         <StatCard label="Total This Month" value={money(total)} delta="" positive hint={`${monthOptions.includes(month) ? monthLabel(month) : 'All months'} · filtered`} icon={Receipt} />
         <StatCard label="Top Category" value={topCategory ? topCategory[0] : '—'} delta="" positive hint={topCategory ? money(topCategory[1]) : 'No expenses'} icon={Layers} />
         <StatCard label="Count" value={String(count)} delta="" positive hint="Expenses in view" icon={Hash} />
         <StatCard label="Avg / Expense" value={money(avg)} delta="" positive hint="Across filtered set" icon={Divide} />
+      </div>
       </div>
 
       <Card className="flex flex-col gap-2 p-4">
