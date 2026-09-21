@@ -19,6 +19,7 @@ import { Search, MoreVertical, Users, UserPlus } from 'lucide-react';
 import {
   fullName,
   isDeleteProtected,
+  shiftTagColor,
   staffInShift,
   type StaffMember,
 } from '@/components/staff/staff-data';
@@ -64,18 +65,11 @@ const STATUS_PILL: Record<string, { label: string; bg: string; fg: string }> = {
 };
 
 /**
- * One solid colour per register window, keyed on `kind` so a renamed window
- * keeps its colour. Shades sit at -700/-800 because every label is white on it.
- * Written out in full — Tailwind only generates classes it can see literally.
+ * Colour comes from the shared `shiftTagColor`; the width and padding are this
+ * table's own layout.
  */
-const SHIFT_TAG_COLOR: Record<string, string> = {
-  morning: 'bg-orange-700',
-  evening: 'bg-violet-700',
-  night: 'bg-indigo-800',
-  custom: 'bg-gray-600',
-};
 const shiftTagClass = (kind: string) =>
-  `${SHIFT_TAG_COLOR[kind] ?? 'bg-gray-600'} w-24 justify-center !py-1 text-white`;
+  `${shiftTagColor(kind)} w-24 justify-center !py-1 text-white`;
 
 /** Shared by the two states that are not a specific window. */
 const NEUTRAL_SHIFT_TAG = 'bg-gray-900 w-24 justify-center !py-1 text-white';
