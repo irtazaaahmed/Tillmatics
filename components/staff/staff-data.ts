@@ -779,6 +779,18 @@ export function roleUsesPin(role: string): boolean {
   return role === 'cashier' || role === 'manager' || role === 'owner';
 }
 
+/**
+ * Accounts that can never be deleted: the three roles that hold a till PIN —
+ * cashier, manager and admin (the owner) — plus the signed-in user's own record,
+ * which would lock them out of the till they are standing at.
+ */
+export function isDeleteProtected(
+  s: { id: string; role: string },
+  currentId?: string | null,
+): boolean {
+  return roleUsesPin(s.role) || (!!currentId && s.id === currentId);
+}
+
 export function validateStaffForm(form: StaffMember, all: StaffMember[]): StaffErrors {
   const e: StaffErrors = {};
   if (!form.firstName.trim()) e.firstName = 'First name is required.';
