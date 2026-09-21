@@ -80,6 +80,7 @@ import Combos from '@/components/catalog/combos';
 import Recipes, { type RecipeSeed } from '@/components/catalog/recipes';
 import FleetCommand from '@/components/fleet/fleet-command';
   import Tables from '@/components/foh/tables';
+import KitchenScreen from '@/components/foh/kitchen-screen';
 import StaffManagement from '@/components/staff/staff-management';
 import UnifiedShifts from '@/components/operations/unified-shifts';
 import CRMModule from '@/components/crm/crm-module';
@@ -234,6 +235,8 @@ const TAB_CAPTIONS: Record<string, string> = {
   shifts: 'The four service windows — their hours and who is assigned to each.',
   attendance: 'Who turned up, how late they were, and what it cost the month.',
   payroll: 'Month close — hours, overtime, lateness and absence deductions.',
+  'kds-settings':
+    'The live cooking board. Each screen keeps its own lanes, menu and floors.',
 };
 
 const FOOTER_ITEMS: AdminNavItem[] = [];
@@ -581,7 +584,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
         </header>
 
         {/* Content */}
-        <main className={`scrollbar-hide flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${['stock-levels', 'purchase-orders', 'suppliers', 'wastage'].includes(activeTab) ? 'inv-tables ' : ''}${activeTab === 'delivery' ? 'overflow-hidden p-0' : activeTab === 'wastage' ? 'overflow-hidden pl-0 pr-4 py-6' : ['products', 'combos'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-6 pb-4' : 'overflow-y-auto pl-0 pr-4 py-6'}`}>
+        <main className={`scrollbar-hide flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${['stock-levels', 'purchase-orders', 'suppliers', 'wastage'].includes(activeTab) ? 'inv-tables ' : ''}${['delivery', 'kds-settings'].includes(activeTab) ? 'overflow-hidden p-0' : activeTab === 'wastage' ? 'overflow-hidden pl-0 pr-4 py-6' : ['products', 'combos'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-6 pb-4' : 'overflow-y-auto pl-0 pr-4 py-6'}`}>
           {activeTab === 'overview' ? (
             <OverviewDashboard range={range} />
           ) : activeTab === 'analytics' ? (
@@ -631,6 +634,8 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <Recipes seed={recipeSeed} />
           ) : activeTab === 'tables' ? (
             <Tables />
+          ) : activeTab === 'kds-settings' ? (
+            <KitchenScreen />
           ) : activeTab === 'delivery' ? (
             <FleetCommand heightClass="h-full" />
           ) : activeTab === 'team' ? (
