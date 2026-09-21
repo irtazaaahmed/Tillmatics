@@ -49,8 +49,6 @@ import {
   HandCoins,
   MessageSquare,
   Gauge,
-  Download,
-  CheckCircle2,
   ChevronDown,
   Check,
 } from 'lucide-react';
@@ -556,26 +554,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                 <Plus className="h-4 w-4" />
                 Log Wastage
               </button>
-            )}
-            {activeTab === 'payroll' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => window.dispatchEvent(new CustomEvent('pos:payroll-export'))}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/30 bg-transparent px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-white/10"
-                >
-                  <Download className="h-4 w-4" />
-                  Export
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.dispatchEvent(new CustomEvent('pos:run-payroll'))}
-                className="inline-flex items-center gap-1.5 rounded-[7px] bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  Run Payroll
-                </button>
-              </>
             )}
           </div>
         </header>
