@@ -1,291 +1,647 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChefHat,
+  ArrowLeftRight,
+  ChevronDown,
   Clock,
-  LogOut,
+  Layers,
+  Settings2,
+  SlidersHorizontal,
+  SplitSquareHorizontal,
+  TriangleAlert,
   Undo2,
-  ArrowRight,
-  UtensilsCrossed,
 } from 'lucide-react';
-import { usePosOrders, setOrderKitchenStatus } from '@/lib/pos-store';
-import type { PosOrder, KitchenStatus } from '@/lib/pos-store';
 import {
-  KITCHEN_STAGES,
+  advanceKitchenPortion,
+  orderOvertimeMinutes,
+  usePosCategories,
+  usePosOrders,
+  usePosTables,
+} from '@/lib/pos-store';
+import type { KitchenStatus, PosOrder } from '@/lib/pos-store';
+import {
   KITCHEN_STAGE_MAP,
-  effectiveKitchenStatus,
-  elapsedTone,
+  ORDER_TYPE_LABEL,
+  StatusBadge,
   elapsedLabel,
   orderLabel,
-  ORDER_TYPE_LABEL,
-  ORDER_TYPE_TONE,
-  ELAPSED_TEXT_CLASS,
-  StatusBadge,
-  EmptyState,
 } from '@/components/operations/operations-ui';
+import {
+  boardGroups,
+  isUnrouted,
+  nextStage,
+  orderShowsOnStation,
+  overallStatus,
+  prevStage,
+  stationItems,
+  stationStatus,
+  stationZones,
+  urgencyOf,
+  zonesOnOrder,
+  type KdsStation,
+  type KdsView,
+  type KdsZone,
+} from '@/lib/kds-logic';
+import {
+  ensureZoneSeed,
+  kdsStationLink,
+  readStationIdFromUrl,
+  resolveStationId,
+  useKdsStations,
+  useKdsViews,
+  useKdsZoneMap,
+} from '@/lib/kds-store';
+import KdsSettingsDrawer, { type KdsTab } from '@/components/kds/kds-settings';
 
 /**
- * Kitchen Display Screen (KDS).
+ * Kitchen Display — the board the line cooks work from.
  *
- * A read/write view onto the SAME shared POS store the cashier writes to
- * (`usePosOrders`), so every ticket a cashier punches appears here in real time
- * and every stage advance made here (`setOrderKitchenStatus`) flows straight
- * back to the cashier / Live Orders board. No new data model — it reuses the
- * existing kitchen lifecycle (`KITCHEN_STAGES`) end to end.
+ * Reads and writes the same shared order store the cashier writes to, so a ticket
+ * punched at the till appears here without a refresh and a bump here flows back to
+ * Live Orders immediately. `storage` events on `pos:orders` are what let two
+ * monitors show two different stations of one order stream.
+ *
+ * Type and target sizes are in explicit px on the ticket card: `app/globals.css`
+ * sets `html { font-size: 90% }`, so `text-base` renders 14.4px and `h-11` renders
+ * 39.6px — both under the floor for a wall screen read from three metres.
  */
 
-// Stages that are actionable on the kitchen board. `served` / `closed` tickets
-// have left the kitchen, so they drop off the board.
-const BOARD_STAGES: KitchenStatus[] = ['new', 'kitchen', 'preparing', 'ready'];
+const URGENCY_EDGE: Record<string, string> = {
+  ontime: 'bg-gray-200',
+  approaching: 'bg-amber-400',
+  overdue: 'bg-red-500',
+  critical: 'bg-red-600 animate-pulse',
+};
 
-type FilterKey = 'all' | KitchenStatus;
+const URGENCY_TEXT: Record<string, string> = {
+  ontime: 'text-gray-700',
+  approaching: 'text-amber-600',
+  overdue: 'text-red-600',
+  critical: 'text-red-600',
+};
 
-export default function KitchenScreen({ onLogout }: { onLogout: () => void }) {
+const UNDO_WINDOW_MS = 10_000;
+
+export default function KitchenScreen() {
   const orders = usePosOrders();
-  const [filter, setFilter] = useState<FilterKey>('all');
+  const tables = usePosTables();
+  const categories = usePosCategories();
+  const stations = useKdsStations();
+  const zoneMap = useKdsZoneMap();
+  const views = useKdsViews();
 
-  // Tick so elapsed timers stay live without touching the shared store.
+  const [urlStationId] = useState(() => readStationIdFromUrl());
+  const [pickedStationId, setPickedStationId] = useState<string | null>(null);
+  const stationId = resolveStationId(urlStationId, stations, pickedStationId);
+  const station = stations.find((s) => s.id === stationId) ?? stations[0];
+
+  const [drawerTab, setDrawerTab] = useState<KdsTab | null>(null);
+  const [entryOpen, setEntryOpen] = useState(false);
+
+  // One monotonic tick per screen: device clocks drift and services cross
+  // midnight, and urgency must not lurch when they do.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 10_000);
+    const id = setInterval(() => setNow(Date.now()), 5_000);
     return () => clearInterval(id);
   }, []);
 
-  const clock = useMemo(
+  // Apply the starting hot/cold split once, against the categories actually in
+  // use. It refuses to run after its marker is set, so an operator's own zoning
+  // is never clobbered by a later visit.
+  useEffect(() => {
+    ensureZoneSeed(categories);
+  }, [categories]);
+
+  /** Order lines carry a category *slug*; the zone map is keyed by category id. */
+  const zoneOf = useMemo(() => {
+    const idBySlug = new Map(categories.map((c) => [c.name.toLowerCase(), c.id]));
+    return (category?: string): KdsZone => {
+      const id = category ? idBySlug.get(category.toLowerCase()) : undefined;
+      return (id && zoneMap[id]) || 'unzoned';
+    };
+  }, [categories, zoneMap]);
+
+  const view: KdsView = {
+    hiddenStatuses: [],
+    groupBy: 'status',
+    sortKey: 'created',
+    sortDir: 'asc',
+    ...(views[stationId] ?? {}),
+  };
+
+  const routeCtx = { tables, zoneOf };
+
+  const groups = useMemo(
     () =>
-      new Date(now).toLocaleTimeString([], {
-        hour: 'numeric',
-        minute: '2-digit',
-      }),
-    [now],
+      station
+        ? boardGroups(orders, station, view, {
+            now,
+            tables,
+            zoneOf,
+            prepBudgetMinutes: orderOvertimeMinutes,
+          })
+        : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [orders, station, view, now, tables, zoneOf],
   );
 
-  // Active kitchen tickets, oldest first (FIFO — the kitchen works the earliest
-  // ticket first). Cancelled orders never reach the line.
-  const boardOrders = useMemo(() => {
-    return orders
-      .filter((o) => o.status !== 'CANCELLED')
-      .filter((o) => BOARD_STAGES.includes(effectiveKitchenStatus(o)))
-      .sort((a, b) => a.createdAt - b.createdAt);
-  }, [orders]);
-
   const counts = useMemo(() => {
-    const c: Record<FilterKey, number> = {
-      all: boardOrders.length,
-      new: 0,
-      kitchen: 0,
-      preparing: 0,
-      ready: 0,
-      served: 0,
-      closed: 0,
+    if (!station) return { visible: 0, overdue: 0, hidden: 0, unrouted: 0 };
+    let visible = 0;
+    let overdue = 0;
+    for (const g of groups)
+      for (const c of g.clusters)
+        for (const o of c.orders) {
+          visible += 1;
+          const u = urgencyOf(o, g.stage, now, orderOvertimeMinutes);
+          if (u === 'overdue' || u === 'critical') overdue += 1;
+        }
+
+    // What this station would show if nothing were hidden — reported so a
+    // filtered board never reads as an idle kitchen.
+    const unhidden = { ...view, hiddenStatuses: [] as KitchenStatus[] };
+    const hidden = orders.filter(
+      (o) =>
+        orderShowsOnStation(o, station, unhidden, routeCtx) &&
+        view.hiddenStatuses.includes(stationStatus(o, station, zoneOf)),
+    ).length;
+
+    return {
+      visible,
+      overdue,
+      hidden,
+      unrouted: orders.filter((o) => isUnrouted(o, stations, view, routeCtx)).length,
     };
-    for (const o of boardOrders) c[effectiveKitchenStatus(o)] += 1;
-    return c;
-  }, [boardOrders]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups, orders, station, view, now, zoneOf, stations, tables]);
 
-  const visibleOrders = useMemo(() => {
-    if (filter === 'all') return boardOrders;
-    return boardOrders.filter((o) => effectiveKitchenStatus(o) === filter);
-  }, [boardOrders, filter]);
+  /* -------------------------------- Bumping -------------------------------- */
 
-  const tabs: { key: FilterKey; label: string }[] = [
-    { key: 'all', label: 'All Tickets' },
-    ...BOARD_STAGES.map((s) => ({ key: s, label: KITCHEN_STAGE_MAP[s].label })),
-  ];
+  const [lastBump, setLastBump] = useState<{
+    orderNumber: number;
+    createdAt: number;
+    zones: KdsZone[];
+    from: KitchenStatus;
+    at: number;
+  } | null>(null);
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /**
+   * Move this station's slice of a ticket on — every zone it owns on that ticket,
+   * at once — and let the store re-derive the ticket's overall stage from all
+   * portions. The till keeps seeing a single `kitchenStatus`.
+   */
+  const bump = (order: PosOrder, to?: KitchenStatus) => {
+    if (!station) return;
+    const zones = stationZones(station, order, zoneOf);
+    const from = stationStatus(order, station, zoneOf);
+    const next = to ?? nextStage(from);
+    if (!zones.length || !next) return;
+
+    const merged = { ...order.kitchenPortions };
+    for (const z of zones) merged[z] = next;
+    advanceKitchenPortion({
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      zones,
+      to: next,
+      overall: overallStatus({ ...order, kitchenPortions: merged }, zoneOf),
+    });
+
+    setLastBump({
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      zones,
+      from,
+      at: Date.now(),
+    });
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    undoTimer.current = setTimeout(() => setLastBump(null), UNDO_WINDOW_MS);
+  };
+
+  const undoBump = () => {
+    if (!lastBump) return;
+    const order = orders.find(
+      (o) => o.orderNumber === lastBump.orderNumber && o.createdAt === lastBump.createdAt,
+    );
+    if (order) {
+      const merged = { ...order.kitchenPortions };
+      for (const z of lastBump.zones) merged[z] = lastBump.from;
+      advanceKitchenPortion({
+        orderNumber: order.orderNumber,
+        createdAt: order.createdAt,
+        zones: lastBump.zones,
+        to: lastBump.from,
+        overall: overallStatus({ ...order, kitchenPortions: merged }, zoneOf),
+      });
+    }
+    setLastBump(null);
+  };
+
+  const undoLeft = lastBump
+    ? Math.max(0, Math.ceil((UNDO_WINDOW_MS - (now - lastBump.at)) / 1000))
+    : 0;
+
+  if (!station) return null;
+
+  const lanes = groups.filter((g) => g.clusters.some((c) => c.orders.length > 0));
+  const filtering = view.hiddenStatuses.length > 0;
 
   return (
-    <main className="flex h-screen flex-col bg-slate-900 text-slate-100">
-      {/* Header */}
-      <header className="flex items-center justify-between gap-4 border-b border-slate-700 bg-slate-950 px-6 py-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-800">
-            <ChefHat className="h-6 w-6 text-amber-400" />
-          </div>
-          <div>
-            <h1 className="text-lg font-bold leading-tight text-white">
-              Kitchen Display
-            </h1>
-            <p className="text-xs text-slate-400">
-              Live tickets from the cashier
-            </p>
-          </div>
+    <div className="flex h-full flex-col bg-gray-50 text-gray-900">
+      {/* One toolbar: station switch, counters, view controls, settings entry. */}
+      <header className="flex flex-wrap items-center gap-3 border-b border-gray-200 bg-white px-4 py-3">
+        <div className="flex items-center gap-1 rounded-lg bg-gray-100 p-1" role="tablist">
+          {stations.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              role="tab"
+              aria-selected={s.id === stationId}
+              onClick={() => {
+                setPickedStationId(s.id);
+                const url = new URL(window.location.href);
+                url.searchParams.set('station', s.id);
+                window.history.replaceState({}, '', url);
+              }}
+              className={`min-h-[40px] rounded-md px-3 text-[15px] font-bold transition-colors ${
+                s.id === stationId
+                  ? 'bg-white text-gray-900 shadow-sm'
+                  : 'text-gray-500 hover:text-gray-900'
+              }`}
+            >
+              {s.name}
+              {s.system && (
+                <span className="ml-1.5 text-[11px] font-semibold text-gray-400">all</span>
+              )}
+            </button>
+          ))}
         </div>
 
-        <div className="flex items-center gap-5">
-          <div className="hidden items-center gap-2 text-slate-300 sm:flex">
-            <Clock className="h-4 w-4 text-slate-400" />
-            <span className="text-sm font-semibold tabular-nums">{clock}</span>
+        <div className="flex items-center divide-x divide-gray-200 rounded-lg border border-gray-200 bg-white">
+          <Counter label="On the line" value={counts.visible} />
+          <Counter
+            label="Overdue"
+            value={counts.overdue}
+            tone={counts.overdue ? 'danger' : 'plain'}
+          />
+          <Counter label="Hidden" value={counts.hidden} tone={counts.hidden ? 'warn' : 'plain'} />
+        </div>
+
+        {counts.unrouted > 0 && (
+          <span className="flex items-center gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-[14px] font-bold text-amber-800">
+            <TriangleAlert className="h-4 w-4" />
+            {counts.unrouted} no station owns
+          </span>
+        )}
+
+        <div className="ml-auto flex items-center gap-2">
+          {lastBump && (
+            <button
+              type="button"
+              onClick={undoBump}
+              className="flex min-h-[44px] items-center gap-2 rounded-lg bg-gray-900 px-3 text-[15px] font-bold text-white hover:bg-gray-800"
+            >
+              <Undo2 className="h-4 w-4" />
+              Undo {orderLabel(lastBump.orderNumber)}
+              <span className="tabular-nums text-white/60">{undoLeft}s</span>
+            </button>
+          )}
+          <span className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-[15px] font-bold tabular-nums text-gray-600">
+            <Clock className="h-4 w-4 text-gray-400" />
+            {new Date(now).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+          </span>
+
+          {/* Two-step entry, so nobody leaves the service view by accident mid-rush. */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setEntryOpen((v) => !v)}
+              aria-expanded={entryOpen}
+              className="flex min-h-[44px] items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 text-[15px] font-bold text-gray-800 hover:bg-gray-50"
+            >
+              <Settings2 className="h-4 w-4" />
+              Settings
+              <ChevronDown className="h-4 w-4 text-gray-400" />
+            </button>
+            {entryOpen && (
+              <div className="absolute right-0 top-[calc(100%+6px)] z-30 w-64 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
+                <EntryItem
+                  icon={Layers}
+                  label="Stations & floors"
+                  hint="Screens and the areas they serve"
+                  onGo={() => {
+                    setDrawerTab('stations');
+                    setEntryOpen(false);
+                  }}
+                />
+                <EntryItem
+                  icon={SplitSquareHorizontal}
+                  label="Menu zoning"
+                  hint="Which category shows where"
+                  onGo={() => {
+                    setDrawerTab('zones');
+                    setEntryOpen(false);
+                  }}
+                />
+                <EntryItem
+                  icon={SlidersHorizontal}
+                  label="Filters, group & sort"
+                  hint="This screen's view"
+                  onGo={() => {
+                    setDrawerTab('view');
+                    setEntryOpen(false);
+                  }}
+                />
+              </div>
+            )}
           </div>
-          <div className="rounded-lg bg-slate-800 px-3 py-1.5 text-center">
-            <span className="text-lg font-bold tabular-nums text-white">
-              {boardOrders.length}
-            </span>
-            <span className="ml-1.5 text-xs text-slate-400">active</span>
-          </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-semibold text-slate-200 transition-colors hover:bg-slate-700"
-          >
-            <LogOut className="h-4 w-4" />
-            <span className="hidden sm:inline">Log Out</span>
-          </button>
         </div>
       </header>
 
-      {/* Stage filter tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900 px-6 py-3">
-        {tabs.map((t) => {
-          const active = filter === t.key;
+      {/* Lanes */}
+      <div className="scrollbar-hide flex min-h-0 flex-1 gap-3 overflow-x-auto p-3">
+        {(lanes.length ? lanes : groups).map(({ stage, clusters }) => {
+          const meta = KITCHEN_STAGE_MAP[stage];
+          const total = clusters.reduce((n, c) => n + c.orders.length, 0);
           return (
-            <button
-              key={t.key}
-              type="button"
-              onClick={() => setFilter(t.key)}
-              className={`flex items-center gap-2 rounded-full px-3.5 py-1.5 text-sm font-semibold transition-colors ${
-                active
-                  ? 'bg-white text-slate-900'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-              }`}
+            <section
+              key={stage}
+              className="flex h-full w-[340px] shrink-0 flex-col rounded-xl border border-gray-200 bg-gray-100/80"
             >
-              {t.label}
-              <span
-                className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-xs font-bold tabular-nums ${
-                  active ? 'bg-slate-900 text-white' : 'bg-slate-900 text-slate-300'
-                }`}
-              >
-                {counts[t.key]}
-              </span>
-            </button>
+              <div className="flex items-center gap-2 border-b border-gray-200 px-3 py-2.5">
+                <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${meta.accent}`} />
+                <h2 className="text-[15px] font-extrabold uppercase tracking-wide text-gray-700">
+                  {meta.label}
+                </h2>
+                <span className="ml-auto rounded-md bg-white px-2 py-0.5 text-[14px] font-bold tabular-nums text-gray-600">
+                  {total}
+                </span>
+              </div>
+
+              <div className="scrollbar-hide min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
+                {total === 0 ? (
+                  <p className="rounded-lg border border-dashed border-gray-300 px-3 py-6 text-center text-[14px] text-gray-400">
+                    Nothing here
+                  </p>
+                ) : (
+                  clusters.map((cluster) => (
+                    <div key={cluster.label || stage}>
+                      {cluster.label && (
+                        <p className="mb-1.5 mt-1 px-1 text-[13px] font-bold uppercase tracking-wide text-gray-500">
+                          {ORDER_TYPE_LABEL[cluster.label as keyof typeof ORDER_TYPE_LABEL] ??
+                            cluster.label}
+                          <span className="ml-1.5 font-semibold tabular-nums text-gray-400">
+                            {cluster.orders.length}
+                          </span>
+                        </p>
+                      )}
+                      <div className="space-y-2.5">
+                        {cluster.orders.map((order) => (
+                          <Ticket
+                            key={`${order.orderNumber}-${order.createdAt}`}
+                            order={order}
+                            station={station}
+                            stations={stations}
+                            stage={stage}
+                            zoneOf={zoneOf}
+                            now={now}
+                            onBump={() => bump(order)}
+                            onRecall={() => {
+                              const back = prevStage(stage);
+                              if (back) bump(order, back);
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
           );
         })}
       </div>
 
-      {/* Ticket grid */}
-      <div className="scrollbar-hide flex-1 overflow-y-auto p-6">
-        {visibleOrders.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/40">
-            <EmptyState
-              icon={UtensilsCrossed}
-              title="No tickets on the line"
-              message="New orders punched by the cashier will appear here automatically."
-            />
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-            {visibleOrders.map((order) => (
-              <KitchenTicket key={`${order.orderNumber}-${order.createdAt}`} order={order} now={now} />
-            ))}
-          </div>
-        )}
-      </div>
-    </main>
+      {counts.visible === 0 && (
+        <p className="border-t border-gray-200 bg-white px-4 py-3 text-center text-[14px] text-gray-500">
+          {filtering && counts.hidden > 0
+            ? `${counts.hidden} ${counts.hidden === 1 ? 'ticket is' : 'tickets are'} hidden by this screen's filters — they are still live in the kitchen.`
+            : station.system
+              ? 'The line is clear. Tickets no other station claims land here.'
+              : `No tickets for ${station.name}. Orders punched at the cashier appear here automatically.`}
+        </p>
+      )}
+
+      {drawerTab && (
+        <KdsSettingsDrawer
+          stationId={stationId}
+          station={station}
+          tab={drawerTab}
+          categories={categories}
+          areas={Array.from(new Set(tables.map((t) => t.area)))}
+          link={kdsStationLink(stationId)}
+          onClose={() => setDrawerTab(null)}
+        />
+      )}
+    </div>
   );
 }
 
-/* ------------------------------- Ticket card ------------------------------ */
+/* ------------------------------- Sub-pieces -------------------------------- */
 
-function KitchenTicket({ order, now }: { order: PosOrder; now: number }) {
-  const status = effectiveKitchenStatus(order);
-  const stage = KITCHEN_STAGE_MAP[status];
-  const stageIndex = KITCHEN_STAGES.findIndex((s) => s.status === status);
-  const prevStage = stageIndex > 0 ? KITCHEN_STAGES[stageIndex - 1] : null;
+function Counter({
+  label,
+  value,
+  tone = 'plain',
+}: {
+  label: string;
+  value: number;
+  tone?: 'plain' | 'danger' | 'warn';
+}) {
+  return (
+    <div className="px-3 py-1.5 text-center">
+      <p
+        className={`text-[18px] font-extrabold leading-none tabular-nums ${
+          tone === 'danger' ? 'text-red-600' : tone === 'warn' ? 'text-amber-600' : 'text-gray-900'
+        }`}
+      >
+        {value}
+      </p>
+      <p className="mt-0.5 text-[12px] font-semibold uppercase tracking-wide text-gray-400">
+        {label}
+      </p>
+    </div>
+  );
+}
 
-  const tone = elapsedTone(order.createdAt);
-  // `now` is threaded in only to re-render on tick; the label reads Date.now().
-  void now;
-  const elapsed = elapsedLabel(order.createdAt);
+function EntryItem({
+  icon: Icon,
+  label,
+  hint,
+  onGo,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  hint: string;
+  onGo: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onGo}
+      className="flex w-full items-start gap-3 border-b border-gray-100 px-3 py-3 text-left last:border-0 hover:bg-gray-50"
+    >
+      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-gray-400" />
+      <span>
+        <span className="block text-[15px] font-bold text-gray-900">{label}</span>
+        <span className="block text-[13px] text-gray-500">{hint}</span>
+      </span>
+    </button>
+  );
+}
 
-  const advance = () => {
-    if (stage.next) setOrderKitchenStatus(order.orderNumber, order.createdAt, stage.next);
-  };
-  const recall = () => {
-    if (prevStage) setOrderKitchenStatus(order.orderNumber, order.createdAt, prevStage.status);
-  };
+/* --------------------------------- Ticket ---------------------------------- */
 
-  const table = typeof order.tableNumber === 'string' ? order.tableNumber : undefined;
-  const waiter = typeof order.waiterName === 'string' ? order.waiterName : undefined;
+function Ticket({
+  order,
+  station,
+  stations,
+  stage,
+  zoneOf,
+  now,
+  onBump,
+  onRecall,
+}: {
+  order: PosOrder;
+  station: KdsStation;
+  stations: KdsStation[];
+  stage: KitchenStatus;
+  zoneOf: (category?: string) => KdsZone;
+  now: number;
+  onBump: () => void;
+  onRecall: () => void;
+}) {
+  const meta = KITCHEN_STAGE_MAP[stage];
+  const urgency = urgencyOf(order, stage, now, orderOvertimeMinutes);
+  const next = nextStage(stage);
+  const items = stationItems(order, station, zoneOf);
+
+  const allZones = zonesOnOrder(order, zoneOf);
+  const mine = stationZones(station, order, zoneOf);
+  const shared = allZones.length > mine.length;
+
+  const budget = orderOvertimeMinutes(order.orderType) * 60_000;
+  const msLeft = order.createdAt + budget - now;
+
+  const otherStations = shared
+    ? stations.filter(
+        (s) => !s.system && s.id !== station.id && stationZones(s, order, zoneOf).length > 0,
+      )
+    : [];
 
   return (
-    <article className="flex flex-col overflow-hidden rounded-xl bg-white text-slate-900 shadow-lg">
-      {/* Stage accent bar */}
-      <div className={`h-1.5 w-full ${stage.accent}`} />
-
-      {/* Card header */}
-      <div className="flex items-start justify-between gap-2 px-4 pt-3">
-        <div>
-          <p className="text-sm font-bold text-slate-900">{orderLabel(order.orderNumber)}</p>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Token #{order.tokenNumber}
-          </p>
-        </div>
-        <div className="flex flex-col items-end gap-1.5">
-          <StatusBadge label={stage.label} tone={stage.tone} />
-          <span className={`flex items-center gap-1 text-xs font-bold ${ELAPSED_TEXT_CLASS[tone]}`}>
-            <Clock className="h-3.5 w-3.5" />
-            {elapsed}
-          </span>
-        </div>
-      </div>
-
-      {/* Meta row */}
-      <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2">
-        <StatusBadge label={ORDER_TYPE_LABEL[order.orderType]} tone={ORDER_TYPE_TONE[order.orderType]} />
-        {table && (
-          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
-            Table {table}
-          </span>
-        )}
-        {waiter && (
-          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
-            {waiter}
-          </span>
-        )}
-      </div>
-
-      {/* Items */}
-      <ul className="mt-3 flex-1 space-y-2 border-t border-slate-100 px-4 py-3">
-        {order.items.map((item) => (
-          <li key={item.id} className="flex items-start gap-2">
-            <span className="mt-0.5 inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-slate-900 px-1.5 text-xs font-bold text-white tabular-nums">
-              {item.quantity}
-            </span>
-            <div className="flex-1">
-              <p className="text-sm font-semibold leading-tight text-slate-900">{item.name}</p>
-              {item.notes && (
-                <p className="mt-0.5 text-xs font-medium text-amber-600">{item.notes}</p>
-              )}
-              {item.dealItems && item.dealItems.length > 0 && (
-                <p className="mt-0.5 text-xs text-slate-500">{item.dealItems.join(', ')}</p>
-              )}
+    <article className="flex h-[330px] flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+      <div className="flex min-h-0 flex-1">
+        {/* Urgency lives on this edge and the timer only — never the whole card. */}
+        <div className={`w-1.5 shrink-0 ${URGENCY_EDGE[urgency]}`} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex items-start justify-between gap-2 px-3 pt-2.5">
+            <div className="min-w-0">
+              <p className="truncate text-[26px] font-extrabold leading-none tabular-nums text-gray-900">
+                {orderLabel(order.orderNumber)}
+              </p>
+              <p className="mt-1 text-[15px] font-semibold tabular-nums text-gray-500">
+                Token #{order.tokenNumber}
+              </p>
             </div>
-          </li>
-        ))}
-      </ul>
+            <div className="shrink-0 text-right">
+              <p
+                className={`text-[19px] font-extrabold leading-none tabular-nums ${URGENCY_TEXT[urgency]}`}
+              >
+                {msLeft < 0 ? `+${Math.floor(-msLeft / 60_000)}` : `${Math.floor(msLeft / 60_000)}`}
+                <span className="ml-0.5 text-[13px] font-bold">
+                  {msLeft < 0 ? 'late' : 'left'}
+                </span>
+              </p>
+              <p className="mt-1 text-[14px] font-semibold tabular-nums text-gray-400">
+                {elapsedLabel(order.createdAt)}
+              </p>
+            </div>
+          </div>
 
-      {/* Actions */}
-      <div className="flex items-center gap-2 border-t border-slate-100 p-3">
-        {prevStage && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 px-3">
+            <StatusBadge label={ORDER_TYPE_LABEL[order.orderType]} tone="neutral" />
+            {order.tableNumber && (
+              <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-[14px] font-bold text-gray-700">
+                {order.tableNumber}
+              </span>
+            )}
+            {shared && (
+              <span className="flex items-center gap-1 rounded-full bg-gray-900 px-2.5 py-0.5 text-[13px] font-bold text-white">
+                <ArrowLeftRight className="h-3 w-3" />
+                {mine.length}/{allZones.length} zones
+              </span>
+            )}
+          </div>
+
+          <ul className="scrollbar-hide mt-2 min-h-0 flex-1 space-y-1.5 overflow-y-auto border-t border-gray-100 px-3 py-2">
+            {items.map((item) => (
+              <li key={item.id} className="flex items-start gap-2">
+                <span className="mt-0.5 inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md bg-gray-900 px-1.5 text-[14px] font-bold tabular-nums text-white">
+                  {item.quantity}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[16px] font-bold leading-tight text-gray-900">{item.name}</p>
+                  {item.notes && (
+                    <p className="text-[15px] font-bold leading-tight text-amber-700">
+                      {item.notes}
+                    </p>
+                  )}
+                  {item.dealItems && item.dealItems.length > 0 && (
+                    <p className="text-[14px] leading-tight text-gray-500">
+                      {item.dealItems.join(', ')}
+                    </p>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          {otherStations.length > 0 && (
+            <p className="px-3 pb-1.5 text-[13px] font-semibold text-gray-400">
+              also cooking: {otherStations.map((s) => s.name).join(', ')}
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 border-t border-gray-200 bg-gray-50 p-2.5">
+        {stage !== 'new' && (
           <button
             type="button"
-            onClick={recall}
-            title={`Back to ${prevStage.label}`}
-            aria-label={`Move ${orderLabel(order.orderNumber)} back to ${prevStage.label}`}
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition-colors hover:bg-slate-100"
+            onClick={onRecall}
+            title="Recall one step"
+            aria-label={`Recall ${orderLabel(order.orderNumber)} to the previous stage`}
+            className="flex h-[56px] w-[56px] shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 hover:bg-gray-100"
           >
-            <Undo2 className="h-4 w-4" />
+            <Undo2 className="h-5 w-5" />
           </button>
         )}
-        {stage.action && (
+        {next ? (
           <button
             type="button"
-            onClick={advance}
-            className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-slate-900 py-3 text-sm font-bold text-white transition-colors hover:bg-slate-800"
+            onClick={onBump}
+            className="flex h-[56px] flex-1 items-center justify-center gap-2 rounded-lg bg-gray-900 px-3 text-[17px] font-extrabold text-white hover:bg-gray-800"
           >
-            {stage.action}
-            <ArrowRight className="h-4 w-4" />
+            {KITCHEN_STAGE_MAP[next].action ?? 'Bump'}
           </button>
+        ) : (
+          <p className="flex-1 text-center text-[15px] font-bold text-gray-400">
+            {meta.label} — done here
+          </p>
         )}
       </div>
     </article>
