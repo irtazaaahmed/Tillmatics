@@ -130,6 +130,7 @@ import {
   type ActivityEntry,
   type LatenessRule,
   type LateSlab,
+  isDeleteProtected,
 } from './staff-data';
 import {
   useStaff,
@@ -637,9 +638,6 @@ function useCurrentUser(): StaffMember | null {
   return staff.find((s) => s.id === id) ?? staff.find((s) => s.role === 'owner') ?? staff[0] ?? null;
 }
 
-// Roles that may edit staff records in every field but must never delete one.
-const NO_STAFF_DELETE_ROLES = new Set(['owner', 'manager', 'cashier']);
-
 // Whether the signed-in user's role holds a given permission — the real gate
 // the module enforces. The owner always passes.
 function useCan(perm: Permission): boolean {
@@ -800,7 +798,9 @@ export default function StaffManagement({ initialTab = 'all' }: { initialTab?: T
   const metaFor = useRoleMeta();
   const user = useCurrentUser();
   const canManage = useCan('Manage Staff');
-  const canDelete = canManage && !NO_STAFF_DELETE_ROLES.has(user?.role ?? '');
+  // Who may delete is now the plain manage permission; *which* rows are safe to
+  // delete is decided per account by `isDeleteProtected` below and in the table.
+  const canDelete = canManage;
 
   // View-local UI state.
   const [staffDialogOpen, setStaffDialogOpen] = useState(false);
@@ -856,11 +856,13 @@ export default function StaffManagement({ initialTab = 'all' }: { initialTab?: T
 
   // Cascading delete across every linked structure.
   const deleteStaff = (id: string) => {
-    if (!canDelete) {
+    const victim = staff.find((s) => s.id === id);
+    // Enforced here, not only by hiding the button: the drawer, the row action
+    // and any future caller all funnel through this one writer.
+    if (!canDelete || !victim || isDeleteProtected(victim, user?.id)) {
       setDenied(true);
       return;
     }
-    const victim = staff.find((s) => s.id === id);
     setStaff((prev) => prev.filter((s) => s.id !== id));
     setShifts((prev) => prev.filter((sh) => sh.staffId !== id));
     setAttendance((prev) => prev.filter((a) => a.staffId !== id));
@@ -5062,6 +5064,7 @@ function StaffDrawer({
   const permissions = usePermissions();
   const customRoles = useCustomRoles();
   const allStaff = useStaff();
+  const currentStaffId = useCurrentUserId();
   // Register windows, so the overview names every shift this employee is
   // assigned to instead of only printing their raw hours. Read from the merged
   // window store (the same ids staff.shiftIds uses) — not the legacy POS
@@ -5341,7 +5344,7 @@ function StaffDrawer({
               )}
             </Btn>
           )}
-          {canDelete && (
+          {canDelete && !isDeleteProtected(staff, currentStaffId) && (
             <Btn variant="ghost" onClick={() => setConfirm(true)}><UserX className="h-4 w-4" />Remove</Btn>
           )}
         </div>
