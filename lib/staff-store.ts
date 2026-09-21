@@ -26,7 +26,6 @@ import {
   INITIAL_ADJUSTMENTS,
   ADJUSTMENT_META,
   STANDARD_DAY_HOURS,
-  OVERTIME_MULTIPLIER,
   WORKING_DAYS_PER_MONTH,
   DEFAULT_LATENESS_RULE,
   DEFAULT_ATTENDANCE_POLICY,
@@ -51,17 +50,42 @@ import {
   type PayrollRun,
   type ActivityEntry,
 } from '@/components/staff/staff-data';
-import { lateDeductionFor, minutesLate } from '@/lib/attendance-rule';
+import { lateDeductionFor, minutesLate, dayBasisFor, plannedHoursOf } from '@/lib/attendance-rule';
 import {
   absenceCutIndex,
   dayKey,
   isAbsenceRecord,
   paidLeaveKeySet,
 } from '@/lib/attendance-policy';
+import {
+  rateOn,
+  salariedBasePay,
+  perDayOf,
+  ratesOf,
+  type PayRates,
+  type SalaryRevision,
+} from '@/lib/salary-history';
+import {
+  DEFAULT_OVERTIME_RULE,
+  approvedOtMinutes,
+  dayKindFor,
+  otMultiplierLabel,
+  overtimeForDay,
+  overtimeForPeriod,
+  sanitizeOvertimeRule,
+  type Holiday,
+  type OtDay,
+  type OvertimeRequest,
+  type OvertimeRule,
+} from '@/lib/overtime-rule';
+import { readStored, wrap } from '@/lib/staff-storage';
 
 type Updater<T> = T | ((prev: T) => T);
 const resolve = <T,>(u: Updater<T>, prev: T): T =>
   typeof u === 'function' ? (u as (p: T) => T)(prev) : u;
+
+const uid = (prefix: string) =>
+  `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
 /* --------------------------------- State ---------------------------------- */
 
@@ -82,6 +106,10 @@ const PREV_SHIFTS_KEY = 'rms:staff-prev-shifts';
 const RUNS_KEY = 'rms:staff-payroll-runs';
 const LATE_RULE_KEY = 'rms:staff-lateness-rule';
 const POLICY_KEY = 'rms:staff-attendance-policy';
+const SALARY_HIST_KEY = 'rms:staff-salary-history';
+const OT_RULE_KEY = 'rms:staff-overtime-rule';
+const OT_REQ_KEY = 'rms:staff-overtime-requests';
+const HOLIDAYS_KEY = 'rms:staff-holidays';
 
 let staff: StaffMember[] = INITIAL_STAFF;
 let permissions: PermissionMatrix = INITIAL_PERMISSIONS;
@@ -122,6 +150,15 @@ let latenessRule: LatenessRule = DEFAULT_LATENESS_RULE;
 // price against one stored copy, not three hand-carried numbers.
 let attendancePolicy: AttendancePolicy = DEFAULT_ATTENDANCE_POLICY;
 
+// Pay is effective-dated: the rate a past day was priced at is a fact about that
+// day, so a raise given in October cannot re-write September's payslip.
+let salaryHistory: SalaryRevision[] = [];
+// Overtime terms, which used to be two constants inside the payroll engine.
+let overtimeRule: OvertimeRule = DEFAULT_OVERTIME_RULE;
+let overtimeRequests: OvertimeRequest[] = [];
+// The venue's calendar: what counts as a paid holiday and what counts as shut.
+let holidays: Holiday[] = [];
+
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
@@ -153,44 +190,33 @@ function hydrate() {
       adjustments = [];
       previousWeekShifts = [];
     }
-    const s = window.localStorage.getItem(STAFF_KEY);
-    if (s) staff = JSON.parse(s);
+    // Every read goes through the versioned envelope: a value saved before
+    // versioning existed arrives un-wrapped and is migrated rather than dropped.
+    staff = readStored(window.localStorage.getItem(STAFF_KEY), staff);
     // A profile that saved its roster before these defaults existed must still
     // show them. Matching on id means an edited default is never overwritten.
     const missing = INITIAL_STAFF.filter((d) => !staff.some((m) => m.id === d.id));
     if (missing.length) staff = [...staff, ...missing];
-    const p = window.localStorage.getItem(PERMS_KEY);
-    if (p) permissions = JSON.parse(p);
-    const sh = window.localStorage.getItem(SHIFTS_KEY);
-    if (sh) shifts = JSON.parse(sh);
-    const a = window.localStorage.getItem(ATT_KEY);
-    if (a) attendance = JSON.parse(a);
-    const c = window.localStorage.getItem(CASHIER_KEY);
-    if (c) cashierDetached = JSON.parse(c);
-    const cr = window.localStorage.getItem(CUSTOM_ROLES_KEY);
-    if (cr) customRoles = JSON.parse(cr);
-    const ro = window.localStorage.getItem(ROLE_OVERRIDES_KEY);
-    if (ro) roleOverrides = JSON.parse(ro);
-    const lv = window.localStorage.getItem(LEAVE_KEY);
-    if (lv) leave = JSON.parse(lv);
-    const adj = window.localStorage.getItem(ADJ_KEY);
-    if (adj) adjustments = JSON.parse(adj);
-    const pd = window.localStorage.getItem(PAID_KEY);
-    if (pd) paidLedger = JSON.parse(pd);
-    const se = window.localStorage.getItem(SESSION_KEY);
-    if (se) currentUserId = JSON.parse(se);
-    const ac = window.localStorage.getItem(ACTIVITY_KEY);
-    if (ac) activity = JSON.parse(ac);
-    const tp = window.localStorage.getItem(TEMPLATES_KEY);
-    if (tp) shiftTemplates = JSON.parse(tp);
-    const pw = window.localStorage.getItem(PREV_SHIFTS_KEY);
-    if (pw) previousWeekShifts = JSON.parse(pw);
-    const rn = window.localStorage.getItem(RUNS_KEY);
-    if (rn) payrollRuns = JSON.parse(rn);
-    const lr = window.localStorage.getItem(LATE_RULE_KEY);
-    if (lr) latenessRule = sanitizeRule(JSON.parse(lr));
-    const ap = window.localStorage.getItem(POLICY_KEY);
-    if (ap) attendancePolicy = sanitizePolicy(JSON.parse(ap));
+    permissions = readStored(window.localStorage.getItem(PERMS_KEY), permissions);
+    shifts = readStored(window.localStorage.getItem(SHIFTS_KEY), shifts);
+    attendance = readStored(window.localStorage.getItem(ATT_KEY), attendance);
+    cashierDetached = readStored(window.localStorage.getItem(CASHIER_KEY), cashierDetached);
+    customRoles = readStored(window.localStorage.getItem(CUSTOM_ROLES_KEY), customRoles);
+    roleOverrides = readStored(window.localStorage.getItem(ROLE_OVERRIDES_KEY), roleOverrides);
+    leave = readStored(window.localStorage.getItem(LEAVE_KEY), leave);
+    adjustments = readStored(window.localStorage.getItem(ADJ_KEY), adjustments);
+    paidLedger = readStored(window.localStorage.getItem(PAID_KEY), paidLedger);
+    currentUserId = readStored(window.localStorage.getItem(SESSION_KEY), currentUserId);
+    activity = readStored(window.localStorage.getItem(ACTIVITY_KEY), activity);
+    shiftTemplates = readStored(window.localStorage.getItem(TEMPLATES_KEY), shiftTemplates);
+    previousWeekShifts = readStored(window.localStorage.getItem(PREV_SHIFTS_KEY), previousWeekShifts);
+    payrollRuns = readStored(window.localStorage.getItem(RUNS_KEY), payrollRuns);
+    latenessRule = sanitizeRule(readStored(window.localStorage.getItem(LATE_RULE_KEY), null));
+    attendancePolicy = sanitizePolicy(readStored(window.localStorage.getItem(POLICY_KEY), null));
+    salaryHistory = readStored(window.localStorage.getItem(SALARY_HIST_KEY), salaryHistory);
+    overtimeRule = sanitizeOvertimeRule(readStored(window.localStorage.getItem(OT_RULE_KEY), null));
+    overtimeRequests = readStored(window.localStorage.getItem(OT_REQ_KEY), overtimeRequests);
+    holidays = readStored(window.localStorage.getItem(HOLIDAYS_KEY), holidays);
 
     if (window.localStorage.getItem(DEMO_SEED_KEY) !== 'done') {
       window.localStorage.setItem(DEMO_SEED_KEY, 'done');
@@ -215,23 +241,27 @@ function hydrate() {
   // Live-sync across browser tabs.
   window.addEventListener('storage', (e) => {
     try {
-      if (e.key === STAFF_KEY && e.newValue) staff = JSON.parse(e.newValue);
-      else if (e.key === PERMS_KEY && e.newValue) permissions = JSON.parse(e.newValue);
-      else if (e.key === SHIFTS_KEY && e.newValue) shifts = JSON.parse(e.newValue);
-      else if (e.key === ATT_KEY && e.newValue) attendance = JSON.parse(e.newValue);
-      else if (e.key === CASHIER_KEY && e.newValue) cashierDetached = JSON.parse(e.newValue);
-      else if (e.key === CUSTOM_ROLES_KEY && e.newValue) customRoles = JSON.parse(e.newValue);
-      else if (e.key === ROLE_OVERRIDES_KEY && e.newValue) roleOverrides = JSON.parse(e.newValue);
-      else if (e.key === LEAVE_KEY && e.newValue) leave = JSON.parse(e.newValue);
-      else if (e.key === ADJ_KEY && e.newValue) adjustments = JSON.parse(e.newValue);
-      else if (e.key === PAID_KEY && e.newValue) paidLedger = JSON.parse(e.newValue);
-      else if (e.key === SESSION_KEY && e.newValue) currentUserId = JSON.parse(e.newValue);
-      else if (e.key === ACTIVITY_KEY && e.newValue) activity = JSON.parse(e.newValue);
-      else if (e.key === TEMPLATES_KEY && e.newValue) shiftTemplates = JSON.parse(e.newValue);
-      else if (e.key === PREV_SHIFTS_KEY && e.newValue) previousWeekShifts = JSON.parse(e.newValue);
-      else if (e.key === RUNS_KEY && e.newValue) payrollRuns = JSON.parse(e.newValue);
-      else if (e.key === LATE_RULE_KEY && e.newValue) latenessRule = sanitizeRule(JSON.parse(e.newValue));
-      else if (e.key === POLICY_KEY && e.newValue) attendancePolicy = sanitizePolicy(JSON.parse(e.newValue));
+      if (e.key === STAFF_KEY && e.newValue) staff = readStored(e.newValue, staff);
+      else if (e.key === PERMS_KEY && e.newValue) permissions = readStored(e.newValue, permissions);
+      else if (e.key === SHIFTS_KEY && e.newValue) shifts = readStored(e.newValue, shifts);
+      else if (e.key === ATT_KEY && e.newValue) attendance = readStored(e.newValue, attendance);
+      else if (e.key === CASHIER_KEY && e.newValue) cashierDetached = readStored(e.newValue, cashierDetached);
+      else if (e.key === CUSTOM_ROLES_KEY && e.newValue) customRoles = readStored(e.newValue, customRoles);
+      else if (e.key === ROLE_OVERRIDES_KEY && e.newValue) roleOverrides = readStored(e.newValue, roleOverrides);
+      else if (e.key === LEAVE_KEY && e.newValue) leave = readStored(e.newValue, leave);
+      else if (e.key === ADJ_KEY && e.newValue) adjustments = readStored(e.newValue, adjustments);
+      else if (e.key === PAID_KEY && e.newValue) paidLedger = readStored(e.newValue, paidLedger);
+      else if (e.key === SESSION_KEY && e.newValue) currentUserId = readStored(e.newValue, currentUserId);
+      else if (e.key === ACTIVITY_KEY && e.newValue) activity = readStored(e.newValue, activity);
+      else if (e.key === TEMPLATES_KEY && e.newValue) shiftTemplates = readStored(e.newValue, shiftTemplates);
+      else if (e.key === PREV_SHIFTS_KEY && e.newValue) previousWeekShifts = readStored(e.newValue, previousWeekShifts);
+      else if (e.key === RUNS_KEY && e.newValue) payrollRuns = readStored(e.newValue, payrollRuns);
+      else if (e.key === LATE_RULE_KEY && e.newValue) latenessRule = sanitizeRule(readStored(e.newValue, null));
+      else if (e.key === POLICY_KEY && e.newValue) attendancePolicy = sanitizePolicy(readStored(e.newValue, null));
+      else if (e.key === SALARY_HIST_KEY && e.newValue) salaryHistory = readStored(e.newValue, salaryHistory);
+      else if (e.key === OT_RULE_KEY && e.newValue) overtimeRule = sanitizeOvertimeRule(readStored(e.newValue, null));
+      else if (e.key === OT_REQ_KEY && e.newValue) overtimeRequests = readStored(e.newValue, overtimeRequests);
+      else if (e.key === HOLIDAYS_KEY && e.newValue) holidays = readStored(e.newValue, holidays);
       else return;
       emit();
     } catch {
@@ -291,7 +321,7 @@ function sanitizePolicy(p: Partial<AttendancePolicy> | null | undefined): Attend
 
 const persist = (key: string, value: unknown) => {
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    window.localStorage.setItem(key, wrap(value));
   } catch {
     /* ignore quota / privacy-mode errors */
   }
@@ -379,6 +409,82 @@ export function setAttendancePolicy(u: Updater<AttendancePolicy>) {
   persist(POLICY_KEY, attendancePolicy);
   emit();
 }
+/** Pay, overtime terms and the venue calendar are rules like the ladder: one
+ *  stored copy, read by every screen that prices anything. */
+export function setSalaryHistory(u: Updater<SalaryRevision[]>) {
+  salaryHistory = resolve(u, salaryHistory);
+  persist(SALARY_HIST_KEY, salaryHistory);
+  emit();
+}
+
+export function setOvertimeRule(u: Updater<OvertimeRule>) {
+  overtimeRule = sanitizeOvertimeRule(resolve(u, overtimeRule));
+  persist(OT_RULE_KEY, overtimeRule);
+  emit();
+}
+
+export function getOvertimeRule(): OvertimeRule {
+  hydrate();
+  return overtimeRule;
+}
+
+export function setOvertimeRequests(u: Updater<OvertimeRequest[]>) {
+  overtimeRequests = resolve(u, overtimeRequests);
+  persist(OT_REQ_KEY, overtimeRequests);
+  emit();
+}
+
+export function setHolidays(u: Updater<Holiday[]>) {
+  holidays = resolve(u, holidays);
+  persist(HOLIDAYS_KEY, holidays);
+  emit();
+}
+
+/**
+ * Record a pay change and move the live record onto the new rate.
+ *
+ * A person's FIRST revision also writes an opening row at their hire date
+ * carrying the OLD rate. Without that row there is nothing to price the days
+ * before the raise with, and the engine would answer with today's figure — which
+ * is precisely the bug effective-dated pay exists to stop.
+ */
+export function applySalaryRevision(
+  staffId: string,
+  next: PayRates,
+  effectiveFrom: string,
+  reason: string,
+): SalaryRevision | null {
+  hydrate();
+  const member = staff.find((m) => m.id === staffId);
+  if (!member) return null;
+  const at = Date.now();
+  const opening: SalaryRevision[] = salaryHistory.some((r) => r.staffId === staffId)
+    ? []
+    : [
+        {
+          ...ratesOf(member),
+          id: uid('sal'),
+          staffId,
+          effectiveFrom: member.hireDate || '2000-01-01',
+          reason: 'Original rate',
+          approvedBy: currentUserId,
+          at: at - 1,
+        },
+      ];
+  const revision: SalaryRevision = {
+    ...next,
+    id: uid('sal'),
+    staffId,
+    effectiveFrom,
+    reason,
+    approvedBy: currentUserId,
+    at,
+  };
+  setSalaryHistory((prev) => [...opening, ...prev, revision]);
+  setStaff((prev) => prev.map((m) => (m.id === staffId ? { ...m, ...next } : m)));
+  return revision;
+}
+
 export function setCustomRoles(u: Updater<CustomRole[]>) {
   customRoles = resolve(u, customRoles);
   persist(CUSTOM_ROLES_KEY, customRoles);
@@ -507,6 +613,37 @@ export function useLatenessRule(): LatenessRule {
 
 export function useAttendancePolicy(): AttendancePolicy {
   return useSyncExternalStore(subscribe, getAttendancePolicy, () => DEFAULT_ATTENDANCE_POLICY);
+}
+
+// Stable server snapshots: a new array per call would make useSyncExternalStore
+// re-render in a loop on the first paint.
+const serverSalaryHistory: SalaryRevision[] = [];
+const serverOvertimeRequests: OvertimeRequest[] = [];
+const serverHolidays: Holiday[] = [];
+
+export function getSalaryHistory(): SalaryRevision[] {
+  hydrate();
+  return salaryHistory;
+}
+export function useSalaryHistory(): SalaryRevision[] {
+  return useSyncExternalStore(subscribe, getSalaryHistory, () => serverSalaryHistory);
+}
+export function useOvertimeRule(): OvertimeRule {
+  return useSyncExternalStore(subscribe, getOvertimeRule, () => DEFAULT_OVERTIME_RULE);
+}
+export function getOvertimeRequests(): OvertimeRequest[] {
+  hydrate();
+  return overtimeRequests;
+}
+export function useOvertimeRequests(): OvertimeRequest[] {
+  return useSyncExternalStore(subscribe, getOvertimeRequests, () => serverOvertimeRequests);
+}
+export function getHolidays(): Holiday[] {
+  hydrate();
+  return holidays;
+}
+export function useHolidays(): Holiday[] {
+  return useSyncExternalStore(subscribe, getHolidays, () => serverHolidays);
 }
 export function useCustomRoles(): CustomRole[] {
   return useSyncExternalStore(subscribe, getCustomRoles, serverCustomRoles);
@@ -761,6 +898,9 @@ export interface PayrollLine {
   overtimeHours: number;
   regularPay: number; // salary (salaried) OR hours×rate (hourly)
   overtimePay: number;
+  /** The part of overtime that is holiday / rest-day premium, not the base rate. */
+  holidayPay: number;
+  restDayPay: number;
   bonus: number;
   advance: number;
   extraDeduction: number; // one-off deductions
@@ -772,6 +912,13 @@ export interface PayrollLine {
   adjustmentsNet: number; // bonus − advance − deduction
   gross: number;
   net: number;
+  otMinutes: number; // overtime worked and paid
+  otUnpaidMinutes: number; // worked but not paid (unapproved, or capped away)
+  /** A pay change fell inside this period, so it was priced at two rates. */
+  rateSplit: boolean;
+  earnings: PayComponent[];
+  deductions: PayComponent[];
+  warnings: string[];
 }
 
 /** A payroll window. Either a whole calendar month ("YYYY-MM") or an arbitrary
@@ -780,6 +927,8 @@ export interface PayrollLine {
 export interface PayrollScope {
   key: string; // stable id, used for the paid ledger
   label: string; // human label for headers / CSV
+  from: string; // first day of the window, ISO — what a pay change is measured against
+  to: string; // last day of the window, ISO
   matchDate: (iso: string) => boolean; // for attendance + leave (day-level)
   matchPeriod: (period: string) => boolean; // for adjustments (month-level)
 }
@@ -795,9 +944,13 @@ function rangeLabel(lo: string, hi: string): string {
 
 /** Scope for a single calendar month. */
 export function monthScope(period: string): PayrollScope {
+  const [y, m] = period.split('-').map(Number);
+  const last = new Date(y, m, 0).getDate();
   return {
     key: period,
     label: periodLabel(period),
+    from: `${period}-01`,
+    to: `${period}-${String(last).padStart(2, '0')}`,
     matchDate: (iso) => periodOf(iso) === period,
     matchPeriod: (p) => p === period,
   };
@@ -812,20 +965,45 @@ export function rangeScope(from: string, to: string): PayrollScope {
   return {
     key: `range:${lo}:${hi}`,
     label: rangeLabel(lo, hi),
+    from: lo,
+    to: hi,
     matchDate: (iso) => iso >= lo && iso <= hi,
     matchPeriod: (p) => p >= periodOf(lo) && p <= periodOf(hi),
   };
 }
 
+/** One line on a payslip, with the reason the engine produced it. Screens print
+ *  these; none of them adds numbers up by hand. */
+export interface PayComponent {
+  key: string;
+  label: string;
+  amount: number;
+  why?: string;
+}
+
+/** Extra pricing context. Everything defaults to what is in force in the store,
+ *  so a caller that passes nothing still cannot price against a stale rule. */
+export interface PayContext {
+  otRule?: OvertimeRule;
+  history?: SalaryRevision[];
+  holidays?: Holiday[];
+  otRequests?: OvertimeRequest[];
+}
+
+/** Statuses that count as time at the till. Anything else was not a working day,
+ *  and the absence rule is what owns it. */
+const WORKED_STATUSES = new Set<AttendanceStatus>(['present', 'on-time', 'late', 'half-day']);
+
 /** The real payroll engine, generalised over a scope: hourly vs salaried,
- *  overtime at 1.5×, one-off bonuses / advances / deductions, salary
- *  deductions for UNPAID absences only (a granted leave allowance protects the
- *  day beneath it), and the lateness ladder priced against the shift the day
- *  was actually worked.
+ *  overtime at the stored rule's multiplier on the day's own kind, one-off
+ *  bonuses / advances / deductions, salary deductions for UNPAID absences only
+ *  (a granted leave allowance protects the day beneath it), and the lateness
+ *  ladder priced against the shift the day was actually worked — every day at
+ *  the rate that was in force beneath it.
  *
- *  `rule` and `policy` default to whatever is in force in the store, not the
- *  factory settings, so a caller that forgets to pass them still cannot pay out
- *  a stale rate. */
+ *  `rule`, `policy` and `pay` default to whatever is in force in the store, not
+ *  the factory settings, so a caller that forgets to pass them still cannot pay
+ *  out a stale rate. */
 export function payrollForScope(
   member: StaffMember,
   attendance: AttendanceRecord[],
@@ -834,9 +1012,19 @@ export function payrollForScope(
   scope: PayrollScope,
   rule: LatenessRule = getLatenessRule(),
   policy: AttendancePolicy = getAttendancePolicy(),
+  pay: PayContext = {},
 ): PayrollLine {
+  const otRule = pay.otRule ?? getOvertimeRule();
+  const history = pay.history ?? getSalaryHistory();
+  const holidays = pay.holidays ?? getHolidays();
+  const otRequests = pay.otRequests ?? getOvertimeRequests();
+
   const mine = attendance.filter((a) => a.staffId === member.id && scope.matchDate(a.date));
   const stats = statsForAttendance(mine);
+
+  /** The member as they were paid on one day — same record, that day's rates —
+   *  so every existing pricer can be handed it unchanged. */
+  const pricedOn = (iso: string): StaffMember => ({ ...member, ...rateOn(member, iso, history) });
 
   const adj = adjustments.filter((a) => a.staffId === member.id && scope.matchPeriod(a.period));
   let bonus = 0;
@@ -848,58 +1036,166 @@ export function payrollForScope(
     else extraDeduction += a.amount;
   }
 
-  const overtimePay = stats.overtimeHours * member.hourlyRate * OVERTIME_MULTIPLIER;
+  /* ------------------------------- overtime -------------------------------- */
+  const otDays: OtDay[] = [];
+  for (const a of mine) {
+    if (!WORKED_STATUSES.has(a.status) || !a.totalHours) continue;
+    const m = pricedOn(a.date);
+    const planned = plannedHoursOf(a);
+    const day = overtimeForDay({
+      date: a.date,
+      totalHours: a.totalHours,
+      plannedHours: planned,
+      hourlyRate: m.hourlyRate ?? 0,
+      dayBasis: dayBasisFor(m, planned),
+      rule: otRule,
+      dayKind: dayKindFor(a.date, m.daysAvailable ?? [], holidays),
+      approvedMinutes: approvedOtMinutes(member.id, a.date, otRequests),
+    });
+    if (day.minutes > 0) otDays.push(day);
+  }
+  const ot = overtimeForPeriod(otDays, otRule);
+  const overtimePay = ot.amount;
+  // The premium part of a holiday or rest-day shift, split out of the overtime
+  // line so a payslip can show what the premium cost rather than burying it.
+  const premiumOf = (d: OtDay) =>
+    d.paidMinutes > 0 && otRule.multiplier > 0 && d.multiplier > otRule.multiplier
+      ? d.amount * (1 - otRule.multiplier / d.multiplier)
+      : 0;
+  const holidayPay = ot.entries.filter((d) => d.dayKind === 'holiday').reduce((s, d) => s + premiumOf(d), 0);
+  const restDayPay = ot.entries.filter((d) => d.dayKind === 'rest').reduce((s, d) => s + premiumOf(d), 0);
+  const overtimeBase = overtimePay - holidayPay - restDayPay;
 
+  /* ---------------------------- unpaid absences ---------------------------- */
   // Unpaid absences + unpaid leave (beyond what an allowance actually covers) —
   // these drive the salaried deduction. Holidays never deduct, and a day the
-  // policy forgives is counted as unpaid but charged nothing.
+  // policy forgives is counted as unpaid but charged nothing. Each day is
+  // charged against the salary that was in force under it.
   const paidKeys = paidLeaveKeySet(leave, policy);
   const cuts = absenceCutIndex(attendance, leave, policy);
   let unpaidAbsentDays = 0;
-  let absenceCutDays = 0;
+  let absentDeduction = 0;
   for (const a of mine) {
     if (!isAbsenceRecord(a)) continue;
     const key = dayKey(member.id, a.date);
     if (paidKeys.has(key)) continue;
     unpaidAbsentDays += 1;
-    absenceCutDays += cuts.get(key) ?? 0;
+    const fraction = cuts.get(key) ?? 0;
+    if (fraction > 0) {
+      absentDeduction += fraction * perDayOf(rateOn(member, a.date, history), WORKING_DAYS_PER_MONTH);
+    }
   }
 
-  let regularPay: number;
-  let absentDeduction = 0;
+  /* ------------------------------ the earnings ----------------------------- */
+  const warnings: string[] = [];
+  let regularPay = 0;
+  let regularWhy = '';
   if (member.employmentType === 'hourly') {
-    regularPay = stats.regularHours * member.hourlyRate;
+    for (const a of mine) {
+      if (!WORKED_STATUSES.has(a.status)) continue;
+      regularPay += Math.min(a.totalHours ?? 0, STANDARD_DAY_HOURS) * (rateOn(member, a.date, history).hourlyRate ?? 0);
+    }
+    regularWhy = `${stats.regularHours.toFixed(1)} h at the rate in force each day`;
   } else if (member.employmentType === 'daily') {
     // Daily wage: paid strictly for each day actually worked (half-days = 0.5),
     // so unpaid absences simply aren't paid — no separate deduction needed.
-    regularPay = stats.workedDays * (member.dailyRate ?? 0);
+    for (const a of mine) {
+      if (!WORKED_STATUSES.has(a.status)) continue;
+      regularPay += (a.status === 'half-day' ? 0.5 : 1) * (rateOn(member, a.date, history).dailyRate ?? 0);
+    }
+    regularWhy = `${stats.workedDays} day${stats.workedDays === 1 ? '' : 's'} at the rate in force each day`;
   } else {
-    regularPay = member.monthlySalary;
-    const perDay = member.monthlySalary / WORKING_DAYS_PER_MONTH;
-    // Each absence is worth the fraction the policy says for its position in the
-    // month — a quarter day, a whole one, or nothing if it was the forgiven
-    // first. Absences outside the scope still count toward that position.
-    absentDeduction = absenceCutDays * perDay;
+    const base = salariedBasePay(member, scope.from, scope.to, history);
+    regularPay = base.amount;
+    regularWhy = base.split
+      ? 'Monthly salary, pro-rated across a pay change inside the period'
+      : 'Fixed monthly salary';
+    if (base.split) warnings.push('Pay changed inside this period — priced at both rates');
   }
 
-  // Priced per record against that day's own window, so the same 40 minutes cost
-  // less on a 6-hour shift than a 10-hour one. Absent/leave/holiday return 0 —
-  // the absence rule above owns those days and must not bill them twice.
-  const lateDeduction = mine.reduce((sum, a) => sum + lateDeductionFor(member, a, rule), 0);
+  // Priced per record against that day's own window and that day's own rate.
+  // Absent/leave/holiday return 0 — the absence rule above owns those days and
+  // must not bill them twice.
+  const lateDeduction = mine.reduce((sum, a) => sum + lateDeductionFor(pricedOn(a.date), a, rule), 0);
 
   const adjustmentsNet = bonus - advance - extraDeduction;
   const gross = regularPay + overtimePay + bonus;
-  const net = Math.max(
-    0,
-    regularPay + overtimePay - absentDeduction - lateDeduction + adjustmentsNet,
-  );
+  const net = Math.max(0, gross - absentDeduction - lateDeduction - advance - extraDeduction);
+
+  if (ot.unpaidMinutes > 0) {
+    warnings.push(`${(ot.unpaidMinutes / 60).toFixed(1)} h overtime worked but not paid`);
+  }
+  if (ot.cappedMinutes > 0) {
+    warnings.push(`Overtime capped for the period: ${(ot.cappedMinutes / 60).toFixed(1)} h removed`);
+  }
+
+  const earnings: PayComponent[] = [
+    {
+      key: 'regular',
+      label:
+        member.employmentType === 'salaried'
+          ? 'Monthly salary'
+          : member.employmentType === 'hourly'
+            ? 'Hours worked'
+            : 'Days worked',
+      amount: regularPay,
+      why: regularWhy,
+    },
+  ];
+  if (overtimeBase) {
+    earnings.push({
+      key: 'overtime',
+      label: `Overtime at ${otMultiplierLabel(otRule.multiplier)}`,
+      amount: overtimeBase,
+      why: `${(ot.paidMinutes / 60).toFixed(1)} h beyond ${otRule.dailyThresholdHours} h a day`,
+    });
+  }
+  if (restDayPay) {
+    earnings.push({
+      key: 'restDay',
+      label: `Rest-day premium at ${otMultiplierLabel(otRule.restDayMultiplier)}`,
+      amount: restDayPay,
+      why: 'Hours worked on a day they were rostered off',
+    });
+  }
+  if (holidayPay) {
+    earnings.push({
+      key: 'holiday',
+      label: `Holiday premium at ${otMultiplierLabel(otRule.publicHolidayMultiplier)}`,
+      amount: holidayPay,
+      why: 'Hours worked on a public or closure day',
+    });
+  }
+  if (bonus) earnings.push({ key: 'bonus', label: 'Bonus', amount: bonus, why: 'Adjustments logged in this period' });
+
+  const deductions: PayComponent[] = [];
+  if (lateDeduction) {
+    deductions.push({
+      key: 'late',
+      label: 'Lateness',
+      amount: lateDeduction,
+      why: `${stats.lateMinutes} min late, priced by the ladder on each day's own rate`,
+    });
+  }
+  if (absentDeduction) {
+    deductions.push({
+      key: 'absence',
+      label: 'Unpaid absence',
+      amount: absentDeduction,
+      why: `${unpaidAbsentDays} day${unpaidAbsentDays === 1 ? '' : 's'} not covered by an allowance`,
+    });
+  }
+  if (advance) deductions.push({ key: 'advance', label: 'Advance / loan', amount: advance });
+  if (extraDeduction) deductions.push({ key: 'deduction', label: 'Other deduction', amount: extraDeduction });
 
   return {
     employmentType: member.employmentType,
     regularHours: stats.regularHours,
-    overtimeHours: stats.overtimeHours,
+    overtimeHours: ot.minutes / 60,
     regularPay,
     overtimePay,
+    holidayPay,
+    restDayPay,
     bonus,
     advance,
     extraDeduction,
@@ -911,6 +1207,12 @@ export function payrollForScope(
     adjustmentsNet,
     gross,
     net,
+    otMinutes: ot.paidMinutes,
+    otUnpaidMinutes: ot.unpaidMinutes,
+    rateSplit: warnings.some((w) => w.startsWith('Pay changed')),
+    earnings,
+    deductions,
+    warnings,
   };
 }
 
@@ -923,8 +1225,9 @@ export function payrollFor(
   period: string,
   rule: LatenessRule = getLatenessRule(),
   policy: AttendancePolicy = getAttendancePolicy(),
+  pay: PayContext = {},
 ): PayrollLine {
-  return payrollForScope(member, attendance, adjustments, leave, monthScope(period), rule, policy);
+  return payrollForScope(member, attendance, adjustments, leave, monthScope(period), rule, policy, pay);
 }
 
 /** Stable ledger key for a paid mark. */

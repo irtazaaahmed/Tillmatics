@@ -269,7 +269,11 @@ function migrateFromLegacy(): ShiftWindow[] {
     const raw = window.localStorage.getItem(LEGACY_STAFF_KEY);
     if (raw) {
       const ranges = new Set(merged.map((w) => `${w.startMin}-${w.endMin}`));
-      for (const t of JSON.parse(raw) as ShiftTemplate[]) {
+      // The staff store now saves { v, data }; this key predates that, so accept
+      // either shape rather than silently losing a venue's retuned templates.
+      const parsed = JSON.parse(raw);
+      const legacyTemplates: ShiftTemplate[] = Array.isArray(parsed) ? parsed : parsed?.data ?? [];
+      for (const t of legacyTemplates) {
         if (!t?.id || seen.has(t.id)) continue;
         const startMin = hhmmToMin(t.startTime);
         const endMin = hhmmToMin(t.endTime);

@@ -196,6 +196,8 @@ import {
   setLatenessRule,
   useAttendancePolicy,
   setAttendancePolicy,
+  useOvertimeRule,
+  setOvertimeRule,
   type PayrollLine,
 } from '@/lib/staff-store';
 import {
@@ -210,6 +212,16 @@ import {
   paidSplitOfRequest,
   type QuotaSlice,
 } from '@/lib/attendance-policy';
+import {
+  DEFAULT_OVERTIME_RULE,
+  PREMIUM_OVERTIME_RULE,
+  multiplierFor,
+  otMultiplierLabel,
+  overtimeMinutesOf,
+  roundOtMinutes,
+  type DayKind,
+  type OvertimeRule,
+} from '@/lib/overtime-rule';
 import {
   dayBasisFor,
   dayCutLabel,
@@ -2983,6 +2995,7 @@ function AttendanceTab({
   const byId = useMemo(() => new Map(staff.map((s) => [s.id, s])), [staff]);
   const rule = useLatenessRule();
   const policy = useAttendancePolicy();
+  const otRule = useOvertimeRule();
   const windows = useShiftWindows();
 
   // The two indices every absence figure on this screen reads from, built once
@@ -3326,7 +3339,7 @@ function AttendanceTab({
   // without a second screen nobody would think to open.
   const rulesTooltip = `${ruleSummary} · absence = ${dayCutLabel(policy.absence.dayCut)}${
     policy.absence.forgiveFirst ? ' (1st forgiven)' : ''
-  } · paid leave/yr ${QUOTA_LEAVE_TYPES.map((t) => `${policy.leaveQuota[t]} ${LEAVE_TYPE_META[t].label.toLowerCase()}`).join(', ')}`;
+  } · OT after ${otRule.dailyThresholdHours} h at ${otMultiplierLabel(otRule.multiplier)} · paid leave/yr ${QUOTA_LEAVE_TYPES.map((t) => `${policy.leaveQuota[t]} ${LEAVE_TYPE_META[t].label.toLowerCase()}`).join(', ')}`;
 
   /* --------------------------------- KPIs --------------------------------- */
   // One card, divided cells — four loose boxes read as four unrelated widgets,
@@ -4091,13 +4104,16 @@ function AttendanceTab({
         onClose={() => setRuleOpen(false)}
         rule={rule}
         policy={policy}
-        onSave={(nextRule, nextPolicy) => {
+        otRule={otRule}
+        onSave={(nextRule, nextPolicy, nextOt) => {
           setLatenessRule(nextRule);
           setAttendancePolicy(nextPolicy);
+          setOvertimeRule(nextOt);
           logActivity(
             'Updated attendance rules',
             `${nextRule.graceMin} min grace · ${nextRule.slabs.length} slabs · ` +
               `absence ${dayCutLabel(nextPolicy.absence.dayCut)}${nextPolicy.absence.forgiveFirst ? ' · first forgiven' : ''} · ` +
+              `OT ${nextOt.dailyThresholdHours}h at ${otMultiplierLabel(nextOt.multiplier)}${nextOt.requireApproval ? ' (approval required)' : ''} · ` +
               `leave ${QUOTA_LEAVE_TYPES.map((t) => `${nextPolicy.leaveQuota[t]} ${LEAVE_TYPE_META[t].label.toLowerCase()}`).join(', ')}`,
           );
           setRuleOpen(false);
@@ -4143,11 +4159,12 @@ const CUT_OPTIONS: { v: number; label: string }[] = [
 // The three dials of the attendance engine, in one place. Deliberately shown as
 // minutes and days and quarters rather than percentages: an owner tunes a rule
 // in the units they argue about at the till, not in decimals.
-type RulesSection = 'lateness' | 'absence' | 'leave';
+type RulesSection = 'lateness' | 'absence' | 'overtime' | 'leave';
 
 const RULES_SECTIONS: { key: RulesSection; label: string; hint: string }[] = [
   { key: 'lateness', label: 'Lateness', hint: 'What arriving late costs, per day' },
   { key: 'absence', label: 'Absence', hint: 'What a day not worked costs, per day' },
+  { key: 'overtime', label: 'Overtime', hint: 'What extra hours cost, per day' },
   { key: 'leave', label: 'Leave allowance', hint: 'How many paid days each type gets, per year' },
 ];
 
@@ -4156,19 +4173,22 @@ function AttendanceRulesDialog({
   onClose,
   rule,
   policy,
+  otRule,
   onSave,
 }: {
   open: boolean;
   onClose: () => void;
   rule: LatenessRule;
   policy: AttendancePolicy;
-  onSave: (rule: LatenessRule, policy: AttendancePolicy) => void;
+  otRule: OvertimeRule;
+  onSave: (rule: LatenessRule, policy: AttendancePolicy, otRule: OvertimeRule) => void;
 }) {
   const [section, setSection] = useState<RulesSection>('lateness');
   const [graceMin, setGraceMin] = useState(rule.graceMin);
   const [slabs, setSlabs] = useState(rule.slabs);
   const [absence, setAbsence] = useState(policy.absence);
   const [quota, setQuota] = useState(policy.leaveQuota);
+  const [ot, setOt] = useState(otRule);
 
   useEffect(() => {
     if (!open) return;
@@ -4177,7 +4197,8 @@ function AttendanceRulesDialog({
     setSlabs(rule.slabs.map((s) => ({ ...s })));
     setAbsence({ ...policy.absence });
     setQuota({ ...policy.leaveQuota });
-  }, [open, rule, policy]);
+    setOt({ ...otRule });
+  }, [open, rule, policy, otRule]);
 
   const draftRule: LatenessRule = { graceMin, slabs };
   const draftPolicy: AttendancePolicy = { leaveQuota: quota, absence };
@@ -4199,6 +4220,16 @@ function AttendanceRulesDialog({
     return { n, cut: absenceDayCut(n, draftPolicy) };
   });
 
+  // Overtime is read back in hours of pay, not rupees: the rule is venue-wide
+  // while an hour is worth a different amount to every member, so quoting one
+  // invented salary is the number people would remember.
+  const otPreview = (hours: number, kind: DayKind) => {
+    const rounded = roundOtMinutes(overtimeMinutesOf(hours, ot), ot.roundingMin);
+    const minutes = ot.maxOtPerDayHours > 0 ? Math.min(rounded, ot.maxOtPerDayHours * 60) : rounded;
+    const multiplier = multiplierFor(kind, ot);
+    return { otHours: minutes / 60, payHours: (minutes / 60) * multiplier, multiplier };
+  };
+
   const patch = (i: number, next: Partial<LateSlab>) =>
     setSlabs((prev) => prev.map((s, j) => (j === i ? { ...s, ...next } : s)));
 
@@ -4207,6 +4238,7 @@ function AttendanceRulesDialog({
     setSlabs(DEFAULT_LATENESS_RULE.slabs.map((s) => ({ ...s })));
     setAbsence({ ...DEFAULT_ATTENDANCE_POLICY.absence });
     setQuota({ ...DEFAULT_ATTENDANCE_POLICY.leaveQuota });
+    setOt({ ...DEFAULT_OVERTIME_RULE });
   };
 
   return (
@@ -4225,7 +4257,7 @@ function AttendanceRulesDialog({
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" onClick={onClose} className="rounded-[7px]">Cancel</Button>
             <Button
-              onClick={() => canSave && onSave(draftRule, draftPolicy)}
+              onClick={() => canSave && onSave(draftRule, draftPolicy, ot)}
               disabled={!canSave}
               className="rounded-[7px] bg-black px-6 text-white hover:bg-black/90"
             >
@@ -4352,6 +4384,167 @@ function AttendanceRulesDialog({
           </p>
         </div>
           </>
+        )}
+
+        {section === 'overtime' && (
+          <div className="flex flex-col gap-5">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="ot-threshold">Overtime starts after</Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="ot-threshold"
+                    type="number"
+                    min={0}
+                    max={24}
+                    step={0.5}
+                    value={String(ot.dailyThresholdHours)}
+                    onChange={(e) =>
+                      setOt((p) => ({ ...p, dailyThresholdHours: Math.min(24, Math.max(0, Number(e.target.value) || 0)) }))
+                    }
+                    className="h-8 w-20 tabular-nums"
+                  />
+                  <span className="text-xs text-gray-400">hours in a day</span>
+                </div>
+              </div>
+              <div className="grid gap-1.5">
+                <Label>Round each day&apos;s overtime down to</Label>
+                <div className="flex items-center gap-1">
+                  {[0, 15, 30, 60].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setOt((p) => ({ ...p, roundingMin: m }))}
+                      aria-pressed={ot.roundingMin === m}
+                      className={cn(
+                        'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                        ot.roundingMin === m
+                          ? 'bg-gray-900 text-white'
+                          : 'bg-white text-gray-500 ring-1 ring-inset ring-gray-200 hover:text-gray-900',
+                      )}
+                    >
+                      {m === 0 ? 'Exact' : `${m} min`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              {(
+                [
+                  ['multiplier', 'Ordinary day'],
+                  ['restDayMultiplier', 'Rostered-off day'],
+                  ['publicHolidayMultiplier', 'Public holiday'],
+                ] as const
+              ).map(([key, label]) => (
+                <div key={key} className="grid gap-1.5">
+                  <Label htmlFor={`ot-${key}`}>{label}</Label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id={`ot-${key}`}
+                      type="number"
+                      min={0}
+                      max={4}
+                      step={0.25}
+                      value={String(ot[key])}
+                      onChange={(e) =>
+                        setOt((p) => ({ ...p, [key]: Math.min(4, Math.max(0, Number(e.target.value) || 0)) }))
+                      }
+                      className="h-8 w-20 tabular-nums"
+                    />
+                    <span className="text-xs text-gray-400">× of an hour&apos;s pay</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setOt((p) => ({
+                  ...p,
+                  restDayMultiplier: PREMIUM_OVERTIME_RULE.restDayMultiplier,
+                  publicHolidayMultiplier: PREMIUM_OVERTIME_RULE.publicHolidayMultiplier,
+                }))
+              }
+              className="self-start rounded-md bg-white px-2.5 py-1 text-xs font-medium text-gray-500 ring-1 ring-inset ring-gray-200 transition-colors hover:text-gray-900"
+            >
+              Pay 2× for rest days and holidays
+            </button>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              {(
+                [
+                  ['maxOtPerDayHours', 'Most overtime in one day', 16, 0.5],
+                  ['maxOtPerMonthHours', 'Most overtime in one period', 200, 1],
+                ] as const
+              ).map(([key, label, max, step]) => (
+                <div key={key} className="grid gap-1.5">
+                  <Label htmlFor={`ot-${key}`}>{label}</Label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id={`ot-${key}`}
+                      type="number"
+                      min={0}
+                      max={max}
+                      step={step}
+                      value={String(ot[key])}
+                      onChange={(e) =>
+                        setOt((p) => ({ ...p, [key]: Math.min(max, Math.max(0, Number(e.target.value) || 0)) }))
+                      }
+                      className="h-8 w-20 tabular-nums"
+                    />
+                    <span className="text-xs text-gray-400">hours · 0 pays every hour worked</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-start justify-between gap-4 rounded-xl bg-gray-50 px-3.5 py-3">
+              <div>
+                <p className="text-sm font-medium text-gray-900">Overtime must be approved before it is paid</p>
+                <p className="text-[11px] text-gray-400">
+                  Hours nobody signed off still appear on the payslip, unpaid, so the time is never lost — ask for the
+                  approval screen on the Day sheet to sign them off.
+                </p>
+              </div>
+              <Toggle checked={ot.requireApproval} onChange={(v) => setOt((p) => ({ ...p, requireApproval: v }))} />
+            </div>
+
+            <div className="rounded-xl border border-gray-200 p-3.5">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-gray-500">Reads as</p>
+              <div className="mt-2 flex flex-col gap-1 text-sm text-gray-600">
+                {(['normal', 'rest', 'holiday'] as const).map((kind) => {
+                  const p = otPreview(10, kind);
+                  return (
+                    <p key={kind}>
+                      10 h on a {kind === 'normal' ? 'day' : kind === 'rest' ? 'rostered-off day' : 'public holiday'} —{' '}
+                      <strong className="text-gray-900">
+                        {p.otHours.toFixed(1)} h overtime = {p.payHours.toFixed(1)} h of pay at{' '}
+                        {otMultiplierLabel(p.multiplier)}
+                      </strong>
+                    </p>
+                  );
+                })}
+                <p>
+                  {ot.dailyThresholdHours} h worked —{' '}
+                  <strong className="text-gray-900">no overtime, ordinary pay</strong>
+                </p>
+              </div>
+              {ot.requireApproval && (
+                <p className="mt-3 flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-700">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  Approval is on and no overtime has been signed off yet, so every hour worked past{' '}
+                  {ot.dailyThresholdHours} h currently pays nothing.
+                </p>
+              )}
+              <p className="mt-3 text-[11px] leading-relaxed text-gray-400">
+                An hour of overtime is worth one hour of that member&apos;s own pay at the multiplier for the kind of day
+                it was. A salaried member with no hourly rate is priced from their own day&apos;s pay over the hours
+                their shift plans for, so nobody works late for nothing.
+              </p>
+            </div>
+          </div>
         )}
 
         {section === 'absence' && (
