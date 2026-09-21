@@ -11,6 +11,7 @@
 // across browser tabs (e.g. a cashier tab and an admin tab).
 
 import { useSyncExternalStore } from 'react';
+import { actorName } from '@/lib/session-store';
 
 /* ---------------------------------- Types --------------------------------- */
 
@@ -39,6 +40,19 @@ export type KitchenStatus =
   | 'ready'
   | 'served'
   | 'closed';
+
+/**
+ * Which kitchen zone an item belongs to. `unzoned` is the bucket for a category
+ * nobody has assigned yet, so such an item stays visible to the catch-all station
+ * instead of being invisible on every screen in the venue.
+ */
+export type KitchenZone = 'menu0' | 'menu1' | 'unzoned';
+
+/**
+ * How far each zone has got on one ticket. A ticket only carries entries for the
+ * zones its items actually touch, and a zone with no entry is still at `new`.
+ */
+export type KitchenPortions = Partial<Record<KitchenZone, KitchenStatus>>;
 
 export interface PosOrder {
   items: PosOrderItem[];
@@ -88,6 +102,27 @@ export interface PosOrder {
    * default when it is absent.
    */
   kitchenStatus?: KitchenStatus;
+  /**
+   * Per-zone progress, written only by the Kitchen Display. `kitchenStatus`
+   * stays the single overall stage (the earliest portion) so Live Orders, the
+   * over-time watcher and receipts keep reading one field and never drift.
+   *
+   * Absent until a zone-bound station bumps a portion, at which point every
+   * later change is tracked per zone.
+   */
+  kitchenPortions?: KitchenPortions;
+  /**
+   * Epoch ms of the last kitchen stage change. The Kitchen Display sorts on it
+   * ("what has been sitting longest in this stage"), which `createdAt` cannot
+   * answer for a ticket that has already moved.
+   */
+  kitchenUpdatedAt?: number;
+  /**
+   * Display name of the staff member who last moved the ticket, resolved through
+   * `actorName()` at write time — the same convention as `cashier` and
+   * `reversedBy`, so a renamed employee is reflected in the next row they touch.
+   */
+  kitchenUpdatedBy?: string;
   /**
    * Epoch ms when the order was marked fulfilled (Served / Delivered / Picked
    * Up) from the Live Orders board or the cashier's overdue alert. Freezes the
@@ -1252,11 +1287,61 @@ export function setOrderKitchenStatus(
   orderNumber: number,
   createdAt: number,
   kitchenStatus: KitchenStatus,
+  by: string = actorName(),
 ) {
+  const now = Date.now();
   setOrders((prev) =>
     prev.map((o) =>
       o.orderNumber === orderNumber && o.createdAt === createdAt
-        ? { ...o, kitchenStatus }
+        ? {
+            ...o,
+            kitchenStatus,
+            // A change made outside the Kitchen Display resets per-zone tracking:
+            // the whole ticket just moved, so any partial progress is stale.
+            kitchenPortions: undefined,
+            kitchenUpdatedAt: now,
+            kitchenUpdatedBy: by,
+          }
+        : o,
+    ),
+  );
+}
+
+/**
+ * Bump one zone's portion of a ticket from the Kitchen Display, matched by order
+ * + creation time.
+ *
+ * The caller passes the recomputed `overall` stage (the earliest portion across
+ * every zone the ticket touches, from `overallStatus()`), because only the
+ * caller knows the category-to-zone mapping. Writing both here is what keeps the
+ * till's single `kitchenStatus` and the kitchen's per-zone progress consistent:
+ * the grill marking its part ready cannot make a ticket Ready while the tandoor
+ * is still cooking, and the till never has to learn about portions at all.
+ */
+export function advanceKitchenPortion(input: {
+  orderNumber: number;
+  createdAt: number;
+  zones: KitchenZone[];
+  to: KitchenStatus;
+  overall: KitchenStatus;
+  by?: string;
+}) {
+  const { orderNumber, createdAt, zones, to, overall } = input;
+  const now = Date.now();
+  const by = input.by ?? actorName();
+  setOrders((prev) =>
+    prev.map((o) =>
+      o.orderNumber === orderNumber && o.createdAt === createdAt
+        ? {
+            ...o,
+            kitchenPortions: {
+              ...o.kitchenPortions,
+              ...Object.fromEntries(zones.map((z) => [z, to])),
+            },
+            kitchenStatus: overall,
+            kitchenUpdatedAt: now,
+            kitchenUpdatedBy: by,
+          }
         : o,
     ),
   );
@@ -1270,11 +1355,23 @@ export function setOrderKitchenStatus(
  * is left exactly where it is. Idempotent — an already-completed order keeps its
  * original `completedAt`.
  */
-export function markOrderComplete(orderNumber: number, createdAt: number) {
+export function markOrderComplete(
+  orderNumber: number,
+  createdAt: number,
+  by: string = actorName(),
+) {
+  const now = Date.now();
   setOrders((prev) =>
     prev.map((o) =>
       o.orderNumber === orderNumber && o.createdAt === createdAt
-        ? { ...o, completedAt: o.completedAt ?? Date.now(), kitchenStatus: 'served' }
+        ? {
+            ...o,
+            completedAt: o.completedAt ?? now,
+            kitchenStatus: 'served',
+            kitchenPortions: undefined,
+            kitchenUpdatedAt: now,
+            kitchenUpdatedBy: by,
+          }
         : o,
     ),
   );
