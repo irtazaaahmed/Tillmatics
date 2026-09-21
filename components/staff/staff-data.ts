@@ -659,6 +659,45 @@ export interface LeaveRequest {
 
 export const INITIAL_LEAVE: LeaveRequest[] = [];
 
+/* ------------------------- attendance policy engine ------------------------ */
+
+/** Leave types that carry an allowance. `unpaid` is unlimited by definition. */
+export type QuotaLeaveType = Exclude<LeaveType, 'unpaid'>;
+
+export const QUOTA_LEAVE_TYPES: QuotaLeaveType[] = ['annual', 'sick', 'emergency'];
+
+/**
+ * What an unpaid absence costs. The vocabulary matches the lateness ladder on
+ * purpose — a day's pay times a fraction — so one mental model covers both.
+ */
+export interface AbsenceRule {
+  /** Fraction of one day's pay: 0.25, 0.5, 0.75 or 1. */
+  dayCut: number;
+  /** Forgive the first unpaid absence of each calendar month. */
+  forgiveFirst: boolean;
+  /** 0 turns escalation off. From the Nth unpaid absence in the month… */
+  escalateFrom: number;
+  /** …charge this fraction instead of `dayCut`. */
+  escalateCut: number;
+}
+
+export interface AttendancePolicy {
+  /** Paid days per employee per calendar year, by leave type. */
+  leaveQuota: Record<QuotaLeaveType, number>;
+  absence: AbsenceRule;
+}
+
+/**
+ * Defaults are chosen so upgrading changes no payroll figure: `dayCut: 1` with no
+ * forgiveness and no escalation is exactly what the engine hard-coded before
+ * (`unpaidAbsentDays * monthlySalary / 26`). The leave allowance is the one new
+ * constraint — paid leave used to be unlimited.
+ */
+export const DEFAULT_ATTENDANCE_POLICY: AttendancePolicy = {
+  leaveQuota: { annual: 12, sick: 8, emergency: 3 },
+  absence: { dayCut: 1, forgiveFirst: false, escalateFrom: 0, escalateCut: 1 },
+};
+
 // ---- Payroll adjustments (bonuses / advances / one-off deductions) ----
 export type AdjustmentType = 'bonus' | 'advance' | 'deduction';
 
@@ -778,6 +817,21 @@ const normPhone = (p: string) => p.replace(/[^\d]/g, '');
 export function roleUsesPin(role: string): boolean {
   return role === 'cashier' || role === 'manager' || role === 'owner';
 }
+
+/**
+ * One solid fill per register window kind, shared by every screen that tags a
+ * shift so "Evening" is the same colour in Staff and in Attendance. Keyed on
+ * `kind`, not the name, so renaming a window keeps its colour. Shades are
+ * -700/-800 because every one of them carries white text.
+ */
+export const SHIFT_KIND_TAG: Record<string, string> = {
+  morning: 'bg-orange-700',
+  evening: 'bg-violet-700',
+  night: 'bg-indigo-800',
+  custom: 'bg-gray-600',
+};
+
+export const shiftTagColor = (kind: string): string => SHIFT_KIND_TAG[kind] ?? 'bg-gray-600';
 
 /**
  * Accounts that can never be deleted: the three roles that hold a till PIN —

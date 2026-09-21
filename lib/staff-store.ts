@@ -29,12 +29,15 @@ import {
   OVERTIME_MULTIPLIER,
   WORKING_DAYS_PER_MONTH,
   DEFAULT_LATENESS_RULE,
+  DEFAULT_ATTENDANCE_POLICY,
   buildStaffSeed,
   periodOf,
   periodLabel,
   staffShiftIds,
   type AttendanceStatus,
+  type AttendancePolicy,
   type LatenessRule,
+  type QuotaLeaveType,
   type StaffMember,
   type PermissionMatrix,
   type Permission,
@@ -49,6 +52,12 @@ import {
   type ActivityEntry,
 } from '@/components/staff/staff-data';
 import { lateDeductionFor, minutesLate } from '@/lib/attendance-rule';
+import {
+  absenceCutIndex,
+  dayKey,
+  isAbsenceRecord,
+  paidLeaveKeySet,
+} from '@/lib/attendance-policy';
 
 type Updater<T> = T | ((prev: T) => T);
 const resolve = <T,>(u: Updater<T>, prev: T): T =>
@@ -72,6 +81,7 @@ const TEMPLATES_KEY = 'rms:staff-shift-templates';
 const PREV_SHIFTS_KEY = 'rms:staff-prev-shifts';
 const RUNS_KEY = 'rms:staff-payroll-runs';
 const LATE_RULE_KEY = 'rms:staff-lateness-rule';
+const POLICY_KEY = 'rms:staff-attendance-policy';
 
 let staff: StaffMember[] = INITIAL_STAFF;
 let permissions: PermissionMatrix = INITIAL_PERMISSIONS;
@@ -106,6 +116,11 @@ let cashierDetached = false;
 // Attendance screen lets the owner tune it, and every payroll figure — not just
 // the sheet on screen — has to be priced against the same copy.
 let latenessRule: LatenessRule = DEFAULT_LATENESS_RULE;
+
+// Leave allowances and the absence charge. Same reasoning as the ladder: the
+// payroll engine, the Attendance sheet and the leave approval screen must all
+// price against one stored copy, not three hand-carried numbers.
+let attendancePolicy: AttendancePolicy = DEFAULT_ATTENDANCE_POLICY;
 
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
@@ -174,6 +189,8 @@ function hydrate() {
     if (rn) payrollRuns = JSON.parse(rn);
     const lr = window.localStorage.getItem(LATE_RULE_KEY);
     if (lr) latenessRule = sanitizeRule(JSON.parse(lr));
+    const ap = window.localStorage.getItem(POLICY_KEY);
+    if (ap) attendancePolicy = sanitizePolicy(JSON.parse(ap));
 
     if (window.localStorage.getItem(DEMO_SEED_KEY) !== 'done') {
       window.localStorage.setItem(DEMO_SEED_KEY, 'done');
@@ -214,6 +231,7 @@ function hydrate() {
       else if (e.key === PREV_SHIFTS_KEY && e.newValue) previousWeekShifts = JSON.parse(e.newValue);
       else if (e.key === RUNS_KEY && e.newValue) payrollRuns = JSON.parse(e.newValue);
       else if (e.key === LATE_RULE_KEY && e.newValue) latenessRule = sanitizeRule(JSON.parse(e.newValue));
+      else if (e.key === POLICY_KEY && e.newValue) attendancePolicy = sanitizePolicy(JSON.parse(e.newValue));
       else return;
       emit();
     } catch {
@@ -239,6 +257,36 @@ function sanitizeRule(r: Partial<LatenessRule> | null | undefined): LatenessRule
   if (!slabs.length) return DEFAULT_LATENESS_RULE;
   slabs[slabs.length - 1] = { upToMin: 1440, dayCut: slabs[slabs.length - 1].dayCut };
   return { graceMin, slabs };
+}
+
+/**
+ * Clamp a hand-edited policy the same way the ladder is clamped: fractions stay
+ * 0–1 and day counts stay whole and non-negative, so a half-typed edit can never
+ * zero or invert a payslip.
+ */
+function sanitizePolicy(p: Partial<AttendancePolicy> | null | undefined): AttendancePolicy {
+  const frac = (v: unknown, fallback: number) =>
+    Number.isFinite(Number(v)) ? Math.min(1, Math.max(0, Number(v))) : fallback;
+  const days = (v: unknown, fallback: number) =>
+    Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : fallback;
+  const q = p?.leaveQuota;
+  const a = p?.absence;
+  const escalateFrom = Math.max(0, Math.round(Number(a?.escalateFrom) || 0));
+  return {
+    leaveQuota: {
+      annual: days(q?.annual, DEFAULT_ATTENDANCE_POLICY.leaveQuota.annual),
+      sick: days(q?.sick, DEFAULT_ATTENDANCE_POLICY.leaveQuota.sick),
+      emergency: days(q?.emergency, DEFAULT_ATTENDANCE_POLICY.leaveQuota.emergency),
+    },
+    absence: {
+      dayCut: frac(a?.dayCut, DEFAULT_ATTENDANCE_POLICY.absence.dayCut),
+      forgiveFirst: a?.forgiveFirst === true,
+      // A threshold of 0 or 1 would either never fire or fire on every absence,
+      // so both are read as "escalation off".
+      escalateFrom: escalateFrom <= 1 ? 0 : escalateFrom,
+      escalateCut: frac(a?.escalateCut, DEFAULT_ATTENDANCE_POLICY.absence.escalateCut),
+    },
+  };
 }
 
 const persist = (key: string, value: unknown) => {
@@ -316,6 +364,19 @@ export function setLatenessRule(u: Updater<LatenessRule>) {
   hydrate();
   latenessRule = sanitizeRule(resolve(u, latenessRule));
   persist(LATE_RULE_KEY, latenessRule);
+  emit();
+}
+
+export function getAttendancePolicy(): AttendancePolicy {
+  hydrate();
+  return attendancePolicy;
+}
+
+/** Sanitized on write like the ladder, so a bad edit cannot price a month wrong. */
+export function setAttendancePolicy(u: Updater<AttendancePolicy>) {
+  hydrate();
+  attendancePolicy = sanitizePolicy(resolve(u, attendancePolicy));
+  persist(POLICY_KEY, attendancePolicy);
   emit();
 }
 export function setCustomRoles(u: Updater<CustomRole[]>) {
@@ -442,6 +503,10 @@ export function useCashierDetached(): boolean {
 }
 export function useLatenessRule(): LatenessRule {
   return useSyncExternalStore(subscribe, getLatenessRule, () => DEFAULT_LATENESS_RULE);
+}
+
+export function useAttendancePolicy(): AttendancePolicy {
+  return useSyncExternalStore(subscribe, getAttendancePolicy, () => DEFAULT_ATTENDANCE_POLICY);
 }
 export function useCustomRoles(): CustomRole[] {
   return useSyncExternalStore(subscribe, getCustomRoles, serverCustomRoles);
@@ -670,12 +735,22 @@ export function periodStatsFor(staffId: string, list: AttendanceRecord[], period
   return statsForAttendance(list.filter((a) => a.staffId === staffId && periodOf(a.date) === period));
 }
 
-/** Is a given date covered by an APPROVED, PAID leave request? Such absences do
- *  not trigger a salary deduction. */
-export function isOnPaidLeave(staffId: string, date: string, leave: LeaveRequest[]): boolean {
-  return leave.some(
-    (l) => l.staffId === staffId && l.status === 'approved' && l.paid && date >= l.from && date <= l.to,
-  );
+/**
+ * Is this date paid leave — approved, marked paid, *and* still inside the
+ * allowance? All three, because a manager approving a fourteenth annual day was
+ * approving a day the venue has no budget to pay for; the answer at payroll has
+ * to be the venue's, not the mood of whoever clicked first.
+ *
+ * Callers that need it for many days at once go through `absenceCutIndex` or
+ * `paidLeaveKeySet` instead, which expand every request once.
+ */
+export function isOnPaidLeave(
+  staffId: string,
+  date: string,
+  leave: LeaveRequest[],
+  policy: AttendancePolicy = getAttendancePolicy(),
+): boolean {
+  return paidLeaveKeySet(leave, policy).has(dayKey(staffId, date));
 }
 
 /* -------------------------------- Payroll --------------------------------- */
@@ -690,8 +765,8 @@ export interface PayrollLine {
   advance: number;
   extraDeduction: number; // one-off deductions
   absentDays: number;
-  unpaidAbsentDays: number;
-  absentDeduction: number; // salaried only
+  unpaidAbsentDays: number; // absences the employee is not paid for
+  absentDeduction: number; // salaried only; each day at the policy's fraction
   lateMinutes: number; // total minutes late across the scope
   lateDeduction: number; // what the lateness ladder costs them in this scope
   adjustmentsNet: number; // bonus − advance − deduction
@@ -744,11 +819,13 @@ export function rangeScope(from: string, to: string): PayrollScope {
 
 /** The real payroll engine, generalised over a scope: hourly vs salaried,
  *  overtime at 1.5×, one-off bonuses / advances / deductions, salary
- *  deductions for UNPAID absences only (approved paid leave is protected), and
- *  the lateness ladder priced against the shift the day was actually worked.
+ *  deductions for UNPAID absences only (a granted leave allowance protects the
+ *  day beneath it), and the lateness ladder priced against the shift the day
+ *  was actually worked.
  *
- *  `rule` defaults to the ladder in force in the store, not the factory one, so
- *  a caller that forgets to pass it still cannot pay out a stale rate. */
+ *  `rule` and `policy` default to whatever is in force in the store, not the
+ *  factory settings, so a caller that forgets to pass them still cannot pay out
+ *  a stale rate. */
 export function payrollForScope(
   member: StaffMember,
   attendance: AttendanceRecord[],
@@ -756,6 +833,7 @@ export function payrollForScope(
   leave: LeaveRequest[],
   scope: PayrollScope,
   rule: LatenessRule = getLatenessRule(),
+  policy: AttendancePolicy = getAttendancePolicy(),
 ): PayrollLine {
   const mine = attendance.filter((a) => a.staffId === member.id && scope.matchDate(a.date));
   const stats = statsForAttendance(mine);
@@ -772,13 +850,20 @@ export function payrollForScope(
 
   const overtimePay = stats.overtimeHours * member.hourlyRate * OVERTIME_MULTIPLIER;
 
-  // Unpaid absences + unpaid leave (not covered by approved paid leave) —
-  // these drive the salaried deduction. Holidays never deduct.
-  const unpaidAbsentDays = mine.filter(
-    (a) =>
-      (a.status === 'absent' || a.status === 'leave') &&
-      !isOnPaidLeave(member.id, a.date, leave),
-  ).length;
+  // Unpaid absences + unpaid leave (beyond what an allowance actually covers) —
+  // these drive the salaried deduction. Holidays never deduct, and a day the
+  // policy forgives is counted as unpaid but charged nothing.
+  const paidKeys = paidLeaveKeySet(leave, policy);
+  const cuts = absenceCutIndex(attendance, leave, policy);
+  let unpaidAbsentDays = 0;
+  let absenceCutDays = 0;
+  for (const a of mine) {
+    if (!isAbsenceRecord(a)) continue;
+    const key = dayKey(member.id, a.date);
+    if (paidKeys.has(key)) continue;
+    unpaidAbsentDays += 1;
+    absenceCutDays += cuts.get(key) ?? 0;
+  }
 
   let regularPay: number;
   let absentDeduction = 0;
@@ -791,7 +876,10 @@ export function payrollForScope(
   } else {
     regularPay = member.monthlySalary;
     const perDay = member.monthlySalary / WORKING_DAYS_PER_MONTH;
-    absentDeduction = unpaidAbsentDays * perDay;
+    // Each absence is worth the fraction the policy says for its position in the
+    // month — a quarter day, a whole one, or nothing if it was the forgiven
+    // first. Absences outside the scope still count toward that position.
+    absentDeduction = absenceCutDays * perDay;
   }
 
   // Priced per record against that day's own window, so the same 40 minutes cost
@@ -834,8 +922,9 @@ export function payrollFor(
   leave: LeaveRequest[],
   period: string,
   rule: LatenessRule = getLatenessRule(),
+  policy: AttendancePolicy = getAttendancePolicy(),
 ): PayrollLine {
-  return payrollForScope(member, attendance, adjustments, leave, monthScope(period), rule);
+  return payrollForScope(member, attendance, adjustments, leave, monthScope(period), rule, policy);
 }
 
 /** Stable ledger key for a paid mark. */
