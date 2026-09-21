@@ -11,6 +11,7 @@
 // across browser tabs (e.g. a cashier tab and an admin tab).
 
 import { useSyncExternalStore } from 'react';
+import { actorName } from '@/lib/session-store';
 
 /* ---------------------------------- Types --------------------------------- */
 
@@ -88,6 +89,20 @@ export interface PosOrder {
    * default when it is absent.
    */
   kitchenStatus?: KitchenStatus;
+  /**
+   * Epoch ms of the last kitchen stage change, stamped by the two writers below.
+   * The Kitchen Display sorts on it ("who has been sitting longest in this
+   * stage"), which `createdAt` cannot answer for a ticket that has moved.
+   * Absent on tickets that never advanced and on everything written before the
+   * field existed, so readers fall back to `createdAt`.
+   */
+  kitchenUpdatedAt?: number;
+  /**
+   * Display name of the staff member who last moved the ticket through the
+   * kitchen, resolved through `actorName()` at write time. Optional for the same
+   * reason as above.
+   */
+  kitchenUpdatedBy?: string;
   /**
    * Epoch ms when the order was marked fulfilled (Served / Delivered / Picked
    * Up) from the Live Orders board or the cashier's overdue alert. Freezes the
@@ -1252,11 +1267,13 @@ export function setOrderKitchenStatus(
   orderNumber: number,
   createdAt: number,
   kitchenStatus: KitchenStatus,
+  by: string = actorName(),
 ) {
+  const now = Date.now();
   setOrders((prev) =>
     prev.map((o) =>
       o.orderNumber === orderNumber && o.createdAt === createdAt
-        ? { ...o, kitchenStatus }
+        ? { ...o, kitchenStatus, kitchenUpdatedAt: now, kitchenUpdatedBy: by }
         : o,
     ),
   );
@@ -1270,11 +1287,22 @@ export function setOrderKitchenStatus(
  * is left exactly where it is. Idempotent — an already-completed order keeps its
  * original `completedAt`.
  */
-export function markOrderComplete(orderNumber: number, createdAt: number) {
+export function markOrderComplete(
+  orderNumber: number,
+  createdAt: number,
+  by: string = actorName(),
+) {
+  const now = Date.now();
   setOrders((prev) =>
     prev.map((o) =>
       o.orderNumber === orderNumber && o.createdAt === createdAt
-        ? { ...o, completedAt: o.completedAt ?? Date.now(), kitchenStatus: 'served' }
+        ? {
+            ...o,
+            completedAt: o.completedAt ?? now,
+            kitchenStatus: 'served',
+            kitchenUpdatedAt: now,
+            kitchenUpdatedBy: by,
+          }
         : o,
     ),
   );
