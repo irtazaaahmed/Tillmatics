@@ -79,7 +79,6 @@ import Recipes, { type RecipeSeed } from '@/components/catalog/recipes';
 import FleetCommand from '@/components/fleet/fleet-command';
   import Tables from '@/components/foh/tables';
 import StaffManagement from '@/components/staff/staff-management';
-import KdsSettings, { KdsViewSwitcher } from '@/components/kds/kds-settings';
 import UnifiedShifts from '@/components/operations/unified-shifts';
 import CRMModule from '@/components/crm/crm-module';
 import StockLevels from '@/components/inventory/stock-levels';
@@ -556,17 +555,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                 Log Wastage
               </button>
             )}
-            {activeTab === 'kds-settings' && <KdsViewSwitcher />}
-            {activeTab === 'kds-settings' && (
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('pos:kds-display-settings'))}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
-              >
-                <Cog className="h-4 w-4" />
-                Display Settings
-              </button>
-            )}
           </div>
         </header>
 
@@ -645,8 +633,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <Integrations />
           ) : activeTab === 'audit-log' ? (
             <AuditLog />
-          ) : activeTab === 'kds-settings' ? (
-            <KdsSettings />
           ) : activeTab === 'segments' || activeTab === 'customers' || activeTab === 'credit-ledger' || activeTab === 'feedback' || activeTab === 'complaints' ? (
             <CRMModule key="crm" initialTab={activeTab} />
           ) : null}
