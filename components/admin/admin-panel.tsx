@@ -79,8 +79,6 @@ import Recipes, { type RecipeSeed } from '@/components/catalog/recipes';
 import FleetCommand from '@/components/fleet/fleet-command';
   import Tables from '@/components/foh/tables';
 import StaffManagement from '@/components/staff/staff-management';
-import AttendanceView from '@/components/staff/attendance-view';
-import PayrollView from '@/components/staff/payroll-view';
 import UnifiedShifts from '@/components/operations/unified-shifts';
 import CRMModule from '@/components/crm/crm-module';
 import StockLevels from '@/components/inventory/stock-levels';
@@ -618,9 +616,9 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
           ) : activeTab === 'shifts' ? (
             <UnifiedShifts key="shifts" />
           ) : activeTab === 'attendance' ? (
-            <AttendanceView key="attendance" />
+            <StaffManagement key="attendance" initialTab="attendance" />
           ) : activeTab === 'payroll' ? (
-            <PayrollView key="payroll" />
+            <StaffManagement key="payroll" initialTab="payroll" />
           ) : activeTab === 'stock-levels' ? (
             <StockLevels />
           ) : activeTab === 'purchase-orders' ? (
