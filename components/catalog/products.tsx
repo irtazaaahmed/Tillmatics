@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { registerExportProvider } from '@/lib/csv-export';
 import { Package, LayoutGrid, Tag, FileText, Search, ChevronDown, Pencil, Plus, Trash2, X, ImagePlus, UploadCloud, ChefHat } from 'lucide-react';
 import { Panel, StatCard, currency } from '@/components/reports/report-ui';
 import { StatusBadge, type BadgeTone } from '@/components/operations/operations-ui';
@@ -10,7 +11,7 @@ import {
   updateCatalogProduct,
   removeCatalogProduct,
 } from '@/lib/pos-products';
-import { usePosCategories } from '@/lib/pos-store';
+import { getCurrency, usePosCategories } from '@/lib/pos-store';
 import {
   useRecipes,
   renameRecipesForProduct,
@@ -112,7 +113,7 @@ function CardPreview({ name, price, description, image }: { name: string; price:
       <div className="absolute bottom-1 right-1 flex flex-col items-center gap-1">
         <div className="relative">
           <div className="whitespace-nowrap rounded-[3px] bg-white px-2 py-[3px] text-[10px] font-bold tracking-tight text-neutral-900 shadow-[0_2px_8px_rgba(0,0,0,0.45)]">
-            Rs {price}
+            {getCurrency().symbol} {price}
           </div>
           <div aria-hidden="true" className="absolute -bottom-[3px] left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 rounded-[2px] bg-white" />
         </div>
@@ -605,6 +606,31 @@ export default function Products({
     return list;
   }, [products, query, category, sort]);
 
+  // The banner's Export writes the products the search/category/sort leave visible.
+  // The cards show only name, price and the recipe pill, so the file carries the
+  // rest of the record — cost, stock state, status, variants — as raw values.
+  useEffect(
+    () =>
+      registerExportProvider('products', () => ({
+        filename: 'products',
+        headers: ['Product', 'Category', 'Price', 'Cost', 'Stock', 'Status', 'Variants', 'Recipe', 'POS', 'Description'],
+        rows: visible.map((p) => [
+          p.name,
+          p.category,
+          p.price,
+          p.cost,
+          p.stock,
+          p.status,
+          p.variants.map((v) => `${v.label} (${v.price})`).join('; '),
+          hasRecipe(p.name) ? 'Set' : 'No recipe',
+          p.purchasable ? 'Yes' : 'No',
+          p.description,
+        ]),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visible],
+  );
+
   // Cluster the visible products into category sections, following the same
   // category order the cashier till uses so related products sit together.
   const groups = useMemo(() => {
@@ -688,7 +714,7 @@ export default function Products({
     const kpis = [
       { label: 'Total Products', value: String(stats.total), delta: '', positive: true, hint: 'In the catalog', icon: Package },
       { label: 'Categories', value: String(stats.categories), delta: '', positive: true, hint: 'Menu categories', icon: LayoutGrid },
-      { label: 'Avg Product Price', value: `Rs ${stats.avgPrice.toFixed(2)}`, delta: '', positive: true, hint: 'Across all products', icon: Tag },
+      { label: 'Avg Product Price', value: `${getCurrency().symbol} ${stats.avgPrice.toFixed(2)}`, delta: '', positive: true, hint: 'Across all products', icon: Tag },
       { label: 'Products with Recipes', value: String(stats.withRecipes), delta: '', positive: true, hint: 'Linked to a recipe', icon: FileText },
     ];
 
@@ -717,10 +743,10 @@ export default function Products({
           <button
             type="button"
             onClick={() => setFilterCategoryOpen((o) => !o)}
-            className="relative w-full min-w-[180px] appearance-none rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-medium text-gray-700 outline-none focus:border-gray-400"
+            className="relative w-full min-w-[180px] appearance-none rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
           >
             {category}
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
           </button>
           {filterCategoryOpen && (
             <div className="absolute left-0 right-0 top-full z-50 mt-1 rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
@@ -929,7 +955,7 @@ export default function Products({
                         <div className="absolute bottom-1 right-1 flex flex-col items-center gap-1">
                           <div className="relative">
                             <div className="whitespace-nowrap rounded-[3px] bg-white px-2 py-[3px] text-[10px] font-bold tracking-tight text-neutral-900 shadow-[0_2px_8px_rgba(0,0,0,0.45)]">
-                              Rs {p.price}
+                              {getCurrency().symbol} {p.price}
                             </div>
                             <div
                               aria-hidden="true"

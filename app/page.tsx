@@ -3,11 +3,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import Image from 'next/image';
 import CashierScreen from '@/components/cashier/cashier-screen';
+import { useBrand } from '@/lib/brand-store';
 import AdminPanel from '@/components/admin/admin-panel';
 import OverdueAlertWatcher from '@/components/admin/overdue-alert-watcher';
 import type { RoleKey, StaffMember } from '@/components/staff/staff-data';
 import { getStaffSnapshot } from '@/lib/staff-store';
 import { signIn, signOut } from '@/lib/session-store';
+import { clearTillDraft } from '@/types/unifiedOrderState';
 
 type TerminalRole = 'cashier' | 'manager' | 'admin';
 
@@ -33,6 +35,7 @@ function findStaffFor(role: TerminalRole, pin: string): StaffMember | undefined 
 }
 
 export default function POSLogin() {
+  const brand = useBrand();
   const [selectedRole, setSelectedRole] = useState<TerminalRole>('cashier');
   const [pin, setPin] = useState('');
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -205,6 +208,9 @@ export default function POSLogin() {
   }, [pin, selectedRole]);
 
   const handleLogout = () => {
+    // Signing out ends the ticket on this terminal — the draft is what survives
+    // a trip to the dashboard, not what survives a different operator.
+    clearTillDraft();
     signOut();
     setIsLoggedIn(false);
     setLoggedInRole(null);
@@ -232,71 +238,12 @@ export default function POSLogin() {
     );
   }
 
-  if (isLoggedIn && loggedInRole === 'admin') {
+  if (isLoggedIn && (loggedInRole === 'admin' || loggedInRole === 'manager')) {
     return (
       <>
         <AdminPanel onLogout={handleLogout} />
         <OverdueAlertWatcher showPopup={false} />
       </>
-    );
-  }
-
-  if (isLoggedIn && loggedInRole) {
-    return (
-      <main className="flex items-center justify-center min-h-screen bg-gray-50">
-        <div className="flex flex-col items-center gap-8">
-          <div className="text-center">
-            <h1 className="text-4xl font-bold text-black mb-2">Welcome!</h1>
-            <p className="text-xl text-gray-600 capitalize mb-6">{loggedInRole} Screen</p>
-            <div className="bg-black text-white px-8 py-4 rounded-lg inline-block mb-8">
-              <p className="text-lg font-semibold">Accessing: {loggedInRole.toUpperCase()}</p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4 max-w-lg">
-            {loggedInRole === 'manager' && (
-              <>
-                <div className="bg-purple-100 p-6 rounded-lg text-center">
-                  <p className="font-semibold text-gray-700">Sales Reports</p>
-                </div>
-                <div className="bg-purple-100 p-6 rounded-lg text-center">
-                  <p className="font-semibold text-gray-700">Staff Management</p>
-                </div>
-                <div className="bg-purple-100 p-6 rounded-lg text-center">
-                  <p className="font-semibold text-gray-700">Inventory</p>
-                </div>
-                <div className="bg-purple-100 p-6 rounded-lg text-center">
-                  <p className="font-semibold text-gray-700">Shift Reports</p>
-                </div>
-              </>
-            )}
-
-            {loggedInRole === 'admin' && (
-              <>
-                <div className="bg-red-100 p-6 rounded-lg text-center">
-                  <p className="font-semibold text-gray-700">System Settings</p>
-                </div>
-                <div className="bg-red-100 p-6 rounded-lg text-center">
-                  <p className="font-semibold text-gray-700">User Management</p>
-                </div>
-                <div className="bg-red-100 p-6 rounded-lg text-center">
-                  <p className="font-semibold text-gray-700">Analytics</p>
-                </div>
-                <div className="bg-red-100 p-6 rounded-lg text-center">
-                  <p className="font-semibold text-gray-700">Security Logs</p>
-                </div>
-              </>
-            )}
-          </div>
-
-          <button
-            onClick={handleLogout}
-            className="mt-8 px-12 py-3 bg-gray-800 text-white text-base font-semibold rounded-md hover:bg-gray-900 transition-colors"
-          >
-            Log Out
-          </button>
-        </div>
-      </main>
     );
   }
 
@@ -315,8 +262,8 @@ export default function POSLogin() {
 
         {/* Logo Section */}
         <div className="flex flex-col items-center gap-1 -mt-4">
-          <h1 className="text-2xl font-bold text-black mt-4">Brothers Food</h1>
-          <p className="text-base text-gray-500 mt-1">&quot;Halal Affordable Quality&quot;</p>
+          <h1 className="text-2xl font-bold text-black mt-4">{brand.name}</h1>
+          <p className="text-base text-gray-500 mt-1">&quot;{brand.tagline}&quot;</p>
         </div>
 
         {/* Role Selection */}

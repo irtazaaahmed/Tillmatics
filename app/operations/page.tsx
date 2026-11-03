@@ -3,7 +3,7 @@ import React from 'react';
 import RmsDashboard from '@/components/rms/rms-dashboard';
 
 export const metadata: Metadata = {
-  title: 'BistroOS — Staff & Operations',
+  title: 'Staff & Operations',
   description:
     'Restaurant staff management, scheduling, payroll, rider dispatch, and live delivery tracking.',
 };

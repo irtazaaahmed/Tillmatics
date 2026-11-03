@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
+import { registerExportProvider } from "@/lib/csv-export"
 import dynamic from "next/dynamic"
 import {
   MapPin,
@@ -20,7 +21,6 @@ import {
   LogIn,
   LogOut,
   Megaphone,
-  Download,
   RotateCcw,
   Bell,
   Check,
@@ -44,6 +44,7 @@ import {
   type OrderStatus,
   type Rider,
 } from "./data"
+import { RANGES } from "@/lib/dashboard-filters"
 
 const FleetMap = dynamic(() => import("./fleet-map"), {
   ssr: false,
@@ -247,6 +248,40 @@ export default function FleetCommand({ heightClass = "h-screen" }: { heightClass
     return list
   }, [orders, queueFilter, topStatus, topSearch])
 
+  /* The banner's Export writes the queue the status/search filters leave. Honest
+     warning about its source: this screen's orders are the hand-seeded arrays in
+     components/fleet/data.ts (createdAt is a plain "20:22" string, nothing here is
+     persisted), so the file is a snapshot of the demo board, not of real deliveries.
+     The in-screen "Export Report" button that only toasted "Report exported" is
+     gone — it wrote nothing. */
+  useEffect(
+    () =>
+      registerExportProvider('delivery', () => ({
+        filename: 'delivery-queue',
+        headers: ['Order', 'Status', 'Priority', 'Customer', 'Phone', 'Address', 'Items', 'Total', 'Payment', 'Rider', 'Created', 'Accepted', 'Picked up', 'Delivered', 'ETA (min)', 'Distance (km)', 'Notes'],
+        rows: queueOrders.map((o) => [
+          o.orderNumber,
+          o.status,
+          o.priority,
+          o.customerName,
+          o.customerPhone,
+          o.customerAddress,
+          o.items.join('; '),
+          o.total,
+          o.paymentMethod,
+          riders.find((r) => r.id === o.riderId)?.name ?? '',
+          o.createdAt,
+          o.acceptedAt ?? '',
+          o.pickedUpAt ?? '',
+          o.deliveredAt ?? '',
+          o.estimatedTime,
+          o.distance,
+          o.notes,
+        ]),
+      })),
+    [queueOrders, riders],
+  )
+
   const justDelivered = orders.filter((o) => o.status === "Delivered").slice(-3).reverse()
 
   const activeRider = riders.find((r) => r.id === selectedRider) || null
@@ -444,9 +479,9 @@ export default function FleetCommand({ heightClass = "h-screen" }: { heightClass
               onChange={(e) => setDateRange(e.target.value)}
               className="appearance-none rounded-lg bg-gray-100 py-1.5 pl-3 pr-8 text-xs font-medium text-gray-700 outline-none"
             >
-              <option>Today</option>
-              <option>Yesterday</option>
-              <option>Last 7 Days</option>
+              {RANGES.map((r) => (
+                <option key={r.id}>{r.label}</option>
+              ))}
               <option>Custom</option>
             </select>
             <ChevronDown size={14} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -737,12 +772,6 @@ export default function FleetCommand({ heightClass = "h-screen" }: { heightClass
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-gray-100 py-2 text-xs font-semibold text-gray-900 hover:bg-gray-200"
             >
               <Megaphone size={15} /> Broadcast to All Riders
-            </button>
-            <button
-              onClick={() => pushToast("📥", "Report exported")}
-              className="flex w-full items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium text-gray-500 hover:bg-gray-100"
-            >
-              <Download size={15} /> Export Report
             </button>
             <button
               onClick={() => {

@@ -32,7 +32,6 @@ import {
   ChefHat,
   Truck,
   Trash2,
-  Megaphone,
   CreditCard,
   ConciergeBell,
   Table2,
@@ -45,10 +44,7 @@ import {
   Settings,
   Plug,
   DatabaseBackup,
-  Heart,
   HandCoins,
-  MessageSquare,
-  Ticket,
   Calculator,
 } from 'lucide-react';
 
@@ -81,7 +77,7 @@ export const NAV_ITEMS: AdminNavItem[] = [
   },
   {
     id: 'pos',
-    label: 'Operations',
+    label: 'Orders',
     icon: ShoppingCart,
     children: [
       { id: 'live-orders', label: 'Live Orders', icon: ScrollText },
@@ -120,19 +116,6 @@ export const NAV_ITEMS: AdminNavItem[] = [
       { id: 'segments', label: 'Segments', icon: LayoutGrid },
       { id: 'customers', label: 'Customers', icon: Users },
       { id: 'credit-ledger', label: 'Credit Ledger', icon: HandCoins },
-      { id: 'feedback', label: 'Feedback', icon: Heart },
-      { id: 'complaints', label: 'Complaints', icon: MessageSquare },
-    ],
-  },
-  {
-    id: 'loyalty',
-    label: 'Marketing',
-    icon: Megaphone,
-    children: [
-      { id: 'loyalty-program', label: 'Loyalty', icon: Gift },
-      { id: 'coupons', label: 'Coupons', icon: Ticket },
-      { id: 'gift-cards', label: 'Gift Cards', icon: CreditCard },
-      { id: 'campaigns', label: 'Campaigns', icon: Megaphone },
     ],
   },
   {

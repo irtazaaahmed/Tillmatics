@@ -1,5 +1,6 @@
 import React, { memo, useMemo } from 'react';
 import { OrderItem } from '@/types/cashier';
+import { getCurrency } from '@/lib/pos-store';
 
 interface OrderEntryProps {
   items: OrderItem[];
@@ -41,7 +42,7 @@ export const OrderEntry = memo(({
           >
             <div className="flex-1 min-w-0">
               <p className="font-medium text-sm truncate">{item.name}</p>
-              <p className="text-xs text-gray-600">Rs {item.price.toFixed(2)}</p>
+              <p className="text-xs text-gray-600">{getCurrency().symbol} {item.price.toFixed(2)}</p>
             </div>
 
             <div className="flex items-center gap-2">
@@ -61,7 +62,7 @@ export const OrderEntry = memo(({
             </div>
 
             <p className="font-semibold text-sm min-w-20 text-right">
-              Rs {(item.price * item.quantity).toFixed(2)}
+              {getCurrency().symbol} {(item.price * item.quantity).toFixed(2)}
             </p>
 
             <button
@@ -79,19 +80,19 @@ export const OrderEntry = memo(({
       <div className="border-t border-gray-200 p-4 space-y-2 bg-gray-50">
         <div className="flex justify-between text-sm">
           <span className="text-gray-600">Subtotal</span>
-          <span className="font-semibold">Rs {subtotal.toFixed(2)}</span>
+          <span className="font-semibold">{getCurrency().symbol} {subtotal.toFixed(2)}</span>
         </div>
 
         {discountAmount > 0 && (
           <div className="flex justify-between text-sm text-green-600">
             <span>Discount</span>
-            <span className="font-semibold">-Rs {discountAmount.toFixed(2)}</span>
+            <span className="font-semibold">-{getCurrency().symbol} {discountAmount.toFixed(2)}</span>
           </div>
         )}
 
         <div className="flex justify-between text-base font-bold border-t border-gray-300 pt-2">
           <span>Total</span>
-          <span className="text-blue-600">Rs {total.toFixed(2)}</span>
+          <span className="text-blue-600">{getCurrency().symbol} {total.toFixed(2)}</span>
         </div>
 
         {onAddDiscount && (

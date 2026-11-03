@@ -1308,7 +1308,7 @@ export default function RiderConsole() {
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-900 text-white">
             <UtensilsCrossed className="h-5 w-5" />
           </div>
-          {!collapsed && <span className="text-lg font-bold text-gray-900">BistroOS</span>}
+          {!collapsed && <span className="truncate text-lg font-bold text-gray-900">Restaurant POS ERP</span>}
           <button
             onClick={() => setCollapsed((v) => !v)}
             className="ml-auto rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900"

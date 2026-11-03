@@ -15,7 +15,9 @@
 import { useMemo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/inventory/inventory-ui';
-import { Search, MoreVertical, Users, UserPlus } from 'lucide-react';
+import { LiveEmptyState } from '@/components/operations/live-orders';
+import { Search, Eye, UserPlus } from 'lucide-react';
+import { getCurrency } from '@/lib/pos-store';
 import {
   fullName,
   isDeleteProtected,
@@ -101,6 +103,21 @@ export interface CleanEmployeeTableProps {
   onOpen?: (s: StaffMember) => void;
 }
 
+/** Column widths are JS constants because the table is `table-fixed`: under auto
+ *  layout a width is only a suggestion, so this is the only place a column's real
+ *  width can live. Same reason `MusterRoll` and the payroll table keep theirs.
+ *  Each figure is the cell's own padding plus the widest thing it paints — the
+ *  pills are `w-24`/`w-28`, so their columns are that plus `px-3`. */
+const EMP_COL_W = 208;
+const PILL_COL_W = 120; // px-3 + the w-24 role / shift / pay-type badge
+const STATUS_COL_W = 136; // px-3 + the w-28 status badge
+const DATE_COL_W = 104;
+const ATT_COL_W = 128;
+const PAY_COL_W = 120;
+const ACTIONS_COL_W = 112;
+const TABLE_MIN_W =
+  EMP_COL_W + PILL_COL_W * 3 + STATUS_COL_W + DATE_COL_W + ATT_COL_W + PAY_COL_W + ACTIONS_COL_W;
+
 export function CleanEmployeeTable({
   staff,
   meta,
@@ -149,14 +166,25 @@ export function CleanEmployeeTable({
   }, [staff]);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
       {/* Table */}
-      <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-        <div className="min-h-0 overflow-x-auto">
-          <table className="w-full min-w-[980px] border-collapse text-[12px]">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+        <div className="min-h-0 flex-1 overflow-auto">
+          <table className={`row-accent w-full table-fixed border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`} style={{ minWidth: TABLE_MIN_W }}>
+            <colgroup>
+              <col style={{ width: EMP_COL_W }} />
+              <col style={{ width: PILL_COL_W }} />
+              <col style={{ width: PILL_COL_W }} />
+              <col style={{ width: PILL_COL_W }} />
+              <col style={{ width: STATUS_COL_W }} />
+              <col style={{ width: DATE_COL_W }} />
+              <col style={{ width: ATT_COL_W }} />
+              <col style={{ width: PAY_COL_W }} />
+              <col style={{ width: ACTIONS_COL_W }} />
+            </colgroup>
             <thead className="sticky top-0 z-10">
               <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                <th className="w-[200px] px-3 py-3 text-center text-[12px] font-normal">Employee</th>
+                <th className="px-3 py-3 text-center text-[12px] font-normal">Employee</th>
                 <th className="text-[12px] whitespace-nowrap px-3 py-3 text-center font-normal">Role</th>
                 <th className="text-[12px] whitespace-nowrap px-3 py-3 text-center font-normal">Shift</th>
                 <th className="text-[12px] whitespace-nowrap px-3 py-3 text-center font-normal">Pay type</th>
@@ -170,11 +198,13 @@ export function CleanEmployeeTable({
             <tbody className="divide-y divide-gray-100">
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="px-3 py-10 text-center text-[12px] text-gray-400">
-                    <div className="flex flex-col items-center gap-2">
-                      <Users className="h-6 w-6 text-gray-300" />
-                      No employees match your filters.
-                    </div>
+                  <td colSpan={9} className="px-3 py-0 align-middle">
+                    <LiveEmptyState
+                      filtered={false}
+                      title="No employees found"
+                      body="Staff added with Add Staff Member appear here."
+                      glyph={<img src="/icons/cashier.png" alt="" aria-hidden="true" className="w-[28.8px] h-[28.8px]" />}
+                    />
                   </td>
                 </tr>
               )}
@@ -201,12 +231,12 @@ export function CleanEmployeeTable({
                 return (
                   <tr
                     key={s.id}
-                    onClick={() => onEdit(s)}
+                    onClick={() => (s.status === 'inactive' ? onOpen?.(s) : onEdit(s))}
                     className={`group cursor-pointer text-center transition-colors [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0 hover:bg-gray-100 ${
                       i % 2 === 1 ? 'bg-gray-50' : ''
                     }`}
                   >
-                    <td className="px-6 py-3 text-[12px] font-normal">
+                    <td className="px-6 py-1.5 text-[12px] font-normal">
                       <div className="flex items-center gap-3">
                         <span
                           className="inline-flex flex-shrink-0 items-center justify-center rounded-full bg-gray-200 font-semibold text-gray-700"
@@ -216,7 +246,7 @@ export function CleanEmployeeTable({
                           {initials(s)}
                         </span>
                         <div className="min-w-0">
-                          <div className="truncate font-normal text-gray-900">{fullName(s)}</div>
+                          <div className="truncate text-[12px] font-normal text-gray-900">{fullName(s)}</div>
                         </div>
                       </div>
                     </td>
@@ -278,7 +308,7 @@ export function CleanEmployeeTable({
                     </td>
                     <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-900 tabular-nums">
                       <div className="inline-flex flex-col items-start text-left">
-                        <span>Rs {Math.round(netPay).toLocaleString()}</span>
+                        <span>{getCurrency().symbol} {Math.round(netPay).toLocaleString()}</span>
                         <span className="text-[12px] font-normal text-gray-400">{baseRate}</span>
                       </div>
                     </td>
@@ -287,7 +317,10 @@ export function CleanEmployeeTable({
                         onClick={(e) => e.stopPropagation()}
                         className="flex items-center justify-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100"
                       >
-                        {canManage && (
+                        {/* An inactive member is frozen: no edit, no delete. The
+                            only way back is View details → the drawer's reactivate
+                            switch, which is why the row click routes there. */}
+                        {canManage && s.status !== 'inactive' && (
                           <>
                             <button
                               type="button"
@@ -323,7 +356,7 @@ export function CleanEmployeeTable({
                           title="View details"
                           className="flex items-center rounded-md p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-900"
                         >
-                          <MoreVertical className="h-4 w-4" />
+                          <Eye className="h-[15px] w-[15px]" />
                         </button>
                       </div>
                     </td>

@@ -31,6 +31,31 @@ const periodOf = (iso: string) => iso.slice(0, 7);
 const yearOf = (iso: string) => iso.slice(0, 4);
 const isISODate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s ?? '');
 
+/* --------------------------- per-employee allowance ------------------------ */
+
+/**
+ * The venue policy as it applies to ONE employee — their own sick allowance, if
+ * they have one, folded in over the company number.
+ *
+ * Every consumer in this module already takes a policy, so resolving the override
+ * here means there is no callback for a call site to forget. That matters: payroll
+ * and the attendance sheet used to disagree precisely because each picked up the
+ * allowance its own way.
+ */
+export function policyForMember(
+  policy: AttendancePolicy,
+  member: { sickLeaveQuota?: number } | null | undefined,
+): AttendancePolicy {
+  const own = member?.sickLeaveQuota;
+  // A blank or a nonsense number is not an allowance. Falling back beats letting a
+  // hand-edited record silently unpaid every sick day that employee takes.
+  if (own == null || !Number.isFinite(Number(own))) return policy;
+  const sick = Math.max(0, Math.round(Number(own)));
+  return sick === policy.leaveQuota.sick
+    ? policy
+    : { ...policy, leaveQuota: { ...policy.leaveQuota, sick } };
+}
+
 /* -------------------------------- keys ----------------------------------- */
 
 /** The join key every index below uses: one employee's one day. */

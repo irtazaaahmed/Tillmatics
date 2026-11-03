@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { getCurrency } from '@/lib/pos-store';
 
 /** Receipt parts that Settings → Receipt can switch off. */
 export type ReceiptSectionId =
@@ -209,10 +210,10 @@ export function ReceiptTemplate({
                     {item.quantity}
                   </span>
                   <span className="text-right text-[9px]" style={{ width: '56px' }}>
-                    Rs {item.price.toFixed(2)}
+                    {getCurrency().symbol} {item.price.toFixed(2)}
                   </span>
                   <span className="text-right text-[9px]" style={{ width: '56px' }}>
-                    Rs {(item.total ?? item.price * item.quantity).toFixed(2)}
+                    {getCurrency().symbol} {(item.total ?? item.price * item.quantity).toFixed(2)}
                   </span>
                 </div>
                 {item.notes && (
@@ -231,16 +232,16 @@ export function ReceiptTemplate({
       {show('subtotal') && (
         <div className="flex justify-between text-[11px]" style={{ marginTop: '2px' }}>
           <span>Subtotal</span>
-          <span>Rs {data.subtotal.toFixed(2)}</span>
+          <span>{getCurrency().symbol} {data.subtotal.toFixed(2)}</span>
         </div>
       )}
       {show('discount') && data.discount && (
         <div className="flex justify-between text-[10px]">
           <span>
             Disc (
-            {data.discount.type === 'percentage' ? `${data.discount.value}%` : `Rs ${data.discount.value}`})
+            {data.discount.type === 'percentage' ? `${data.discount.value}%` : `${getCurrency().symbol} ${data.discount.value}`})
           </span>
-          <span>- Rs {data.discount.amount.toFixed(2)}</span>
+          <span>- {getCurrency().symbol} {data.discount.amount.toFixed(2)}</span>
         </div>
       )}
       {show('tax') && data.tax && (
@@ -248,7 +249,7 @@ export function ReceiptTemplate({
           <span>
             {data.tax.name} ({data.tax.rate}%)
           </span>
-          <span>Rs {data.tax.amount.toFixed(2)}</span>
+          <span>{getCurrency().symbol} {data.tax.amount.toFixed(2)}</span>
         </div>
       )}
 
@@ -257,7 +258,7 @@ export function ReceiptTemplate({
       {show('total') && (
         <div className="flex justify-between text-[12px] font-bold">
           <span>TOTAL</span>
-          <span>Rs {data.total.toFixed(2)}</span>
+          <span>{getCurrency().symbol} {data.total.toFixed(2)}</span>
         </div>
       )}
 
@@ -265,14 +266,14 @@ export function ReceiptTemplate({
         <>
           {/* Payments */}
           <div style={{ borderTop: '2px solid #000', padding: '4px 0', marginTop: '4px' }}>
-            {data.cash > 0 && <Row label="Cash" value={`Rs ${data.cash.toFixed(2)}`} />}
-            {data.card > 0 && <Row label="Card" value={`Rs ${data.card.toFixed(2)}`} />}
-            {data.online > 0 && <Row label="Online" value={`Rs ${data.online.toFixed(2)}`} />}
-            {data.credit > 0 && <Row label="Credit" value={`Rs ${data.credit.toFixed(2)}`} />}
+            {data.cash > 0 && <Row label="Cash" value={`${getCurrency().symbol} ${data.cash.toFixed(2)}`} />}
+            {data.card > 0 && <Row label="Card" value={`${getCurrency().symbol} ${data.card.toFixed(2)}`} />}
+            {data.online > 0 && <Row label="Online" value={`${getCurrency().symbol} ${data.online.toFixed(2)}`} />}
+            {data.credit > 0 && <Row label="Credit" value={`${getCurrency().symbol} ${data.credit.toFixed(2)}`} />}
             {(data.customerCreditBalance ?? 0) > 0 && (
-              <Row label="Total Credit (All Orders)" value={`Rs ${(data.customerCreditBalance as number).toFixed(2)}`} />
+              <Row label="Total Credit (All Orders)" value={`${getCurrency().symbol} ${(data.customerCreditBalance as number).toFixed(2)}`} />
             )}
-            {data.change > 0 && <Row label="Change" value={`Rs ${data.change.toFixed(2)}`} />}
+            {data.change > 0 && <Row label="Change" value={`${getCurrency().symbol} ${data.change.toFixed(2)}`} />}
           </div>
 
           <Divider />

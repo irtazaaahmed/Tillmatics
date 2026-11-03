@@ -3,8 +3,9 @@
 /**
  * Admin → Integrations
  *
- * Self-contained integrations screen with its own sub-tab UI:
- *   • Category sub-tabs (All / Installed / Payments / Delivery / …)
+ * Self-contained integrations screen:
+ *   • a search box over the Hardware cards — Hardware is the only category shown,
+ *     see the note on `visible` (the KPI strip above it was removed 2026-11-01)
  *   • Integration cards with Connect / Disconnect + a Configure dialog
  *   • Connection state + settings persisted to localStorage
  *
@@ -14,13 +15,18 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Bike, Calculator, CheckCircle2, CreditCard, FileSpreadsheet, Globe, KeyRound,
-  Landmark, Mail, MessageSquare, Plug, Printer, QrCode, ScanBarcode, Search,
+  Bike, Calculator, CheckCircle2, CreditCard, FileSpreadsheet, Fingerprint, Globe, KeyRound,
+  Landmark, Mail, MessageSquare, MonitorSmartphone, Plug, Printer, QrCode, ScanBarcode, Search,
   Store, Truck, Wallet, Webhook, X, XCircle,
 } from 'lucide-react';
+import { PrinterDialog, blankPrinter } from '@/components/admin/settings-screen';
+import { DEFAULT_PRINTERS, type PrinterStation } from '@/lib/print-routing';
+import { KDS_SETTINGS_KEY, parseKdsSettings, type KdsMenu } from '@/lib/kds-settings';
+import { openSettingsSection, type SettingsSection } from '@/lib/admin-navigation';
+import { getBusinessSettings, updateBusinessSettings } from '@/lib/pos-store';
+import { getPosProductCategories } from '@/lib/pos-products';
 
 type CategoryId = 'payments' | 'delivery' | 'messaging' | 'accounting' | 'hardware' | 'data';
-type TabId = 'all' | 'installed' | CategoryId;
 
 interface FieldDef {
   key: string;
@@ -36,6 +42,13 @@ interface IntegrationDef {
   description: string;
   icon: React.ComponentType<{ className?: string }>;
   fields: FieldDef[];
+  /**
+   * Where this hardware is actually configured, when that is somewhere other than
+   * this card. Only real destinations — a card with no settings anywhere has no
+   * link, rather than one that lands on a screen that cannot change it. `section`
+   * scrolls the Settings page straight to the right band instead of its top.
+   */
+  linkTo?: { tab: string; label: string; section?: SettingsSection };
 }
 
 interface ConnState {
@@ -44,6 +57,15 @@ interface ConnState {
 }
 
 const STORAGE_KEY = 'admin-integrations-v1';
+
+/**
+ * The cards that change how the app behaves. Everything else stores what you type and
+ * waits for a real integration — the page says so out loud rather than letting six
+ * identically-styled cards imply six working devices.
+ *   escpos  → routes tokens per station and pays a bound serial device
+ *   kds     → the station list the Kitchen Display splits its board by
+ */
+const HARDWARE_LIVE = new Set(['escpos', 'kds']);
 
 const CATEGORY_LABELS: Record<CategoryId, string> = {
   payments: 'Payments',
@@ -121,20 +143,32 @@ const INTEGRATIONS: IntegrationDef[] = [
     { key: 'serviceAccount', label: 'Service account JSON', type: 'password' },
   ] },
   // ── Hardware ──────────────────────────────────────────────────────────────
-  { id: 'escpos', name: 'Receipt Printer (ESC/POS)', category: 'hardware', icon: Printer, description: 'Thermal receipt and kitchen token printers.', fields: [
-    { key: 'address', label: 'Printer IP / name', type: 'text', placeholder: '192.168.1.50' },
-    { key: 'port', label: 'Port', type: 'text', placeholder: '9100' },
-    { key: 'width', label: 'Paper width (mm)', type: 'text', placeholder: '80' },
-  ] },
+  // No longer a mock: the stations live in `BusinessSettings.printers` and this card
+  // renders them, so it carries no fields of its own. Nothing here ever opened a TCP
+  // socket to 192.168.x:9100 — an unbound station prints through the browser dialog
+  // and a bound one is paid over its Web Serial port.
+  { id: 'escpos', name: 'Receipt Printer (ESC/POS)', category: 'hardware', icon: Printer, description: 'Thermal receipt and kitchen token printers.', fields: [], linkTo: { tab: 'settings', label: 'Manage in Settings', section: 'printers' } },
+  // The kitchen stations are real too — `KdsSettings.menus`, the same list the Kitchen
+  // Display's own scoping rules read. No fields of its own for the same reason escpos
+  // has none: a second copy of the list would be a second truth.
+  { id: 'kds', name: 'Kitchen Display Station', category: 'hardware', icon: MonitorSmartphone, description: 'Each screen is one kitchen station; partial menus split the board.', fields: [], linkTo: { tab: 'settings', label: 'Kitchen stations', section: 'kds-stations' } },
+  // A config record, not a live device: biometric terminals are reached through the
+  // vendor's own SDK or middleware, which a browser cannot speak to. These fields are
+  // what the owner typed, and the link goes to the tab the stamps would land in.
+  { id: 'attendance', name: 'Attendance Machine', category: 'hardware', icon: Fingerprint, description: 'Biometric or card terminal. Recorded here until middleware delivers its stamps.', fields: [
+    { key: 'device', label: 'Machine name', type: 'text', placeholder: 'Front entrance' },
+    { key: 'model', label: 'Make and model', type: 'text', placeholder: 'e.g. ZKTeco X9' },
+    { key: 'port', label: 'COM port / IP', type: 'text', placeholder: 'COM3 or 192.168.1.60' },
+  ], linkTo: { tab: 'attendance', label: 'Manage in Attendance' } },
   { id: 'cashdrawer', name: 'Cash Drawer', category: 'hardware', icon: Wallet, description: 'Auto-open the drawer on cash payments.', fields: [
     { key: 'trigger', label: 'Open trigger', type: 'text', placeholder: 'On cash payment' },
   ] },
   { id: 'barcode', name: 'Barcode Scanner', category: 'hardware', icon: ScanBarcode, description: 'Scan item barcodes into stock counts and POS.', fields: [
     { key: 'device', label: 'Device name', type: 'text' },
-  ] },
+  ], linkTo: { tab: 'stock-levels', label: 'Manage in Stock Levels' } },
   { id: 'qr', name: 'QR Table Menu', category: 'hardware', icon: QrCode, description: 'Generate QR table menus linked to the online catalog.', fields: [
     { key: 'baseUrl', label: 'Menu URL', type: 'text', placeholder: 'https://…' },
-  ] },
+  ], linkTo: { tab: 'tables', label: 'Manage in Tables' } },
   // ── Data & API ────────────────────────────────────────────────────────────
   { id: 'webhooks', name: 'Webhooks', category: 'data', icon: Webhook, description: 'Fire order and stock events to your own endpoints.', fields: [
     { key: 'endpoint', label: 'Endpoint URL', type: 'text', placeholder: 'https://…' },
@@ -147,28 +181,49 @@ const INTEGRATIONS: IntegrationDef[] = [
   ] },
 ];
 
-const CATEGORY_TABS: { id: TabId; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'installed', label: 'Installed' },
-  { id: 'payments', label: 'Payments' },
-  { id: 'delivery', label: 'Delivery' },
-  { id: 'messaging', label: 'Messaging' },
-  { id: 'accounting', label: 'Accounting' },
-  { id: 'hardware', label: 'Hardware' },
-  { id: 'data', label: 'Data & API' },
-];
-
-const connectedCount = (def: IntegrationDef, conns: Record<string, ConnState>) =>
-  conns[def.id]?.connected ? 1 : 0;
-
 export default function Integrations() {
-  const [tab, setTab] = useState<TabId>('all');
-  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
   const [connections, setConnections] = useState<Record<string, ConnState>>({});
   const [loaded, setLoaded] = useState(false);
   const [configFor, setConfigFor] = useState<IntegrationDef | null>(null);
   const [draft, setDraft] = useState<Record<string, string | boolean>>({});
   const [toasts, setToasts] = useState<{ id: number; message: string; tone: 'success' | 'error' }[]>([]);
+
+  // The printer master belongs to Settings — `BusinessSettings.printers`. This card
+  // reads the same store and writes back through it, so the two screens can never
+  // disagree about how many kitchens there are or which port each one owns.
+  const [stations, setStations] = useState<PrinterStation[]>(DEFAULT_PRINTERS);
+  const [printerDialog, setPrinterDialog] = useState<{ printer: PrinterStation; isNew: boolean } | null>(null);
+
+  // The Kitchen Display's own blob. It is localStorage, so it is per browser: each KDS
+  // machine configures itself, and this card reads whichever machine it is open on.
+  const [kdsMenus, setKdsMenus] = useState<KdsMenu[]>([]);
+  const [kdsMenuType, setKdsMenuType] = useState<'full' | 'partial'>('full');
+
+  const savePrinter = (next: PrinterStation) => {
+    const exists = stations.some((p) => p.id === next.id);
+    const list = exists ? stations.map((p) => (p.id === next.id ? next : p)) : [...stations, next];
+    updateBusinessSettings({ printers: list });
+    setStations(list);
+    setPrinterDialog(null);
+  };
+
+  // escpos is real hardware rather than a switch: it counts as connected exactly
+  // while the till has a station to pay. kds is a screen, always live — its body
+  // line says whether the kitchen is split.
+  const isCardConnected = (d: IntegrationDef) =>
+    d.id === 'escpos'
+      ? stations.length > 0
+      : d.id === 'kds'
+        ? true
+        : !!connections[d.id]?.connected;
+
+  // A band target scrolls the Settings page straight to that band; anything else is a
+  // plain tab switch through the shell's own event.
+  const gotoLink = (l: NonNullable<IntegrationDef['linkTo']>) => {
+    if (l.section) openSettingsSection(l.section);
+    else window.dispatchEvent(new CustomEvent('pos:navigate', { detail: { tab: l.tab } }));
+  };
 
   const pushToast = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
     const id = Date.now() + Math.random();
@@ -184,6 +239,10 @@ export default function Integrations() {
     } catch {
       /* corrupted storage — start fresh */
     }
+    setStations(getBusinessSettings().printers ?? DEFAULT_PRINTERS);
+    const kds = parseKdsSettings(window.localStorage.getItem(KDS_SETTINGS_KEY));
+    setKdsMenus(kds.menus);
+    setKdsMenuType(kds.menuType);
     setLoaded(true);
   }, []);
 
@@ -197,20 +256,15 @@ export default function Integrations() {
     }
   }, [connections, loaded]);
 
-  const connectedTotal = useMemo(
-    () => INTEGRATIONS.reduce((s, d) => s + connectedCount(d, connections), 0),
-    [connections],
-  );
-
+  // One fixed category: the sub-tab strip was removed at the owner's request
+  // (2026-10-31), so Hardware is the only section this page shows. INTEGRATIONS still
+  // holds the other five categories — re-adding a tab strip is what re-exposes them.
   const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return INTEGRATIONS.filter((d) => {
-      if (tab === 'installed' && !connections[d.id]?.connected) return false;
-      if (tab !== 'all' && tab !== 'installed' && d.category !== tab) return false;
-      if (q && !(d.name.toLowerCase().includes(q) || d.description.toLowerCase().includes(q))) return false;
-      return true;
-    });
-  }, [tab, search, connections]);
+    const q = query.trim().toLowerCase();
+    return INTEGRATIONS.filter(
+      (d) => d.category === 'hardware' && (!q || `${d.name} ${d.description}`.toLowerCase().includes(q)),
+    );
+  }, [query]);
 
   const openConfig = (def: IntegrationDef) => {
     const existing = connections[def.id]?.config ?? {};
@@ -239,62 +293,27 @@ export default function Integrations() {
 
   return (
     <div className="flex flex-col gap-5" style={{ fontFamily: 'Rubik, sans-serif' }}>
-      {/* Intro + KPI strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl text-sm text-gray-600">
-          Connect third-party services to the restaurant — payments, delivery platforms,
-          messaging, accounting, printers and data APIs.
-        </p>
-        <div className="flex items-center gap-2 text-[12px] font-semibold text-gray-500">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-3 py-1.5">
-            <CheckCircle2 className="h-3.5 w-3.5 text-gray-900" />
-            {connectedTotal} connected
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-3 py-1.5">
-            {INTEGRATIONS.length} available
-          </span>
+      {/* Filter bar — same container as the Credit Ledger's; it carries only the
+          search, since the page shows one fixed category. */}
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search integrations by name or description..."
+            className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
         </div>
       </div>
 
-      {/* Search */}
-      <div className="relative w-full max-w-sm">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search integrations..."
-          className="w-full rounded-xl border border-gray-200 bg-white py-2 pl-9 pr-3 text-[13px] text-gray-900 outline-none transition-all duration-150 placeholder:text-gray-400 focus:border-gray-900"
-        />
-      </div>
-
-      {/* Category sub-tabs (CRM-style underline tabs) */}
-      <div className="sticky top-0 z-10 flex gap-1 overflow-x-auto border-b border-gray-200 bg-white [&::-webkit-scrollbar]:hidden">
-        {CATEGORY_TABS.map((t) => {
-          const active = tab === t.id;
-          const count =
-            t.id === 'all' ? INTEGRATIONS.length
-            : t.id === 'installed' ? connectedTotal
-            : INTEGRATIONS.filter((d) => d.category === t.id).length;
-          return (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] font-semibold transition-colors duration-150 ${
-                active ? 'border-gray-900 text-gray-900' : 'border-transparent text-gray-400 hover:text-gray-700'
-              }`}
-            >
-              {t.label}
-              <span
-                className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-bold ${
-                  active ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600'
-                }`}
-              >
-                {count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+      <p className="text-[12px] leading-relaxed text-gray-500">
+        {HARDWARE_LIVE.size} of {INTEGRATIONS.filter((d) => d.category === 'hardware').length}{' '}
+        hardware entries drive the app today — the printer routes and pays tickets, and kitchen
+        stations split the display. The rest record what you configure here until a real
+        integration is built.
+      </p>
 
       {/* Cards */}
       {shown === 0 ? (
@@ -308,8 +327,13 @@ export default function Integrations() {
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {visible.map((d) => {
-            const conn = connections[d.id];
-            const isConnected = !!conn?.connected;
+            const isConnected = isCardConnected(d);
+            const isPrinterCard = d.id === 'escpos';
+            const isKdsCard = d.id === 'kds';
+            // Neither is a switch you connect — both describe hardware the app already
+            // has, so neither gets the mock Connect / Configure / Disconnect row.
+            const isRealHardware = isPrinterCard || isKdsCard;
+            const linkTo = d.linkTo;
             const Icon = d.icon;
             return (
               <div
@@ -335,12 +359,51 @@ export default function Integrations() {
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-gray-500">{d.description}</p>
+                    {isPrinterCard ? (
+                      <p className="mt-1 text-[12px] leading-relaxed text-gray-500">
+                        {stations.length} printer{stations.length === 1 ? '' : 's'} attached
+                      </p>
+                    ) : isKdsCard ? (
+                      <p className="mt-1 text-[12px] leading-relaxed text-gray-500">
+                        {kdsMenuType === 'partial'
+                          ? kdsMenus.length === 0
+                            ? 'No display screen yet — add a station in Settings'
+                            : `${kdsMenus.length} display screen${
+                                kdsMenus.length === 1 ? '' : 's'
+                              }: ${kdsMenus.map((m) => m.name).join(', ')}`
+                          : '1 display screen — one board, every station cooks everything'}
+                      </p>
+                    ) : (
+                      <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-gray-500">{d.description}</p>
+                    )}
                   </div>
                 </div>
 
                 <div className="mt-4 flex items-center gap-2">
-                  {isConnected ? (
+                  {isRealHardware ? (
+                    <>
+                      {isPrinterCard && (
+                        <button
+                          type="button"
+                          onClick={() => setPrinterDialog({ printer: blankPrinter(stations.length + 1), isNew: true })}
+                          className="inline-flex flex-1 items-center justify-center rounded-lg bg-gray-900 px-3 py-2 text-[12px] font-semibold text-white transition-colors hover:bg-gray-800"
+                        >
+                          Add printer
+                        </button>
+                      )}
+                      {linkTo && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            gotoLink(linkTo)
+                          }
+                          className="inline-flex flex-1 items-center justify-center rounded-lg border border-gray-200 px-3 py-2 text-[12px] font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+                        >
+                          {linkTo.label}
+                        </button>
+                      )}
+                    </>
+                  ) : isConnected ? (
                     <>
                       <button
                         type="button"
@@ -361,10 +424,20 @@ export default function Integrations() {
                     <button
                       type="button"
                       onClick={() => openConfig(d)}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-3 py-2 text-[12px] font-semibold text-white transition-colors hover:bg-gray-800"
+                      className="inline-flex flex-1 items-center justify-center rounded-lg bg-gray-900 px-3 py-2 text-[12px] font-semibold text-white transition-colors hover:bg-gray-800"
                     >
-                      <Plug className="h-3.5 w-3.5" />
                       Connect
+                    </button>
+                  )}
+                  {!isRealHardware && linkTo && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        gotoLink(linkTo)
+                      }
+                      className="inline-flex flex-1 items-center justify-center rounded-lg border border-gray-200 px-3 py-2 text-[12px] font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+                    >
+                      {linkTo.label}
                     </button>
                   )}
                 </div>
@@ -448,6 +521,17 @@ export default function Integrations() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* The station form is Settings' own dialog — one form, one store, two doors. */}
+      {printerDialog && (
+        <PrinterDialog
+          printer={printerDialog.printer}
+          isNew={printerDialog.isNew}
+          categories={getPosProductCategories()}
+          onClose={() => setPrinterDialog(null)}
+          onSave={savePrinter}
+        />
       )}
 
       {/* Toasts */}

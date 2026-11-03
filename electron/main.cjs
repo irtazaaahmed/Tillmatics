@@ -1,0 +1,491 @@
+/**
+ * Electron shell for the POS.
+ *
+ * Why this exists: a web page cannot name a printer, cannot list the machine's queues
+ * and cannot suppress its own print preview. That is the entire reason the browser
+ * build needs a `--kiosk-printing` shortcut. Here the main process can do all three, so
+ * "one click, no popup" stops being an operator setting and becomes app behaviour.
+ *
+ *   dev        — `electron . http://localhost:3000`  → loads the running Next dev server
+ *   packaged   — serves `out/` (Next static export) over http://127.0.0.1:<port>
+ *
+ * The packaged build is served over HTTP rather than loaded from `file://` for two
+ * reasons that both matter here: Next's export emits root-absolute `/_next/...` URLs
+ * that break on the filesystem, and every store this app owns lives in
+ * `localStorage`, which is keyed by ORIGIN — a `file://` origin would open an empty till.
+ */
+
+const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { createServer } = require('node:http');
+const {
+  createReadStream, existsSync, unlinkSync, writeFileSync, mkdirSync, appendFileSync, promises: fsp,
+} = require('node:fs');
+const { extname, join, normalize, sep } = require('node:path');
+
+const DEV_URL = process.argv.find((a) => /^https?:\/\//.test(a));
+const OUT_DIR = join(__dirname, '..', 'out');
+// The dev server is the fallback rather than a blank window: `out/` only exists once
+// the Next export has been built, and a shell that shows nothing teaches nothing.
+const DEV_FALLBACK = 'http://localhost:3000';
+
+// Windows reports an off-screen window as occluded, Chromium then stops producing frames
+// and every print from that window comes out blank. This must be set before `ready`.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+/** Serves the static export, resolving `/x` to `x.html` the way Next's export expects. */
+async function startStaticServer() {
+  const server = createServer(async (req, res) => {
+    const url = decodeURIComponent((req.url || '/').split('?')[0]);
+    const rel = url === '/' ? 'index.html' : url.replace(/^\/+/, '');
+    const target = normalize(join(OUT_DIR, rel));
+    if (target !== OUT_DIR && !target.startsWith(OUT_DIR + sep)) {
+      res.writeHead(403, { 'content-type': 'text/plain' });
+      res.end('Outside the bundle');
+      return;
+    }
+    for (const file of [target, `${target}.html`, join(target, 'index.html')]) {
+      try {
+        const stat = await fsp.stat(file);
+        if (!stat.isFile()) continue;
+        res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream', 'content-length': stat.size });
+        createReadStream(file).pipe(res);
+        return;
+      } catch {
+        /* try the next candidate */
+      }
+    }
+    res.writeHead(404, { 'content-type': 'text/plain' });
+    res.end('Not found');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+/* --------------------------------- Printing -------------------------------- */
+
+let printerWindow = null;
+let queue = Promise.resolve();
+
+/**
+ * One print window, reused: Chromium's print path needs a real `webContents`.
+ *
+ * It is shown, but off every monitor and at zero opacity. A `show: false` window is what
+ * prints blank — Windows tells Chromium the window is occluded, the renderer stops
+ * producing frames, and `webContents.print()` faithfully prints the frame it has, which
+ * is an empty page. `showInactive()` keeps the frames coming without ever stealing focus
+ * from the till, and the occlusion switch below stops the OS from lying about a window
+ * that is merely parked off-screen.
+ */
+function ensurePrinterWindow() {
+  if (printerWindow && !printerWindow.isDestroyed()) return printerWindow;
+  printerWindow = new BrowserWindow({
+    show: false,
+    width: 340,
+    height: 600,
+    x: -32000,
+    y: -32000,
+    skipTaskbar: true,
+    focusable: false,
+    hasShadow: false,
+    // Resizable, and sized to the content: the raster is captured from the viewport, so a
+    // window that refuses to grow to the ticket's height silently crops it to 600 dots.
+    resizable: true,
+    useContentSize: true,
+    opacity: 0,
+    webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false },
+  });
+  printerWindow.setMenu(null);
+  printerWindow.showInactive();
+  return printerWindow;
+}
+
+/**
+ * `POS_PRINT_DEBUG=1` keeps every staged document and records how much ink the renderer
+ * painted for it. Blank paper is either an empty document or an empty render, and this is
+ * the only way to tell the two apart without standing at the printer.
+ */
+async function debugCapture(wc, html, title) {
+  const dir = join(app.getPath('userData'), 'pos-print-debug');
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  writeFileSync(join(dir, `${stamp}-${title}.html`), html, 'utf8');
+  let ink = 'unavailable';
+  try {
+    const bmp = (await wc.capturePage()).toBitmap();
+    let dark = 0;
+    for (let i = 0; i < bmp.length; i += 4) {
+      if (bmp[i] < 128 && bmp[i + 1] < 128 && bmp[i + 2] < 128) dark += 1;
+    }
+    ink = String(dark);
+  } catch (err) {
+    ink = `error: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  appendFileSync(join(dir, 'log.txt'), `${stamp}  ${title}  ink=${ink}  htmlBytes=${html.length}\n`);
+}
+
+/**
+ * The document goes to a temp file and loads with `loadFile`, because Electron 45 has no
+ * `webContents.loadData` — calling it throws, and every job died before it ever reached
+ * the spooler. A `data:` URL is not an option either: Chromium refuses it in the
+ * main frame. The file is deleted once the job is answered.
+ */
+function printOnce({ html, title, printerName }) {
+  return new Promise((resolve) => {
+    const win = ensurePrinterWindow();
+    const wc = win.webContents;
+    const file = join(app.getPath('temp'), `pos-print-${Date.now()}-${Math.random().toString(36).slice(2)}.html`);
+    let settled = false;
+    const cleanup = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(watchdog);
+      wc.removeListener('did-finish-load', onLoad);
+      try {
+        unlinkSync(file);
+      } catch {
+        /* already gone */
+      }
+      resolve(result);
+    };
+    // Nothing may hang a till: an unanswered job reports itself instead of waiting forever.
+    const watchdog = setTimeout(
+      () => cleanup({ ok: false, error: `${title || 'Job'} never reached ${printerName || 'the default printer'}` }),
+      15_000,
+    );
+    const onLoad = () => {
+      // Hosted logo and QR images are still landing when this fires; the browser path
+      // waits for the same reason, and a ticket printed without them is a defect.
+      setTimeout(async () => {
+        if (process.env.POS_PRINT_DEBUG === '1') await debugCapture(wc, html, title || 'job');
+        const settings = {
+          silent: true,
+          printBackground: true,
+          // The document's own `@page { size: 80mm auto; margin: 0 }` sets the paper;
+          // marginType none is what keeps Windows from stamping a header.
+          margins: { marginType: 'none' },
+        };
+        if (printerName) settings.deviceName = printerName;
+        try {
+          wc.print(settings, (success, failureType) => {
+            cleanup(
+              success
+                ? { ok: true }
+                : { ok: false, error: `${title || 'Job'} refused by ${printerName || 'the default printer'} (${failureType || 'unknown'})` },
+            );
+          });
+        } catch (err) {
+          cleanup({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      }, 250);
+    };
+    wc.once('did-fail-load', (_e, code, desc) => cleanup({ ok: false, error: `${desc} (${code})` }));
+    wc.on('did-finish-load', onLoad);
+    try {
+      writeFileSync(file, html, 'utf8');
+    } catch (err) {
+      cleanup({ ok: false, error: `Could not stage the job: ${err instanceof Error ? err.message : String(err)}` });
+      return;
+    }
+    try {
+      wc.loadFile(file);
+    } catch (err) {
+      cleanup({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+}
+
+ipcMain.handle('pos:printers', async () => {
+  try {
+    const printers = await ensurePrinterWindow().webContents.getPrintersAsync();
+    return printers.map((p) => ({ name: p.name, displayName: p.displayName || p.name, isDefault: !!p.isDefault }));
+  } catch {
+    return [];
+  }
+});
+
+ipcMain.handle('pos:print', (_event, request) => {
+  // Serialised: two tickets fired together would race for the one hidden window.
+  queue = queue.then(() => printOnce(request), () => printOnce(request));
+  return queue;
+});
+
+/* --------------------------------- Raw bytes -------------------------------- */
+
+/**
+ * ESC/POS sent straight to the queue, bypassing the driver's renderer.
+ *
+ * This exists because it was measured, not assumed: a document proven to hold 3,459 ink
+ * pixels printed `success: true` to POS-80 and still came out as blank cut paper. The
+ * vendor driver discards the raster Chromium produces, so the only output this printer
+ * will honour is the ESC/POS byte stream it was built for. `DataType "RAW"` is what makes
+ * the spooler pass bytes through instead of rendering them.
+ */
+const RAW_SENDER = `
+param([Parameter(Mandatory=$true)][string]$Printer, [Parameter(Mandatory=$true)][string]$Title)
+$ErrorActionPreference = 'Stop'
+$bytes = [Convert]::FromBase64String((([Console]::In).ReadLine()))
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class RawSpool {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+  public struct DOC_INFO_1 { public string pDocName; public string pOutputFile; public string pDataType; }
+  [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Ansi)]
+  public static extern bool OpenPrinter(string name, out IntPtr h, IntPtr pd);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool ClosePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Ansi)]
+  public static extern int StartDocPrinter(IntPtr h, int level, ref DOC_INFO_1 di);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool EndDocPrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool StartPagePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool EndPagePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool WritePrinter(IntPtr h, byte[] buf, int n, out int written);
+}
+'@
+$h = [IntPtr]::Zero
+if (-not [RawSpool]::OpenPrinter($Printer, [ref]$h, [IntPtr]::Zero)) { throw "OpenPrinter('$Printer') failed" }
+$di = New-Object RawSpool+DOC_INFO_1
+$di.pDocName = $Title
+$di.pOutputFile = $null
+$di.pDataType = 'RAW'
+if ([RawSpool]::StartDocPrinter($h, 1, [ref]$di) -eq 0) { [RawSpool]::ClosePrinter($h) | Out-Null; throw 'StartDocPrinter failed' }
+[RawSpool]::StartPagePrinter($h) | Out-Null
+$written = 0
+if (-not [RawSpool]::WritePrinter($h, $bytes, $bytes.Length, [ref]$written)) { throw 'WritePrinter failed' }
+[RawSpool]::EndPagePrinter($h) | Out-Null
+[RawSpool]::EndDocPrinter($h) | Out-Null
+[RawSpool]::ClosePrinter($h) | Out-Null
+Write-Output ("written=" + $written)
+`;
+
+async function sendRawBytes(printerName, bytes, title) {
+  const dir = join(app.getPath('temp'), 'pos-raw');
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const script = join(dir, `send-${Date.now()}.ps1`);
+  writeFileSync(script, RAW_SENDER, 'utf8');
+  const { spawn } = require('node:child_process');
+  return new Promise((resolve) => {
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Printer', printerName, '-Title', title],
+      { windowsHide: true },
+    );
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => resolve({ ok: false, error: `PowerShell could not run: ${e.message}` }));
+    child.on('close', (code) => {
+      unlinkSync(script);
+      resolve(code === 0 ? { ok: true } : { ok: false, error: (err || out || `spooler exited ${code}`).trim().slice(0, 240) });
+    });
+    child.stdin.end(Buffer.from(bytes).toString('base64'));
+  });
+}
+
+ipcMain.handle('pos:raw', async (_event, { printerName, bytes, title }) => {
+  const printers = await ensurePrinterWindow().webContents.getPrintersAsync().catch(() => []);
+  const target = printerName || printers.find((p) => p.isDefault)?.name || printers[0]?.name;
+  if (!target) return { ok: false, error: 'No Windows printer queue was found on this machine.' };
+  // Serialised behind the same queue as raster jobs so two tickets never interleave.
+  queue = queue.then(() => sendRawBytes(target, bytes, title || 'POS job'), () => sendRawBytes(target, bytes, title || 'POS job'));
+  return queue;
+});
+
+/* ------------------------- Screen pixels as ESC/POS ------------------------- */
+
+const DOTS_PER_MM = 8; // 203 dpi, the standard thermal head
+const CSS_PX_PER_MM = 96 / 25.4;
+/** Paints one CSS pixel per printer dot, so the paper is the screen at native detail. */
+const RASTER_ZOOM = DOTS_PER_MM / CSS_PX_PER_MM;
+
+/**
+ * Turns the ticket's own DOM into a 1-bit ESC/POS raster.
+ *
+ * This is what "print exactly what the third screen shows, nothing extra" costs, and it is
+ * why there is no second receipt template here: the image IS the node the cashier is
+ * looking at, so bold, rules, the boxed category, the logo and the QR all arrive, and no
+ * hand-built text layout can drift from the screen the way the old one did.
+ *
+ * `GS v 0` in mode 48 is the plain raster every ESC/POS unit implements, and the driver is
+ * skipped entirely because the bytes go to the spooler as RAW.
+ */
+async function printAsImage(html, widthMm, printerName, title) {
+  const win = ensurePrinterWindow();
+  const wc = win.webContents;
+  // The printable strip of a roll is narrower than the roll: 80mm paper carries about
+  // 72mm of ink, and 74mm overflowed the head so the printer wrapped or clipped rows.
+  const printableMm = Math.max(40, widthMm - 8);
+  const wantedWide = Math.max(8, Math.floor((printableMm * DOTS_PER_MM) / 8) * 8);
+  const file = join(app.getPath('temp'), `pos-raster-${Date.now()}.html`);
+  const doc = html.replace(
+    '</head>',
+    `<style>html{zoom:${RASTER_ZOOM.toFixed(4)}}body{width:${printableMm}mm !important}</style></head>`,
+  );
+  writeFileSync(file, doc, 'utf8');
+  const debug = (line) => {
+    if (process.env.POS_PRINT_DEBUG !== '1') return;
+    const dir = join(app.getPath('userData'), 'pos-print-debug');
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, 'log.txt'), `${new Date().toISOString().slice(11, 19)}  ${title}  ${line}\n`);
+  };
+  // Keep the exact document that became the paper, so "the wrong thing printed" is
+  // answerable from disk instead of by guessing what the DOM held.
+  if (process.env.POS_PRINT_DEBUG === '1') {
+    const dir = join(app.getPath('userData'), 'pos-print-debug');
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${Date.now()}-${title}.html`), doc, 'utf8');
+  }
+  try {
+    await new Promise((resolve, reject) => {
+      wc.once('did-fail-load', (_e, code, desc) => reject(new Error(`${desc} (${code})`)));
+      wc.once('did-finish-load', resolve);
+      wc.loadFile(file);
+    });
+    // The logo, FBR mark and QR are hosted images: capture before they decode and the
+    // ticket prints with holes in it. `document.fonts.ready` is in the same wait, because
+    // Poppins arrives over the network — capture before it lands and the paper silently
+    // falls back to sans-serif. Bounded, because a dead CDN must not stall a till.
+    await Promise.race([
+      wc
+        .executeJavaScript(
+          'Promise.all([document.fonts.ready, ...Array.from(document.images).map((i) => i.decode().catch(() => null))]).then(() => true)',
+        )
+        .catch(() => true),
+      new Promise((r) => setTimeout(r, 3000)),
+    ]);
+    const cssHeight = await wc.executeJavaScript('Math.ceil(document.body.scrollHeight)');
+    const rows = Math.min(6000, Math.max(1, Math.ceil((Number(cssHeight) || 200) * RASTER_ZOOM)));
+    win.setContentSize(wantedWide + 2, rows + 2);
+    await new Promise((r) => setTimeout(r, 300));
+    // capturePage only grabs what the viewport actually holds, so the window's real size
+    // is the ceiling on both axes. Assuming it captures a rectangle that was never
+    // painted, and that converts to blank paper.
+    const [realWide, realHigh] = win.getContentSize();
+    const cols = Math.max(8, Math.floor(Math.min(wantedWide, realWide - 2) / 8) * 8);
+    const inkRows = Math.max(1, Math.min(rows, realHigh - 2));
+    debug(`cssHeight=${cssHeight} rows=${rows} window=${realWide}x${realHigh} raster=${cols}x${inkRows}`);
+
+    const image = await wc.capturePage({ x: 0, y: 0, width: cols, height: inkRows });
+    const { width: imgW, height: imgH } = image.getSize();
+    const bmp = image.toBitmap();
+    const bytesPerRow = cols / 8;
+    const body = Buffer.alloc(inkRows * bytesPerRow);
+    let ink = 0;
+    // `capturePage` returns DEVICE pixels, not CSS pixels: a 340px window measured 430px
+    // wide on this display, i.e. 125% scaling. Indexing the buffer as though each row held
+    // `cols` pixels made every row start at a shifting offset — that is the repeated,
+    // sideways-smeared text and the zig-zag dashes on the paper. Each printer dot now maps
+    // to its own box in the bitmap that actually came back.
+    for (let y = 0; y < inkRows; y += 1) {
+      const y0 = Math.floor((y * imgH) / inkRows);
+      const y1 = Math.max(y0 + 1, Math.floor(((y + 1) * imgH) / inkRows));
+      for (let x = 0; x < cols; x += 1) {
+        const x0 = Math.floor((x * imgW) / cols);
+        const x1 = Math.max(x0 + 1, Math.floor(((x + 1) * imgW) / cols));
+        let dark = 0;
+        let seen = 0;
+        for (let sy = y0; sy < y1; sy += 1) {
+          for (let sx = x0; sx < x1; sx += 1) {
+            const i = (sy * imgW + sx) * 4;
+            seen += 1;
+            if (bmp[i] < 160 || bmp[i + 1] < 160 || bmp[i + 2] < 160) dark += 1;
+          }
+        }
+        // A dot is ink when at least half its box is, so antialiased edges do not turn a
+        // stroke into a dusting.
+        if (seen > 0 && dark * 2 >= seen) {
+          body[y * bytesPerRow + (x >> 3)] |= 0x80 >> (x % 8);
+          ink += 1;
+        }
+      }
+    }
+    debug(`capture=${imgW}x${imgH} scale=${(imgW / cols).toFixed(2)}x raster=${cols}x${inkRows} ink=${ink}`);
+    // A capture that came back empty is reported, not fed to the printer as blank paper —
+    // the failure mode that looked like "the slip is not printing".
+    if (ink === 0) return { ok: false, error: `${title}: the ticket rendered with no ink, so nothing was sent.` };
+    const job = Buffer.concat([
+      Buffer.from([0x1b, 0x40]), // ESC @  initialise
+      Buffer.from([0x1d, 0x76, 0x30, 48, bytesPerRow & 0xff, (bytesPerRow >> 8) & 0xff, inkRows & 0xff, (inkRows >> 8) & 0xff]),
+      body,
+      Buffer.from([0x1b, 0x64, 0x04]), // ESC d 4  feed clear of the tear bar
+      Buffer.from([0x1d, 0x56, 0x42, 0x00]), // GS V B 0  partial cut
+    ]);
+    return await sendRawBytes(printerName, job, title);
+  } finally {
+    try {
+      unlinkSync(file);
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+ipcMain.handle('pos:print-image', async (_event, { html, widthMm, printerName, title }) => {
+  const printers = await ensurePrinterWindow().webContents.getPrintersAsync().catch(() => []);
+  const target = printerName || printers.find((p) => p.isDefault)?.name || printers[0]?.name;
+  if (!target) return { ok: false, error: 'No Windows printer queue was found on this machine.' };
+  const job = () => printAsImage(html, widthMm || 80, target, title || 'POS ticket');
+  queue = queue.then(job, job);
+  return queue;
+});
+
+/* --------------------------------- Window -------------------------------- */
+
+async function createMainWindow() {
+  const win = new BrowserWindow({
+    width: 1366,
+    height: 768,
+    show: false,
+    autoHideMenuBar: true,
+    title: 'Restaurant POS ERP',
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  win.setMenu(null);
+  win.once('ready-to-show', () => {
+    win.maximize();
+    win.show();
+  });
+  // A till never needs to leave itself: block popups and in-app navigation to sites.
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const url = DEV_URL || (existsSync(join(OUT_DIR, 'index.html')) ? await startStaticServer() : DEV_FALLBACK);
+  await win.loadURL(url);
+}
+
+app.whenReady().then(async () => {
+  // Web Serial is what the paired-port printers use; in the browser it is already on.
+  try {
+    session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(true));
+  } catch {
+    /* older Electron: permission prompts simply do not appear */
+  }
+  await createMainWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) void createMainWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

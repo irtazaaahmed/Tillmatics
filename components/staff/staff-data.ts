@@ -2,6 +2,8 @@
 // page. Kept in one module so every tab (staff, roles, schedule, attendance,
 // payroll) reads from a single source of truth held in local React state.
 
+import { getCurrency } from '@/lib/pos-store';
+
 export type RoleKey =
   | 'owner'
   | 'manager'
@@ -51,7 +53,13 @@ export interface StaffMember {
   pin?: string; // 6-digit POS PIN
   clockedIn?: boolean; // live "on the clock" state, drives the green pulse dot
   address?: string; // optional home address
-  emergencyContact?: string; // optional "Name · phone"
+  /**
+   * Sick days this employee gets, replacing the venue-wide
+   * `AttendancePolicy.leaveQuota.sick`. Undefined means "use the policy", which is
+   * what every existing record has — resolve it through `policyForMember` so no
+   * consumer can price an absence against a number the manager never set.
+   */
+  sickLeaveQuota?: number;
   idProof?: string; // optional government ID / CNIC number
 }
 
@@ -626,7 +634,7 @@ export const DEFAULT_LATENESS_RULE: LatenessRule = {
 export const INITIAL_ATTENDANCE: AttendanceRecord[] = [];
 
 export function rupees(n: number) {
-  return 'Rs ' + Math.round(n).toLocaleString('en-PK');
+  return getCurrency().symbol + ' ' + Math.round(n).toLocaleString('en-PK');
 }
 
 // ---- Leave management ----
@@ -792,14 +800,6 @@ export function periodOf(iso: string): string {
 // ---- Audit / activity log ----
 // Every meaningful staff-module action appends one entry so managers have a
 // tamper-evident trail of who did what. Kept intentionally small and flat.
-export interface ActivityEntry {
-  id: string;
-  ts: number; // epoch ms
-  actorId: string; // staff id who performed the action
-  action: string; // short verb-phrase, e.g. "Ran payroll"
-  detail: string; // human context, e.g. "August 2026 · 12 staff"
-}
-
 // ---- Employee validation ----
 // Central, reusable validation so the Add/Edit dialog can enforce real rules
 // (required fields, email/phone format, and — critically — PIN uniqueness,

@@ -34,7 +34,7 @@ import {
   renderLegend,
 } from '@/components/reports/chart-ui';
 import { type RangeId } from '@/lib/dashboard-filters';
-import { usePosOrders } from '@/lib/pos-store';
+import { getCurrency, usePosOrders } from '@/lib/pos-store';
 import { computeAnalytics } from '@/lib/pos-analytics';
 
 /* ----------------------------- Formatting ----------------------------- */
@@ -42,11 +42,11 @@ import { computeAnalytics } from '@/lib/pos-analytics';
 const currency = (n: number) => {
   const abs = Math.abs(n);
   const sign = n < 0 ? '-' : '';
-  const compact = (v: number, suffix: string) => `Rs ${sign}${v.toFixed(1).replace(/\.0$/, '')}${suffix}`;
+  const compact = (v: number, suffix: string) => `${getCurrency().symbol} ${sign}${v.toFixed(1).replace(/\.0$/, '')}${suffix}`;
   if (abs >= 1e9) return compact(abs / 1e9, 'B');
   if (abs >= 1e6) return compact(abs / 1e6, 'M');
   if (abs >= 1e3) return compact(abs / 1e3, 'K');
-  return `Rs ${sign}${abs.toLocaleString('en-PK', { maximumFractionDigits: 0 })}`;
+  return `${getCurrency().symbol} ${sign}${abs.toLocaleString('en-PK', { maximumFractionDigits: 0 })}`;
 };
 
 /* ----------------------------- Small pieces ----------------------------- */
@@ -132,7 +132,7 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
     () => [
       {
         label: 'Avg Order Value',
-        value: `Rs ${data.kpis.aov.value.toFixed(0)}`,
+        value: `${getCurrency().symbol} ${data.kpis.aov.value.toFixed(0)}`,
         delta: data.kpis.aov.delta.label,
         positive: data.kpis.aov.delta.positive,
         hint: 'net revenue per order',
@@ -325,7 +325,7 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
                       axisLine={false}
                       tickLine={false}
                       width={48}
-                      tickFormatter={(v) => `Rs ${(v / 1000).toFixed(1)}k`}
+                      tickFormatter={(v) => `${getCurrency().symbol} ${(v / 1000).toFixed(1)}k`}
                     />
                     <Tooltip
                       cursor={TOOLTIP_CURSOR}
@@ -364,7 +364,7 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
                   <LineChart data={data.leakage} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
                     <XAxis dataKey="day" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
-                    <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} width={52} tickFormatter={(v) => `Rs ${v}`} />
+                    <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} width={52} tickFormatter={(v) => `${getCurrency().symbol} ${v}`} />
                     <Tooltip
                       cursor={TOOLTIP_LINE_CURSOR}
                       content={(p) => (
@@ -465,7 +465,7 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
                       tick={AXIS_TICK}
                       axisLine={AXIS_LINE}
                       tickLine={false}
-                      tickFormatter={(v) => `Rs ${(v / 1000).toFixed(0)}k`}
+                      tickFormatter={(v) => `${getCurrency().symbol} ${(v / 1000).toFixed(0)}k`}
                     />
                     <YAxis type="category" dataKey="method" width={110} tick={AXIS_TICK} axisLine={false} tickLine={false} />
                     <Tooltip

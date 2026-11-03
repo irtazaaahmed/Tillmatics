@@ -1,4 +1,4 @@
-import { OrderItem } from './cashier';
+import type { OrderItem } from './cashier';
 
 /**
  * Unified Order State Object
@@ -15,6 +15,12 @@ export interface UnifiedOrderState {
   waiterName: string;
   tableNumber: string;
   riderName: string;
+  /**
+   * The booking this ticket came from, stamped by the till's Open hand-off and
+   * nothing else. Paying a ticket that carries one closes that booking, which
+   * frees its table before the end of the booked window.
+   */
+  reservationId: number | null;
   
   // Contact info
   dineInPhone: string;
@@ -47,6 +53,7 @@ export const DEFAULT_UNIFIED_ORDER_STATE: UnifiedOrderState = {
   waiterName: '',
   tableNumber: '',
   riderName: '',
+  reservationId: null,
   dineInPhone: '',
   takeawayPhone: '',
   deliveryPhone: '',
@@ -77,4 +84,75 @@ export function updateOrderState(
     ...currentState,
     ...updates,
   };
+}
+
+/**
+ * The in-progress ticket, kept across unmounts.
+ *
+ * `AdminPanel` swaps to the till by returning `<CashierScreen/>` early, so the
+ * two screens are never mounted together: going back to the dashboard to add a
+ * recipe, check stock or take a call unmounts the till and destroys whatever was
+ * punched. This key is what makes that round trip cost nothing.
+ *
+ * Deliberately NOT cleared by a reload — it is the current ticket, not a
+ * session cache. Sign-out clears it (so the next operator at the terminal does
+ * not inherit someone's guest phone number), and so does settling, holding or
+ * voiding the ticket.
+ */
+const TILL_DRAFT_KEY = 'pos:till-draft';
+
+/** A ticket is worth keeping only while it actually has something on it. */
+export function isDraftWorthy(s: UnifiedOrderState): boolean {
+  return (
+    s.orderItems.length > 0 ||
+    s.customerName !== '' ||
+    s.waiterName !== '' ||
+    s.tableNumber !== '' ||
+    s.riderName !== '' ||
+    s.dineInPhone !== '' ||
+    s.takeawayPhone !== '' ||
+    s.deliveryPhone !== '' ||
+    s.deliveryAddress !== '' ||
+    s.deliveryFee !== '' ||
+    s.takeawayAddress !== '' ||
+    s.discount !== null ||
+    s.deliveryFeeParsed !== 0
+  );
+}
+
+export function readTillDraft(): UnifiedOrderState | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(TILL_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.orderItems)) return null;
+    // Merged over the defaults so a draft saved before a field existed still
+    // hydrates with every key present.
+    return { ...DEFAULT_UNIFIED_ORDER_STATE, ...parsed };
+  } catch {
+    return null;
+  }
+}
+
+export function writeTillDraft(state: UnifiedOrderState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!isDraftWorthy(state)) {
+      window.localStorage.removeItem(TILL_DRAFT_KEY);
+      return;
+    }
+    window.localStorage.setItem(TILL_DRAFT_KEY, JSON.stringify(state));
+  } catch {
+    /* quota or private mode — the till keeps working from memory */
+  }
+}
+
+export function clearTillDraft(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(TILL_DRAFT_KEY);
+  } catch {
+    /* ignore */
+  }
 }

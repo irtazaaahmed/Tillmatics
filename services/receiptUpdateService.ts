@@ -1,5 +1,6 @@
 import { CompletedOrder, OrderItem } from '@/types/cashier';
 import { ReceiptState } from '@/hooks/useReceiptState';
+import { getCurrency } from '@/lib/pos-store';
 
 export interface ReceiptUpdateConfig {
   delayMs?: number; // Delay in milliseconds before update (default: 500ms)
@@ -179,13 +180,13 @@ export class ReceiptUpdateService {
     
     if (hasReversal && updatedOrder.reversalAmount !== undefined && updatedOrder.reversalAmount > amountReceived) {
       throw new Error(
-        `[Amount Validation] Reversal amount (Rs ${updatedOrder.reversalAmount}) cannot exceed amount received (Rs ${amountReceived})`
+        `[Amount Validation] Reversal amount (${getCurrency().symbol} ${updatedOrder.reversalAmount}) cannot exceed amount received (${getCurrency().symbol} ${amountReceived})`
       );
     }
 
     if (hasRefund && updatedOrder.refundAmount !== undefined && updatedOrder.refundAmount > amountReceived) {
       throw new Error(
-        `[Amount Validation] Refund amount (Rs ${updatedOrder.refundAmount}) cannot exceed amount received (Rs ${amountReceived})`
+        `[Amount Validation] Refund amount (${getCurrency().symbol} ${updatedOrder.refundAmount}) cannot exceed amount received (${getCurrency().symbol} ${amountReceived})`
       );
     }
 

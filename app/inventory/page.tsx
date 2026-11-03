@@ -102,7 +102,7 @@ export default function InventoryPage() {
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white">
               <UtensilsCrossed className="text-gray-900" size={16} />
             </div>
-            {!collapsed && <span className="text-[15px] font-bold text-white">BistroOS</span>}
+            {!collapsed && <span className="text-[15px] font-bold text-white">Restaurant POS ERP</span>}
           </div>
           <nav className="flex flex-1 flex-col gap-1 px-2.5 py-2">
             {navItems.map((n) => (
@@ -153,7 +153,7 @@ export default function InventoryPage() {
                   <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white">
                     <UtensilsCrossed className="text-gray-900" size={16} />
                   </div>
-                  <span className="text-[15px] font-bold text-white">BistroOS</span>
+                  <span className="text-[15px] font-bold text-white">Restaurant POS ERP</span>
                 </div>
                 <button
                   onClick={() => setMobileNav(false)}

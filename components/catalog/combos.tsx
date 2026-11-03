@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { registerExportProvider } from '@/lib/csv-export';
+import { getCurrency } from '@/lib/pos-store';
 import {
   Gift,
   CheckCircle2,
@@ -109,6 +111,27 @@ export default function Combos() {
     );
   }, [deals, query]);
 
+  // The banner's Export writes the deals the search leaves. The table's "Status"
+  // column is a hardcoded Active badge and `PosDeal` carries no status field, so it
+  // is left OUT rather than exported as a figure that is always the same word.
+  // Price is raw; the screen prints it through currency().
+  useEffect(
+    () =>
+      registerExportProvider('combos', () => ({
+        filename: 'combos',
+        headers: ['Code', 'Deal', 'Items', 'Contents', 'Price', 'Description'],
+        rows: visible.map((d) => [
+          d.code,
+          d.name,
+          itemCountOfItems(d.items),
+          d.items.map((i) => `${i.qty} × ${describeItem(i)}`).join('; '),
+          d.price,
+          d.description,
+        ]),
+      })),
+    [visible],
+  );
+
   const kpis = [
     { label: 'Combos & Deals', value: String(stats.total), delta: '', positive: true, hint: 'Deals live on the POS', icon: Gift },
     { label: 'Active', value: String(stats.total), delta: '', positive: true, hint: 'Selling at the till now', icon: CheckCircle2 },
@@ -125,7 +148,7 @@ export default function Combos() {
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
         <div className="relative min-w-[220px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
           <input
@@ -702,7 +725,7 @@ function DealEditor({ deal, onClose }: { deal: PosDeal | null; onClose: () => vo
             className="flex w-full items-center justify-center rounded-lg bg-black px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300"
           >
             {isEdit ? 'Save changes' : 'Create deal'}
-            {Number.isFinite(priceNum) && priceNum > 0 ? ` · Rs ${priceNum}` : ''}
+            {Number.isFinite(priceNum) && priceNum > 0 ? ` · ${getCurrency().symbol} ${priceNum}` : ''}
           </button>
         </div>
       </div>
@@ -826,7 +849,7 @@ function DealPreview({ deal, onClose }: { deal: PosDeal; onClose: () => void }) 
             disabled={choiceCount > 0 && !allSelected}
             className="flex w-full items-center justify-center rounded-[7px] bg-black px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300"
           >
-            {choiceCount > 0 && !allSelected ? 'Make selections to preview' : `Done · Rs ${deal.price}`}
+            {choiceCount > 0 && !allSelected ? 'Make selections to preview' : `Done · ${getCurrency().symbol} ${deal.price}`}
           </button>
         </div>
       </div>

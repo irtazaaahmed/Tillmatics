@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChefHat, Boxes, Percent, DollarSign, Search, ChevronDown, Plus, Check, Save } from 'lucide-react';
 import { Panel, StatCard } from '@/components/reports/report-ui';
+import { getCurrency } from '@/lib/pos-store';
 import {
   useInventoryItems,
   useRecipes,
@@ -22,7 +23,7 @@ import {
 // Exact rupee formatting (keeps up to 2 decimals) so the auto-calculated
 // costs stay transparent down to the paisa.
 const rs = (n: number) =>
-  `Rs ${n.toLocaleString('en-PK', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+  `${getCurrency().symbol} ${n.toLocaleString('en-PK', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 
 // Items are stored in bulk (e.g. a price per kg / per ltr). A recipe measures
 // them in a smaller "recipe unit" — grams for kg, millilitres for ltr — and we
@@ -342,7 +343,7 @@ export default function Recipes({
               <button
                 type="button"
                 onClick={() => setCategoryOpen((o) => !o)}
-                className="relative min-w-[120px] appearance-none rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-medium text-gray-700 outline-none focus:border-gray-400"
+                className="relative min-w-[120px] appearance-none rounded-lg border border-gray-200 bg-white py-[8px] pl-3 pr-9 text-left text-sm text-gray-900 outline-none focus:border-gray-400"
               >
                 {category}
                 <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />

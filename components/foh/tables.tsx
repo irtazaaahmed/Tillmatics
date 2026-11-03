@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { registerExportProvider } from '@/lib/csv-export';
 import {
   Armchair,
   Users,
@@ -121,6 +122,32 @@ export default function Tables() {
       return true;
     });
   }, [tables, query, areaFilter, statusFilter, orderByTable]);
+
+  // The banner's Export writes the rows the area / status / search filters leave
+  // visible. "Occupied for" is whole MINUTES (the row prints mm:ss, which no
+  // spreadsheet can sort) measured from the same `order.createdAt` the row uses,
+  // and Ticket is the raw number the label formats with a hardcoded "Rs".
+  useEffect(
+    () =>
+      registerExportProvider('tables', () => ({
+        filename: 'tables',
+        headers: ['Table', 'Area', 'Seats', 'Status', 'Occupied for (min)', 'Ticket'],
+        rows: ordered.map((t) => {
+          const order = orderByTable.get(t.name);
+          const status = !t.isActive ? 'Inactive' : order ? 'Occupied' : 'Vacant';
+          const minutes = order && order.createdAt ? Math.round((Date.now() - order.createdAt) / 60000) : '';
+          return [
+            t.name,
+            t.area,
+            t.seats,
+            status,
+            minutes,
+            order ? (order.total ?? 0) : '',
+          ];
+        }),
+      })),
+    [ordered, orderByTable],
+  );
 
   const stats = useMemo(() => {
     const total = tables.length;
@@ -264,7 +291,7 @@ return (
             aria-label="Filter by area"
             aria-haspopup="listbox"
             aria-expanded={areaDropdownOpen}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
           >
             {areaFilter === 'all' ? 'All areas' : areaFilter}
             <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
@@ -302,7 +329,7 @@ return (
             aria-label="Filter by status"
             aria-haspopup="listbox"
             aria-expanded={statusDropdownOpen}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
           >
             {statusFilter === 'all'
               ? 'All statuses'
@@ -373,7 +400,7 @@ return (
                   <th className="px-3 py-3 text-[12px] font-normal">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-100">
+              <tbody>
                 {ordered.map((t) => (
                   <TableListRow
                     key={t.id}
@@ -606,24 +633,23 @@ function TableGridCard({
 /* ------------------------------ List row ---------------------------------- */
 
 /**
- * Live "how long has this table been occupied" readout. Derived from the held
- * order's `createdAt` epoch and re-rendered every 30s so the floor plan and the
- * ticket never drift apart.
+ * Live "how long has this table been occupied" readout, wearing the same `mm:ss`
+ * timer the Live Orders board uses — which also means the same 1s tick, since
+ * seconds rendered on a 30s heartbeat would sit frozen then jump.
  */
 function OccupiedFor({ since }: { since: number }) {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 30_000);
+    const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  const mins = Math.max(0, Math.floor((now - since) / 60_000));
-  const label = mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h ${mins % 60}m`;
+  const diffSec = Math.max(0, Math.floor((now - since) / 1000));
+  const label = `${Math.floor(diffSec / 60)}:${String(diffSec % 60).padStart(2, '0')}`;
 
   return (
-    <span className="inline-flex items-center justify-center gap-1 text-gray-700">
-      <Clock className="h-3.5 w-3.5 text-gray-400" aria-hidden="true" />
+    <span className="inline-flex items-center justify-center tabular-nums text-gray-700">
       {label}
     </span>
   );
@@ -645,7 +671,7 @@ function TableListRow({
   const occupied = Boolean(order);
 
   return (
-    <tr className="text-center transition-colors hover:bg-gray-50/70 [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0">
+    <tr className="group border-b border-gray-100 text-center transition-colors hover:bg-gray-50">
       <td className="px-3 py-3 text-[12px]">
         <div className="flex items-center justify-center gap-2.5">
           <span className="font-normal text-gray-900">{table.name}</span>

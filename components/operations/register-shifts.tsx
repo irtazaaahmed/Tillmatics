@@ -17,7 +17,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import {
+import { getCurrency,
   usePosOrders,
   usePosShiftDefinitions,
   setShiftDefinitions,
@@ -84,9 +84,9 @@ import {
 /* -------------------------------------------------------------- helpers --- */
 
 const rs = (n: number) =>
-  `Rs ${Math.round(Math.abs(n)).toLocaleString('en-PK')}`;
+  `${getCurrency().symbol} ${Math.round(Math.abs(n)).toLocaleString('en-PK')}`;
 const rsSigned = (n: number) =>
-  `${n < 0 ? '-' : n > 0 ? '+' : ''}Rs ${Math.round(Math.abs(n)).toLocaleString('en-PK')}`;
+  `${n < 0 ? '-' : n > 0 ? '+' : ''}${getCurrency().symbol} ${Math.round(Math.abs(n)).toLocaleString('en-PK')}`;
 
 const timeOf = (ts: number) =>
   new Date(ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
@@ -1091,7 +1091,7 @@ export function OpenShiftDialog({
     [rosterShifts, todayKey],
   );
   const picked = activeStaff.find((s) => s.id === cashier) ?? null;
-  const pickedOnLeave = picked ? isOnPaidLeave(picked.id, todayIso, leave) : false;
+  const pickedOnLeave = picked ? isOnPaidLeave(picked, todayIso, leave) : false;
   const pickedRostered = picked ? rosteredToday.has(picked.id) : false;
   const needsApproval = !!picked && (pickedOnLeave || !pickedRostered);
   const approvers = useMemo(

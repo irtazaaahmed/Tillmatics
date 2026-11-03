@@ -12,6 +12,8 @@
 
 import { useState, useEffect } from 'react';
 import { actorName } from '@/lib/session-store';
+import { logActivity } from '@/lib/audit-store';
+import { getCurrency } from '@/lib/pos-store';
 
 /* ---------------------------------- Types --------------------------------- */
 
@@ -173,7 +175,18 @@ export interface Complaint {
  * that used to be defined here have been removed.
  */
 const SEED_CUSTOMERS: Customer[] = [];
-const SEED_SEGMENTS: Segment[] = [];
+/**
+ * Built-in segments, all editable. `autoSegment` takes the FIRST matching
+ * autoAssign segment, so the recency bands sit ahead of VIP — a big spender who
+ * has not been in for 200 days is a win-back, not a VIP.
+ * Ids are re-issued on restore, so they only need to be distinct within this list.
+ */
+const SEED_SEGMENTS: Segment[] = [
+  { id: 1, name: 'Lost', type: 'Lost', description: 'Not seen for six months', criteria: 'Last order more than 180 days ago', customerCount: 0, totalRevenue: 0, avgOrderValue: 0, color: '#6b7280', autoAssign: true, rules: [{ field: 'lastOrderDate', operator: '>', value: 180 }] },
+  { id: 2, name: 'At Risk', type: 'At Risk', description: 'Going quiet', criteria: 'Last order more than 60 days ago', customerCount: 0, totalRevenue: 0, avgOrderValue: 0, color: '#f59e0b', autoAssign: true, rules: [{ field: 'lastOrderDate', operator: '>', value: 60 }] },
+  { id: 3, name: 'VIP', type: 'VIP', description: 'High lifetime spend', criteria: 'Total spent over Rs 2,000', customerCount: 0, totalRevenue: 0, avgOrderValue: 0, color: '#7c3aed', autoAssign: true, rules: [{ field: 'totalSpent', operator: '>', value: 2000 }] },
+  { id: 4, name: 'New', type: 'New', description: 'Two orders or fewer', criteria: 'Total orders 2 or fewer', customerCount: 0, totalRevenue: 0, avgOrderValue: 0, color: '#10b981', autoAssign: true, rules: [{ field: 'totalOrders', operator: '<=', value: 2 }] },
+];
 const SEED_CREDIT: CreditTransaction[] = [];
 const SEED_FEEDBACK: Feedback[] = [];
 const SEED_COMPLAINTS: Complaint[] = [];
@@ -197,8 +210,35 @@ const STORAGE_KEY = 'bistro_crm_state_v1';
  * purge to run exactly once per device. Same pattern as SHIFT_SEED_KEY in
  * lib/pos-store.ts: a later deliberate deletion is never re-applied on reload.
  */
+/**
+ * Append any built-in segment the saved state does not already have. Runs once
+ * per marker version, so edits and deletions a user makes afterwards survive.
+ */
+function withBuiltinSegments(segments: Segment[]): Segment[] {
+  const have = new Set(segments.map((s) => s.name.trim().toLowerCase()));
+  const missing = SEED_SEGMENTS.filter((s) => !have.has(s.name.trim().toLowerCase()));
+  if (missing.length === 0) return segments;
+  // Re-issue ids above the highest existing one — the seed ids are placeholders
+  // and would otherwise collide with a user's own segments.
+  let nextId = segments.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+  return [...segments, ...missing.map((s) => ({ ...s, id: nextId++ }))];
+}
+
+/**
+ * Append any built-in segment that is missing. Idempotent — safe to call from
+ * the UI repeatedly, and it never touches a segment the user already has.
+ * Returns how many were added.
+ */
+export function restoreBuiltinSegments(): number {
+  const before = state.segments.length;
+  state.segments = withBuiltinSegments(state.segments);
+  const added = state.segments.length - before;
+  if (added > 0) emit();
+  return added;
+}
+
 const SEED_MARKER_KEY = 'bistro_crm_seed';
-const SEED_MARKER_VERSION = 'demo-rows-and-segments-purged';
+const SEED_MARKER_VERSION = 'builtin-segments-appended-v2';
 
 /**
  * Identities that only ever shipped in the deleted demo seed, matched on the
@@ -311,7 +351,8 @@ function loadState(): CrmState {
         complaints: Array.isArray(parsed.complaints) ? parsed.complaints : SEED_COMPLAINTS,
       };
       if (localStorage.getItem(SEED_MARKER_KEY) !== SEED_MARKER_VERSION) {
-        const cleaned = purgeDemoRows(loaded);
+        const purged = purgeDemoRows(loaded);
+        const cleaned = { ...purged, segments: withBuiltinSegments(purged.segments) };
         localStorage.setItem(SEED_MARKER_KEY, SEED_MARKER_VERSION);
         // The marker stops this purge from re-running, so the cleaned blob has
         // to replace the stale one NOW — otherwise the demo rows it just dropped
@@ -333,7 +374,36 @@ function loadState(): CrmState {
   };
 }
 
+/**
+ * 'age' was a short-lived rule field that no longer exists. A saved segment
+ * still referencing it can never match anything, so drop it on every load —
+ * idempotent, and it cannot catch a segment built through the current picker.
+ */
+const RETIRED_RULE_FIELDS = new Set<string>(['age']);
+
+function pruneRetiredRules(segments: Segment[]): Segment[] {
+  return segments.filter((s) => !(s.rules ?? []).some((r) => RETIRED_RULE_FIELDS.has(String(r.field))));
+}
+
+/**
+ * The POS-order sync used to write `Customer ...1922` while every other
+ * auto-name site writes `Customer (...1922)`. Fold the old shape on every load
+ * so one segment cannot show both formats. The avatar is recomputed because it
+ * is derived from the name ('C.' vs 'C(').
+ */
+const PARENLESS_AUTO_NAME = /^Customer \.\.\.(\d+)$/;
+
+function normalizeAutoNames(customers: Customer[]): Customer[] {
+  return customers.map((c) => {
+    const m = PARENLESS_AUTO_NAME.exec(c.name);
+    if (!m) return c;
+    const name = `Customer (...${m[1]})`;
+    return { ...c, name, avatar: getInitials(name) };
+  });
+}
+
 let state: CrmState = loadState();
+state = { ...state, segments: pruneRetiredRules(state.segments), customers: normalizeAutoNames(state.customers) };
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -423,6 +493,9 @@ export function getComplaints(): Complaint[] {
 
 /* -------------------------------- Mutations ------------------------------- */
 
+/** 0 means no cap — the same convention the supplier credit check uses. */
+export const DEFAULT_CREDIT_LIMIT = 0;
+
 export function upsertCustomer(input: Partial<Customer> & { phone: string; name?: string }): Customer {
   const phone = input.phone.trim();
   const existing = findCustomerByPhone(phone);
@@ -466,7 +539,7 @@ export function upsertCustomer(input: Partial<Customer> & { phone: string; name?
     dietaryPreferences: input.dietaryPreferences || [],
     allergies: input.allergies || [],
     creditBalance: input.creditBalance || 0,
-    creditLimit: input.creditLimit ?? 10000,
+    creditLimit: input.creditLimit ?? DEFAULT_CREDIT_LIMIT,
     loyaltyPoints: input.loyaltyPoints || 0,
     referralCount: input.referralCount || 0,
     notes: input.notes || 'Created via POS',
@@ -494,6 +567,7 @@ export function updateCustomer(id: number, patch: Partial<Customer>): Customer |
 }
 
 export function deleteCustomer(id: number) {
+  const gone = state.customers.find((c) => c.id === id);
   state.customers = state.customers.filter((c) => c.id !== id);
   state.creditTransactions = state.creditTransactions.filter((t) => t.customerId !== id);
   // Drop the customer's feedback/complaints too so no tab shows rows for a
@@ -501,6 +575,13 @@ export function deleteCustomer(id: number) {
   state.feedback = state.feedback.filter((f) => f.customerId !== id);
   state.complaints = state.complaints.filter((c) => c.customerId !== id);
   emit();
+  if (gone) {
+    logActivity(
+      'Customer deleted',
+      `${gone.name} · ${gone.phone} · their credit ledger, feedback and complaints went with them`,
+      { module: 'crm', severity: 'critical' },
+    );
+  }
 }
 
 export function addCreditTransaction(input: {
@@ -510,7 +591,7 @@ export function addCreditTransaction(input: {
   description: string;
   orderId?: number | null;
   staffName?: string;
-}): CreditTransaction | undefined {
+}, opts?: { allowOverLimit?: boolean }): CreditTransaction | undefined {
   const customer = state.customers.find((c) => c.id === input.customerId);
   if (!customer) return undefined;
   // Blacklisted customers are blocked from NEW credit (debt), but must still be
@@ -533,7 +614,9 @@ export function addCreditTransaction(input: {
     input.amount;
 
   const newBalance = +(customer.creditBalance + signedDelta).toFixed(2);
-  if (newBalance < -customer.creditLimit) return undefined;
+  // The till is what enforces the limit. A sale already committed as credit must
+  // still write its ledger row, or the order and the balance drift apart.
+  if (!opts?.allowOverLimit && customer.creditLimit > 0 && newBalance < -customer.creditLimit) return undefined;
 
   const nextId = state.creditTransactions.length > 0
     ? Math.max(...state.creditTransactions.map((t) => t.id)) + 1
@@ -552,6 +635,16 @@ export function addCreditTransaction(input: {
   };
 
   state.creditTransactions = [txn, ...state.creditTransactions];
+  // Logged in the shared writer, so every credit movement is covered — including the
+  // ones that arrive through recordCreditUsedOnOrder and the gift-card void.
+  logActivity(
+    'Credit ledger entry',
+    `${customer.name} · ${input.type} · ${input.description} · balance ${newBalance}`,
+    {
+      module: 'crm',
+      severity: input.type === 'Payment Received' || input.type === 'Credit Added' ? 'info' : 'warning',
+    },
+  );
   state.customers = state.customers.map((c) =>
     c.id === customer.id ? { ...c, creditBalance: newBalance } : c,
   );
@@ -586,7 +679,7 @@ export function recordCustomerOrder(order: {
     const suffix = phone.length >= 4 ? phone.slice(-4) : phone;
     const defaultName = (order.customerName && !order.customerName.startsWith('Customer'))
       ? order.customerName.trim()
-      : `Customer ...${suffix}`;
+      : `Customer (...${suffix})`;
     customer = upsertCustomer({
       phone: order.phone || phone,
       name: defaultName,
@@ -770,6 +863,155 @@ function remainingOf(o: FifoOrder): number {
 
 const FIFO_SKIP_STATUSES = new Set(['CANCELLED', 'REVERSED', 'REFUNDED', 'PAID']);
 
+/** One credit-carrying invoice, as the customer drawer's credit table shows it. */
+export interface CreditInvoiceRow {
+  orderNumber: number;
+  status: string;
+  /** What was placed on credit against this bill: still owed + already paid off. */
+  amount: number;
+  /** What is still owed on it right now. */
+  balance: number;
+}
+
+/**
+ * The credit tab is one row per INVOICE rather than per movement, so a payment
+ * updates the line it settled instead of appending another row. `amount` is the
+ * credit originally taken (`remainingOf` plus what has since been paid against it),
+ * `balance` is `remainingOf` — the engine's own definition, never re-derived here.
+ *
+ * A bill only earns a line if credit was ever taken against it, and one later
+ * cancelled, reversed or refunded owes nothing, so those three are skipped. Unlike
+ * the FIFO allocator, a PAID bill is KEPT: showing it as Paid with a zero balance
+ * is the whole point. Newest invoice first.
+ */
+export function creditInvoiceRows(orders: FifoOrder[]): CreditInvoiceRow[] {
+  return orders
+    .filter(
+      (o) =>
+        ((o.credit ?? 0) > 0 || (o.paidCredit ?? 0) > 0) &&
+        !['CANCELLED', 'REVERSED', 'REFUNDED'].includes(o.status),
+    )
+    .map((o) => {
+      const balance = remainingOf(o);
+      return {
+        orderNumber: o.orderNumber,
+        status: o.status,
+        amount: balance + (o.paidCredit ?? 0),
+        balance,
+      };
+    })
+    .sort((a, b) => b.orderNumber - a.orderNumber);
+}
+
+/** One line of the Credit Ledger: a credit-carrying invoice, or a recorded movement
+ *  that belongs to no invoice at all. */
+export interface LedgerLine {
+  key: string;
+  customerId: number;
+  /** `BP-00009` on an invoice line; null on a movement that names no bill. */
+  invoice: string | null;
+  /** Invoice: the live order status. Movement: its credit type. */
+  status: string;
+  /** Invoice: the credit originally taken. Movement: the signed amount. */
+  amount: number;
+  /** Invoice: what is still owed on it. Movement: the account balance after it. */
+  balance: number;
+  /** Only a movement has a note; an invoice line has nothing beyond its status. */
+  description: string | null;
+  /** The bill's own day (epoch ms) or the movement's ISO date — what Period reads. */
+  date: string | number;
+}
+
+/** The order fields the ledger needs. Kept structural so a POS order passes straight
+ *  in without the ledger importing pos-store. */
+interface CreditableOrder {
+  orderNumber: number;
+  status: string;
+  total: number;
+  credit?: number;
+  paidCredit?: number;
+  createdAt?: number;
+  customerPhone?: string;
+  phone?: string;
+  takeawayPhone?: string;
+  dineInPhone?: string;
+  deliveryPhone?: string;
+  customerName?: string;
+}
+
+/** The customer an order belongs to, by the same phone/name tolerance the customer
+ *  drawer uses — numbers are stored both short and full, so either end may match. */
+function customerForOrder(o: CreditableOrder, customers: Customer[]): number | null {
+  const phones = [o.customerPhone, o.phone, o.takeawayPhone, o.dineInPhone, o.deliveryPhone]
+    .map((p) => (p ? normalizePhone(p) : ''))
+    .filter(Boolean);
+  for (const c of customers) {
+    const cNorm = normalizePhone(c.phone);
+    if (cNorm && phones.some((p) => p === cNorm || cNorm.endsWith(p) || p.endsWith(cNorm))) return c.id;
+  }
+  const name = o.customerName?.trim().toLowerCase() ?? '';
+  if (name) {
+    const byName = customers.find((c) => c.name.trim().toLowerCase() === name);
+    if (byName) return byName.id;
+  }
+  return null;
+}
+
+const lineTime = (d: string | number): number =>
+  typeof d === 'number' ? d : new Date(d).getTime() || 0;
+
+/**
+ * The Credit Ledger as the customer drawer's credit tab already reads — one line per
+ * credit-carrying invoice — PLUS every recorded movement that names no invoice at
+ * all (a typed Refund, a manual Credit Added, a prepaid overage), so nothing the
+ * owner records goes invisible.
+ *
+ * A movement that DOES name a bill is dropped: the invoice line already carries that
+ * money, and showing both would count it twice. Bulk settlements store the bills in
+ * the prose and write `orderId: null`, so the text is what is read. Newest line
+ * first, by the bill's own day or the movement's date.
+ */
+export function creditLedgerLines(
+  orders: CreditableOrder[],
+  customers: Customer[],
+  transactions: CreditTransaction[],
+): LedgerLine[] {
+  const byNumber = new Map(orders.map((o) => [o.orderNumber, o]));
+  const lines: LedgerLine[] = [];
+
+  for (const row of creditInvoiceRows(orders)) {
+    const order = byNumber.get(row.orderNumber);
+    const customerId = order ? customerForOrder(order, customers) : null;
+    if (!order || customerId === null) continue;
+    lines.push({
+      key: `i${row.orderNumber}`,
+      customerId,
+      invoice: `BP-${String(row.orderNumber).padStart(5, '0')}`,
+      status: row.status,
+      amount: row.amount,
+      balance: row.balance,
+      description: null,
+      date: order.createdAt ?? 0,
+    });
+  }
+
+  for (const t of transactions) {
+    if (t.orderId !== null || /#\d+/.test(t.description)) continue;
+    lines.push({
+      key: `t${t.id}`,
+      customerId: t.customerId,
+      invoice: null,
+      status: t.type,
+      amount: t.amount,
+      balance: t.balanceAfter,
+      description: t.description,
+      date: t.date,
+    });
+  }
+
+  return lines.sort((a, b) => lineTime(b.date) - lineTime(a.date));
+}
+
 /**
  * Distribute a payment across a customer's outstanding credited orders,
  * oldest-first. Returns the mutated orders array plus a breakdown the caller
@@ -878,7 +1120,7 @@ export function settleCustomerBill<T extends FifoOrder>(input: {
   const { customerId, orders, amount, staffName = actorName(), description } = input;
   const customer = state.customers.find((c) => c.id === customerId);
   const phone = customer ? normalizePhone(customer.phone) : '';
-  const rs = (n: number) => `Rs ${n.toLocaleString('en-US')}`;
+  const rs = (n: number) => `${getCurrency().symbol} ${n.toLocaleString('en-US')}`;
 
   if (phone && amount > 0) {
     const result = allocatePaymentToFifo(orders, phone, amount);
@@ -943,15 +1185,6 @@ export function recordCreditUsedOnOrder(
   staffName: string = actorName(),
 ): CreditTransaction | undefined {
   if (amount <= 0) return undefined;
-  const customer = state.customers.find((c) => c.id === customerId);
-  // ponytail: the credit limit is auto-raised to fit order-credit conversions.
-  // Deliberate: rejecting here would flip orders to CREDITED with no ledger row
-  // (balance/order drift), which is worse than a soft limit. Bounded: raises
-  // only high enough to fit `amount`, floor 10000. Upgrade path: manager
-  // approval prompt before raising.
-  if (customer && customer.creditLimit < Math.abs(customer.creditBalance) + amount) {
-    customer.creditLimit = Math.max(customer.creditLimit, Math.abs(customer.creditBalance) + amount, 10000);
-  }
   return addCreditTransaction({
     customerId,
     type: 'Credit Used',
@@ -959,7 +1192,7 @@ export function recordCreditUsedOnOrder(
     description: `Order #${orderNumber} credited`,
     orderId: orderNumber,
     staffName,
-  });
+  }, { allowOverLimit: true });
 }
 
 /* -------------------------------- React Hooks ----------------------------- */

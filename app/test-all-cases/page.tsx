@@ -3,6 +3,7 @@
 import React from 'react';
 import { ReceiptPaymentDisplay } from '@/components/cashier/ReceiptPaymentDisplay';
 import { dummyOrders } from '@/lib/dummyOrders';
+import { getCurrency } from '@/lib/pos-store';
 
 export default function TestAllCasesPage() {
   const caseNames = [
@@ -39,11 +40,11 @@ export default function TestAllCasesPage() {
 
               <div className="mb-4 p-2 bg-blue-50 rounded text-sm text-gray-700">
                 <p>
-                  Total: <span className="font-semibold">Rs {order.total.toFixed(2)}</span>
+                  Total: <span className="font-semibold">{getCurrency().symbol} {order.total.toFixed(2)}</span>
                 </p>
                 <p>
                   Amount Received:{' '}
-                  <span className="font-semibold">Rs {(order.amountReceived || 0).toFixed(2)}</span>
+                  <span className="font-semibold">{getCurrency().symbol} {(order.amountReceived || 0).toFixed(2)}</span>
                 </p>
               </div>
 

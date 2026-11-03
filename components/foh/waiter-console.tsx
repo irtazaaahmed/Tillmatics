@@ -17,6 +17,7 @@
  */
 
 import { useMemo, useState } from 'react';
+import { getCurrency } from '@/lib/pos-store';
 import {
   Search,
   Phone,
@@ -335,7 +336,7 @@ function initials(name: string) {
 }
 
 function rupees(n: number) {
-  return 'Rs ' + n.toLocaleString('en-PK');
+  return getCurrency().symbol + ' ' + n.toLocaleString('en-PK');
 }
 
 /**
@@ -852,7 +853,7 @@ function TopBar({
     { id: 'clocked_out', label: 'Clocked Out', count: statusCounts.clocked_out },
   ];
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5">
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
       {/* Search */}
       <div className="relative w-full max-w-[220px]">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
@@ -1340,9 +1341,9 @@ function WaiterDetail({
 
         <Section id="history" title="Order History" open={openSections.includes('history')} onToggle={onToggle}>
           <ul className="space-y-1.5 text-[11px] text-gray-600">
-            <li className="flex justify-between"><span>#T4 · Main Hall</span><span className="text-gray-400">paid · Rs 3,320</span></li>
-            <li className="flex justify-between"><span>#T3 · Main Hall</span><span className="text-gray-400">paid · Rs 1,800</span></li>
-            <li className="flex justify-between"><span>#P2 · Terrace</span><span className="text-gray-400">paid · Rs 2,720</span></li>
+            <li className="flex justify-between"><span>#T4 · Main Hall</span><span className="text-gray-400">paid · {getCurrency().symbol} 3,320</span></li>
+            <li className="flex justify-between"><span>#T3 · Main Hall</span><span className="text-gray-400">paid · {getCurrency().symbol} 1,800</span></li>
+            <li className="flex justify-between"><span>#P2 · Terrace</span><span className="text-gray-400">paid · {getCurrency().symbol} 2,720</span></li>
           </ul>
         </Section>
 

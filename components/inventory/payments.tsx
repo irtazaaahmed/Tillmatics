@@ -9,7 +9,7 @@
 // balances, alerts, and the ledger are all derived from receiving logs,
 // supplier-linked expenses, and payments.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Wallet,
   TriangleAlert,
@@ -19,6 +19,8 @@ import {
   Banknote,
   ArrowDownRight,
   ArrowUpRight,
+  Search,
+  Undo2,
 } from 'lucide-react';
 import {
   useSuppliers,
@@ -30,18 +32,23 @@ import {
   computeSupplierBalance,
   computeReceiptSettlements,
   recordSupplierPayment,
+  deleteSupplierPayment,
+  isPaymentLocked,
   receiptPayable,
   type Supplier,
+  type SupplierPayment,
   type PaymentMethod,
   type SupplierAlert,
 } from '@/lib/inventory-store';
 import {
   Badge,
   Button,
+  IconButton,
   Card,
   Drawer,
   EmptyPanel,
   FieldLabel,
+  FilterSelect,
   ActionCell,
   ActionHeaderLabel,
   ActionIconBtn,
@@ -51,7 +58,6 @@ import {
   Textarea,
   money,
   moneyExact,
-  useToast,
 } from '@/components/inventory/inventory-ui';
 import { StatCard } from '@/components/reports/report-ui';
 
@@ -63,6 +69,19 @@ const ALERT_TONE: Record<SupplierAlert['kind'], { badge: string; icon: typeof Cl
   'near-limit': { badge: 'bg-amber-100 text-amber-700', icon: TriangleAlert, label: 'Near limit' },
 };
 
+/**
+ * Detached status filter, matching the Suppliers toolbar — a native <select> is
+ * painted by the operating system, which is why every other Inventory tab avoids one.
+ */
+const STATUS_OPTIONS = [
+  { key: 'all', label: 'All Suppliers' },
+  { key: 'outstanding', label: 'With Outstanding' },
+  { key: 'settled', label: 'Settled' },
+  { key: 'overdue', label: 'Overdue' },
+  { key: 'limit', label: 'Near / Over Limit' },
+];
+
+
 export default function PaymentsCredit() {
   const suppliers = useSuppliers();
   const expenses = useExpenses();
@@ -71,6 +90,20 @@ export default function PaymentsCredit() {
 
   const [pay, setPay] = useState<Supplier | null>(null);
   const [ledger, setLedger] = useState<Supplier | null>(null);
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('all');
+  // The payment just recorded, so the screen can confirm it inline — there is no
+  // toast surface inside the admin panel, and `useToast()` is a silent no-op here.
+  const [last, setLast] = useState<SupplierPayment | null>(null);
+  // Re-render on the undo window's own clock so the button retires itself with a
+  // reason instead of sitting there doing nothing.
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!last) return;
+    const id = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(id);
+  }, [last]);
 
   const rows = useMemo(
     () =>
@@ -79,6 +112,41 @@ export default function PaymentsCredit() {
         .sort((a, b) => b.bal.outstanding - a.bal.outstanding),
     [suppliers, expenses, payments],
   );
+
+  const overdueIds = useMemo(
+    () => new Set(alerts.filter((a) => a.kind === 'overdue').map((a) => a.supplierId)),
+    [alerts],
+  );
+  const limitIds = useMemo(
+    () =>
+      new Set(
+        alerts
+          .filter((a) => a.kind === 'near-limit' || a.kind === 'over-limit')
+          .map((a) => a.supplierId),
+      ),
+    [alerts],
+  );
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return rows.filter(({ s, bal }) => {
+      if (q && !s.name.toLowerCase().includes(q)) return false;
+      if (status === 'outstanding') return bal.outstanding > 0;
+      if (status === 'settled') return bal.outstanding <= 0;
+      if (status === 'overdue') return overdueIds.has(s.id);
+      if (status === 'limit') return limitIds.has(s.id);
+      return true;
+    });
+  }, [rows, query, status, overdueIds, limitIds]);
+
+  const lastSupplier = last ? suppliers.find((s) => s.id === last.supplierId) : undefined;
+  const lastLocked = last ? isPaymentLocked(last, now) : false;
+
+  const undoLast = () => {
+    if (!last) return;
+    deleteSupplierPayment(last.id);
+    setLast(null);
+  };
 
   const summary = useMemo(() => {
     const outstanding = rows.reduce((t, r) => t + r.bal.outstanding, 0);
@@ -95,7 +163,7 @@ export default function PaymentsCredit() {
   }, [rows, payments, alerts, suppliers, expenses]);
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex h-full flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
       <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
         <StatCard label="Total Payable" value={money(summary.outstanding)} delta="" positive hint="Owed across suppliers" icon={Wallet} />
@@ -104,6 +172,55 @@ export default function PaymentsCredit() {
         <StatCard label="Total Paid" value={money(summary.paid)} delta="" positive hint="Recorded payments" icon={Banknote} />
       </div>
       </div>
+
+      {/* Toolbar — the same card the Suppliers and Stock Levels screens use: search
+          flexing on the left, the status filter beside it. */}
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search supplier..."
+            aria-label="Search supplier"
+            className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+        <FilterSelect
+          value={status}
+          onChange={setStatus}
+          options={STATUS_OPTIONS}
+          ariaLabel="Filter suppliers by status"
+        />
+        <span className="ml-auto text-[12px] text-gray-500">
+          {visible.length} of {rows.length} supplier{rows.length === 1 ? '' : 's'}
+        </span>
+      </div>
+
+      {/* Inline confirmation — the admin panel mounts no toast surface, so this is
+          the feedback, and it carries the undo while the store's window is open. */}
+      {last && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white px-3 py-2.5 shadow-sm">
+          <Banknote className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+          <p className="min-w-0 flex-1 text-[13px] text-gray-700">
+            Paid <span className="font-semibold tabular-nums text-gray-900">{money(last.amount)}</span>
+            {' · '}
+            {lastSupplier?.name ?? 'supplier'}
+            {' · '}
+            <span className="tabular-nums text-gray-500">{last.method}</span>
+            {last.reference && <> · <span className="font-mono text-gray-500">{last.reference}</span></>}
+          </p>
+          {lastLocked ? (
+            <span className="text-[12px] text-gray-400">Locked after 5 minutes</span>
+          ) : (
+            <Button variant="secondary" onClick={undoLast}>
+              <Undo2 className="h-3.5 w-3.5" />
+              Undo
+            </Button>
+          )}
+        </div>
+      )}
 
       {alerts.length > 0 && (
         <Card className="p-4">
@@ -136,8 +253,8 @@ export default function PaymentsCredit() {
         </Card>
       )}
 
-      <Card className="overflow-hidden">
-        <div className="inv-no-scrollbar overflow-x-auto">
+      <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-x-auto overflow-y-auto">
           <table className="w-full min-w-[920px] table-fixed border-collapse text-sm">
             <colgroup>
               {[160, 110, 110, 240, 200, 100].map((w, i) => (
@@ -145,14 +262,16 @@ export default function PaymentsCredit() {
               ))}
             </colgroup>
             <thead>
-              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[13px] text-white/90 shadow-sm">
+              {/* Sticky, so the columns stay labelled while the payable list scrolls
+                  inside the bounded panel. */}
+              <tr className="sticky top-0 z-10 border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[13px] text-white/90 shadow-sm">
                 {['Supplier', 'Terms', 'Credit Limit', 'Budget · Given vs Left', 'Utilization', ''].map((h) => (
                   <th key={h} className="text-[11px] whitespace-nowrap px-3 py-3 font-normal">{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {rows.map(({ s, bal }) => {
+              {visible.map(({ s, bal }) => {
                 const hasLimit = s.creditLimit > 0;
                 const util = hasLimit ? bal.outstanding / s.creditLimit : 0;
                 const over = hasLimit && bal.outstanding > s.creditLimit;
@@ -204,10 +323,11 @@ export default function PaymentsCredit() {
             </tbody>
           </table>
         </div>
-        {rows.length === 0 && <EmptyPanel icon={Wallet} title="No suppliers yet" />}
+        {rows.length === 0 && <EmptyPanel icon={Wallet} title="No suppliers yet" hint="A supplier appears here as soon as one is saved on the Suppliers tab." />}
+        {rows.length > 0 && visible.length === 0 && <EmptyPanel icon={Search} title="No suppliers match your filters" />}
       </Card>
 
-      {pay && <RecordPaymentModal supplier={pay} onClose={() => setPay(null)} />}
+      {pay && <RecordPaymentModal supplier={pay} onClose={() => setPay(null)} onRecorded={setLast} />}
       {ledger && <LedgerDrawer supplier={ledger} onClose={() => setLedger(null)} onPay={() => { setPay(ledger); setLedger(null); }} />}
     </div>
   );
@@ -215,8 +335,16 @@ export default function PaymentsCredit() {
 
 /* ---------------------------- Record payment ------------------------------ */
 
-function RecordPaymentModal({ supplier, onClose }: { supplier: Supplier; onClose: () => void }) {
-  const toast = useToast();
+function RecordPaymentModal({
+  supplier,
+  onClose,
+  onRecorded,
+}: {
+  supplier: Supplier;
+  onClose: () => void;
+  /** Handed back so the screen can confirm it inline and offer undo. */
+  onRecorded: (payment: SupplierPayment) => void;
+}) {
   const suppliers = useSuppliers();
   const expenses = useExpenses();
   const payments = useSupplierPayments();
@@ -236,8 +364,8 @@ function RecordPaymentModal({ supplier, onClose }: { supplier: Supplier; onClose
 
   const save = () => {
     if (invalid) return;
-    recordSupplierPayment({ supplierId: supplier.id, amount, method, reference, notes, date, linkedReceiptIds: linked });
-    toast.push(`Payment of ${money(amount)} recorded`);
+    const recorded = recordSupplierPayment({ supplierId: supplier.id, amount, method, reference, notes, date, linkedReceiptIds: linked });
+    onRecorded(recorded);
     onClose();
   };
 
@@ -316,6 +444,13 @@ function LedgerDrawer({ supplier, onClose, onPay }: { supplier: Supplier; onClos
   const payments = useSupplierPayments();
   const receipts = useReceipts();
   const bal = computeSupplierBalance(suppliers, expenses, payments, supplier.id);
+  // Ticks so an undo button retires itself the moment the store's 5-minute window
+  // closes, rather than sitting there accepting a click that does nothing.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(id);
+  }, []);
 
   const totals = useMemo(() => {
     const debit = ledger.reduce((t, e) => t + e.debit, 0);
@@ -433,6 +568,7 @@ function LedgerDrawer({ supplier, onClose, onPay }: { supplier: Supplier; onClos
                     <th className="text-[11px] px-2.5 py-2 text-right font-normal">Debit</th>
                     <th className="text-[11px] px-2.5 py-2 text-right font-normal">Credit</th>
                     <th className="text-[11px] px-2.5 py-2 text-right font-normal">Balance</th>
+                    <th className="text-[11px] w-10 px-2.5 py-2 font-normal" aria-label="Row actions" />
                   </tr>
                 </thead>
                 <tbody>
@@ -453,6 +589,30 @@ function LedgerDrawer({ supplier, onClose, onPay }: { supplier: Supplier; onClos
                       <td className="text-[13px] font-normal px-2.5 py-2 text-right tabular-nums text-gray-700">{e.debit > 0 ? money(e.debit) : ''}</td>
                       <td className="text-[13px] font-normal px-2.5 py-2 text-right tabular-nums text-emerald-600">{e.credit > 0 ? money(e.credit) : ''}</td>
                       <td className="text-[13px] font-normal px-2.5 py-2 text-right tabular-nums text-gray-900">{moneyExact(e.balanceAfter)}</td>
+                      <td className="px-2.5 py-2 text-right">
+                        {(() => {
+                          if (e.type !== 'Payment') return null;
+                          const pid = Number(e.id.replace(/^pay-/, ''));
+                          const p = payments.find((x) => x.id === pid);
+                          if (!p) return null;
+                          if (isPaymentLocked(p, now)) {
+                            return (
+                              <span className="text-[11px] text-gray-300" title="A payment locks 5 minutes after it is recorded">
+                                Locked
+                              </span>
+                            );
+                          }
+                          return (
+                            <ActionIconBtn
+                              label="Undo this payment"
+                              tone="danger"
+                              onClick={() => deleteSupplierPayment(pid)}
+                            >
+                              <Undo2 className="h-3.5 w-3.5" />
+                            </ActionIconBtn>
+                          );
+                        })()}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

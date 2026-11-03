@@ -17,7 +17,8 @@ import {
   getCurrentActor,
   type InventoryPermission,
 } from '@/lib/inventory-permissions';
-import { setNotifications, type PosNotification } from '@/lib/pos-store';
+import { getCurrency, setNotifications, type PosNotification } from '@/lib/pos-store';
+import { logActivity } from '@/lib/audit-store';
 import { actorName } from '@/lib/session-store';
 import { formatCurrency } from '@/lib/payment-logic';
 
@@ -1460,20 +1461,9 @@ function seedReceipts(): ReceivingLog[] {
 }
 
 function seedSupplierPayments(): SupplierPayment[] {
-  return [
-    { id: 1, supplierId: 1, amount: 20000, method: 'Bank Transfer', date: '2026-08-05', reference: 'TXN-88213', linkedReceiptIds: [], notes: 'Part payment against outstanding' },
-  ];
-}
-
-function seedExpenses(): Expense[] {
-  return [
-    { id: 1, date: '2026-08-01', category: 'Rent', description: 'Monthly outlet rent', amount: 350000, paymentMethod: 'Bank Transfer', approvedBy: 'Manager', vendor: 'City Plaza Estates', supplierId: null, status: 'Paid' },
-    { id: 2, date: '2026-08-03', category: 'Utilities', description: 'Electricity bill (July)', amount: 84500, paymentMethod: 'Bank Transfer', approvedBy: 'Manager', vendor: 'K-Electric', supplierId: null, status: 'Paid' },
-    { id: 3, date: '2026-08-04', category: 'Supplies', description: 'Kitchen consumables', amount: 12300, paymentMethod: 'Cash', approvedBy: 'Chef', vendor: 'Metro Dry Goods', supplierId: 3, status: 'Pending' },
-    { id: 4, date: '2026-08-05', category: 'Maintenance', description: 'AC servicing', amount: 9500, paymentMethod: 'Cash', approvedBy: 'Manager', vendor: 'CoolTech Services', supplierId: null, status: 'Paid' },
-    { id: 5, date: '2026-08-06', category: 'Marketing', description: 'Social media ads', amount: 25000, paymentMethod: 'Card', approvedBy: 'Owner', vendor: 'Meta Ads', supplierId: null, status: 'Pending' },
-    { id: 6, date: '2026-08-07', category: 'Insurance', description: 'Premises insurance', amount: 18000, paymentMethod: 'Bank Transfer', approvedBy: 'Owner', vendor: 'EFU General', supplierId: null, status: 'Paid' },
-  ];
+  // Nothing is invented here: a payment the owner did not record must not show up
+  // as vendor cash on the Financials screen.
+  return [];
 }
 
 function seedWastage(): WastageLog[] {
@@ -1854,16 +1844,99 @@ function buildInitialState(): InventoryState {
 
 let state: InventoryState = buildInitialState();
 
+const listeners = new Set<() => void>();
+
+/* ------------------------------- Persistence -------------------------------
+ *
+ * This module used to be memory-only: every write — a supplier payment included —
+ * lived until the page reloaded. It now follows the same contract as `pos-store`
+ * and `crm-store`: hydrate once from one key, persist on every notify, and mirror
+ * writes made in another tab through the `storage` event.
+ *
+ * `pos:inventory-state-v1` exists in some browsers but nothing in this tree writes
+ * it, so its shape is unknown; this store deliberately uses v2 rather than hydrating
+ * a blob it cannot validate.
+ */
+const INVENTORY_STATE_KEY = 'pos:inventory-state-v2';
+
+/** True only while applying another tab's write, so the echo is not re-persisted. */
+let applyingRemote = false;
+
+function persistState() {
+  if (typeof window === 'undefined' || applyingRemote) return;
+  try {
+    window.localStorage.setItem(INVENTORY_STATE_KEY, JSON.stringify(state));
+  } catch {
+    /* quota or private mode — the tab keeps working from memory */
+  }
+}
+
+/**
+ * Stored blobs are merged key by key rather than replacing the state, so a
+ * collection added to the module after a device last saved keeps its built-in
+ * default instead of hydrating to `undefined` and throwing on first read.
+ */
+function mergeStored(parsed: Record<string, unknown>) {
+  const merged: InventoryState = { ...state };
+  for (const key of Object.keys(merged) as (keyof InventoryState)[]) {
+    const value = parsed[key as string];
+    if (value !== undefined) Object.assign(merged, { [key]: value });
+  }
+  state = merged;
+}
+
+function onRemoteWrite(e: StorageEvent) {
+  if (e.key !== INVENTORY_STATE_KEY || !e.newValue) return;
+  try {
+    const parsed = JSON.parse(e.newValue);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    mergeStored(parsed);
+    applyingRemote = true;
+    try {
+      listeners.forEach((l) => l());
+    } finally {
+      applyingRemote = false;
+    }
+  } catch {
+    /* ignore a malformed cross-tab payload */
+  }
+}
+
+function hydrateState() {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(INVENTORY_STATE_KEY);
+    if (!raw) {
+      // First run on this device: write the built-in state so it becomes the
+      // managed copy every Inventory tab edits from now on.
+      persistState();
+    } else {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) mergeStored(parsed);
+    }
+  } catch {
+    /* malformed storage — keep the built-in state rather than blanking the module */
+  }
+  window.addEventListener('storage', onRemoteWrite);
+}
+
+hydrateState();
+
 // Rule 13: every item's displayed balance is derived from its batch ledger.
 // Recompute the full breakdown (onHand / reserved / allocated / quarantined /
-// available / value) once at startup so seeded encumbrances are reflected
-// before any receipt or correction runs. `recalcItemBalance` is hoisted.
+// available / value) once at startup — AFTER hydration, so what is shown is the
+// stored ledger, not the seed it replaced — and before any receipt or correction
+// runs. `recalcItemBalance` is hoisted.
 state.items.forEach((i) => recalcItemBalance(i.id));
 
-const listeners = new Set<() => void>();
+// Statuses are recalculated, so the shortage feed can now be brought in line with
+// them — every item already Low / Out of Stock gets its alert, not only the ones
+// that cross while somebody is watching.
+syncStockAlerts();
 
 function emit() {
   state = { ...state };
+  persistState();
   listeners.forEach((l) => l());
 }
 
@@ -2064,6 +2137,13 @@ export function adjustStock(
     },
     ...state.movements,
   ];
+  // The quantity that actually moved, matching the movement row above — a reason
+  // string alone would not let anyone reconstruct the balance.
+  logActivity(
+    'Stock adjusted',
+    `${item.name} · ${actualDelta > 0 ? '+' : ''}${actualDelta} · ${type} · ${reason}`,
+    { module: 'inventory', severity: 'warning' },
+  );
   recordInventoryTransaction({
     itemId,
     type: qtyChange >= 0 ? 'STOCK_ADJUSTMENT_IN' : 'STOCK_ADJUSTMENT_OUT',
@@ -2158,12 +2238,32 @@ function ensureOpeningBatch(itemId: number) {
  * Never mutates the item's displayed total without going through the batches.
  * Returns the updated item (or undefined if the item is gone).
  */
+/** One alert per item + status, so the crossing path and the startup backfill
+    below can never raise the same shortage twice. */
+function stockAlertId(item: InventoryItem): string {
+  return `stock-${item.id}-${item.status === 'Out of Stock' ? 'out' : 'low'}`;
+}
+
+function buildStockAlert(item: InventoryItem): PosNotification {
+  const outOfStock = item.status === 'Out of Stock';
+  return {
+    id: stockAlertId(item),
+    type: outOfStock ? 'reorder-out' : 'reorder-low',
+    title: outOfStock ? `Out of stock: ${item.name}` : `Low stock: ${item.name}`,
+    message: outOfStock
+      ? `${item.name} has run out. Reorder level is ${item.reorderPoint} ${item.unit} — raise a purchase order.`
+      : `${item.name} has dropped to ${item.available} ${item.unit}, at or below its reorder level of ${item.reorderPoint} ${item.unit}. Time to reorder.`,
+    timestamp: Date.now(),
+    read: false,
+  };
+}
+
 /**
  * Push a "time to reorder" notification into the shared notifications feed the
  * moment an item crosses its reorder level on the way DOWN — i.e. it was
  * healthy (In Stock) and has now fallen to Low Stock or Out of Stock. This is
- * purely a notification: it changes no stock, raises no PO, and is scoped to
- * the alert feed only. Firing strictly on the downward crossing means it never
+ * purely a notification: it changes no stock, raises no PO, and is scoped to the
+ * alert feed only. Firing strictly on the downward crossing means it never
  * repeats while the item sits at a low level, and never fires during startup /
  * reset recalcs (where the status doesn't actually change).
  */
@@ -2175,21 +2275,29 @@ function notifyReorderCrossing(
   const wasHealthy = prev.status !== 'Low Stock' && prev.status !== 'Out of Stock';
   const nowNeedsReorder = next.status === 'Low Stock' || next.status === 'Out of Stock';
   if (!wasHealthy || !nowNeedsReorder) return;
-  // Items with no reorder discipline at all (reorderPoint 0 and still on hand)
-  // shouldn't nag; the crossing above already guarantees a real shortage.
-  const outOfStock = next.status === 'Out of Stock';
-  const qtyLabel = `${next.available} ${next.unit}`;
-  const notification: PosNotification = {
-    id: `reorder-${next.id}-${Date.now()}`,
-    type: outOfStock ? 'reorder-out' : 'reorder-low',
-    title: outOfStock ? `Out of stock: ${next.name}` : `Reorder: ${next.name}`,
-    message: outOfStock
-      ? `${next.name} has run out. Reorder level is ${next.reorderPoint} ${next.unit} — raise a purchase order.`
-      : `${next.name} has dropped to ${qtyLabel}, at or below its reorder level of ${next.reorderPoint} ${next.unit}. Time to reorder.`,
-    timestamp: Date.now(),
-    read: false,
-  };
-  setNotifications((prevList) => [notification, ...prevList]);
+  const notification = buildStockAlert(next);
+  setNotifications((prevList) =>
+    prevList.some((n) => n.id === notification.id) ? prevList : [notification, ...prevList],
+  );
+}
+
+/**
+ * The crossing notifier only fires for items that fall while the app is open, so a
+ * till sitting on a shortage it inherited shows nothing in the Notifications tab.
+ * Raise one alert per item that is Low Stock or Out of Stock right now — the ids are
+ * stable, so a reload never duplicates them and the feed matches the Inventory screen.
+ */
+function syncStockAlerts(): void {
+  if (typeof window === 'undefined') return;
+  const short = state.items.filter(
+    (i) => i.status === 'Low Stock' || i.status === 'Out of Stock',
+  );
+  if (short.length === 0) return;
+  setNotifications((prev) => {
+    const have = new Set(prev.map((n) => n.id));
+    const added = short.map(buildStockAlert).filter((a) => !have.has(a.id));
+    return added.length === 0 ? prev : [...added, ...prev];
+  });
 }
 
 export function recalcItemBalance(itemId: number): InventoryItem | undefined {
@@ -3343,15 +3451,23 @@ export function recordSupplierPayment(input: RecordPaymentInput): SupplierPaymen
  * and per-line Paid/Balance are all derived on read, so removing the record
  * instantly restores the outstanding amount everywhere with zero drift.
  */
+/** How long a generated payment receipt stays undoable. */
+export const PAYMENT_UNDO_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * A receipt locks 5 minutes after it is generated and can no longer be removed.
+ * Missing `createdAt` (historical records) counts as already locked. Owned here so
+ * the UI can say *why* undo is gone instead of calling `deleteSupplierPayment` into
+ * a silent no-op.
+ */
+export function isPaymentLocked(p: Pick<SupplierPayment, 'createdAt'>, now = Date.now()): boolean {
+  const created = p.createdAt ? Date.parse(p.createdAt) : NaN;
+  return !Number.isFinite(created) || now - created > PAYMENT_UNDO_WINDOW_MS;
+}
+
 export function deleteSupplierPayment(id: number) {
   const target = state.payments.find((p) => p.id === id);
-  // A receipt locks 5 minutes after it is generated and can no longer be
-  // removed. Missing createdAt (historical records) counts as already locked.
-  if (target) {
-    const created = target.createdAt ? Date.parse(target.createdAt) : NaN;
-    const locked = !Number.isFinite(created) || Date.now() - created > 5 * 60 * 1000;
-    if (locked) return;
-  }
+  if (target && isPaymentLocked(target)) return;
   state.payments = state.payments.filter((p) => p.id !== id);
   emit();
 }
@@ -5039,7 +5155,7 @@ interface WastageInput {
       reason: `Supplier claim for ${input.reason.toLowerCase()}`,
       supplierId: claim.supplierId,
       userId: input.reportedBy,
-      notes: `Credited Rs ${claim.amount} against supplier payable`,
+      notes: `Credited ${getCurrency().symbol} ${claim.amount} against supplier payable`,
       sourceKey: `wastage-claim:${wastageId}`,
     });
   }
@@ -5102,7 +5218,7 @@ export function deleteWastage(id: number) {
       reason: 'Reversed supplier claim',
       supplierId: log.claim.supplierId,
       userId: log.reportedBy,
-      notes: `Restored Rs ${log.claim.amount} to supplier payable`,
+      notes: `Restored ${getCurrency().symbol} ${log.claim.amount} to supplier payable`,
       sourceKey: `wastage-claim-reversal:${log.id}`,
     });
   }
@@ -5470,6 +5586,10 @@ export function cancelStockCount(id: number) {
   const count = state.stockCounts.find((c) => c.id === id);
   if (!count || count.status === 'Approved' || count.status === 'Cancelled') return;
   state.stockCounts = state.stockCounts.map((c) => (c.id === id ? { ...c, status: 'Cancelled' } : c));
+  logActivity('Stock count cancelled', `Count #${count.id} · was ${count.status}`, {
+    module: 'inventory',
+    severity: 'warning',
+  });
   emit();
 }
 
@@ -5975,6 +6095,10 @@ export function cancelStockTransfer(id: number) {
   state.transfers = state.transfers.map((x) =>
     x.id === id ? { ...x, status: 'Cancelled', cancelledAt: new Date().toISOString() } : x,
   );
+  logActivity('Stock transfer cancelled', `Transfer #${t.id} · was ${t.status}`, {
+    module: 'inventory',
+    severity: 'warning',
+  });
   emit();
 }
 
@@ -6381,6 +6505,10 @@ function useStore<T>(selector: (s: InventoryState) => T): T {
 }
 
 export const useInventoryItems = () => useStore((s) => s.items);
+/** Whole-state snapshot: re-renders on every inventory write. For consumers that
+ *  derive from more than one collection (the till's sale guard reads recipes AND
+ *  stock) and so cannot list a dependency per collection. */
+export const useInventoryState = () => useStore((s) => s);
 export const useSuppliers = () => useStore((s) => s.suppliers);
 export const usePurchaseOrders = () => useStore((s) => s.purchaseOrders);
 export const useReceipts = () => useStore((s) => s.receipts);

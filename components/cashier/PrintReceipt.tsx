@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { getCurrency } from '@/lib/pos-store';
 
 interface ReceiptItem {
   name: string;
@@ -179,8 +180,8 @@ export default function PrintReceipt({ data, isOpen, onClose, categoryConfig }: 
           '<div class="item-row">' +
             '<div class="item-name">' + it.name + '</div>' +
             '<div class="item-detail">' +
-              '<span>' + it.quantity + ' x Rs ' + it.price.toFixed(2) + '</span>' +
-              '<span class="item-total">Rs ' + lineTotal.toFixed(2) + '</span>' +
+              '<span>' + it.quantity + ' x ' + getCurrency().symbol + ' ' + it.price.toFixed(2) + '</span>' +
+              '<span class="item-total">' + getCurrency().symbol + ' ' + lineTotal.toFixed(2) + '</span>' +
             '</div>' +
             (it.notes ? '<div class="note"> > ' + it.notes + '</div>' : '') +
           '</div>'
@@ -189,18 +190,18 @@ export default function PrintReceipt({ data, isOpen, onClose, categoryConfig }: 
       .join('');
 
     const discountRow = data.discount
-      ? '<div class="row"><span>Discount (' + (data.discount.type === 'percentage' ? data.discount.value + '%' : 'Rs' + data.discount.value) + ')</span><span>-Rs ' + data.discount.amount.toFixed(2) + '</span></div>'
+      ? '<div class="row"><span>Discount (' + (data.discount.type === 'percentage' ? data.discount.value + '%' : getCurrency().symbol + data.discount.value) + ')</span><span>-' + getCurrency().symbol + ' ' + data.discount.amount.toFixed(2) + '</span></div>'
       : '';
     const taxRow = data.tax
-      ? '<div class="row"><span>' + data.tax.name + ' (' + data.tax.rate + '%)</span><span>Rs ' + data.tax.amount.toFixed(2) + '</span></div>'
-      : '<div class="row"><span>GST (0%)</span><span>Rs 0</span></div>';
+      ? '<div class="row"><span>' + data.tax.name + ' (' + data.tax.rate + '%)</span><span>' + getCurrency().symbol + ' ' + data.tax.amount.toFixed(2) + '</span></div>'
+      : '<div class="row"><span>GST (0%)</span><span>' + getCurrency().symbol + ' 0</span></div>';
 
     const paymentRows = [
-      data.cash > 0 ? '<div class="row"><span>Cash</span><span>Rs ' + data.cash.toFixed(2) + '</span></div>' : '',
-      data.card > 0 ? '<div class="row"><span>Card</span><span>Rs ' + data.card.toFixed(2) + '</span></div>' : '',
-      data.online > 0 ? '<div class="row"><span>Online</span><span>Rs ' + data.online.toFixed(2) + '</span></div>' : '',
-      data.credit > 0 ? '<div class="row"><span>Credit</span><span>Rs ' + data.credit.toFixed(2) + '</span></div>' : '',
-      data.change > 0 ? '<div class="row"><span>Change</span><span>Rs ' + data.change.toFixed(2) + '</span></div>' : '',
+      data.cash > 0 ? '<div class="row"><span>Cash</span><span>' + getCurrency().symbol + ' ' + data.cash.toFixed(2) + '</span></div>' : '',
+      data.card > 0 ? '<div class="row"><span>Card</span><span>' + getCurrency().symbol + ' ' + data.card.toFixed(2) + '</span></div>' : '',
+      data.online > 0 ? '<div class="row"><span>Online</span><span>' + getCurrency().symbol + ' ' + data.online.toFixed(2) + '</span></div>' : '',
+      data.credit > 0 ? '<div class="row"><span>Credit</span><span>' + getCurrency().symbol + ' ' + data.credit.toFixed(2) + '</span></div>' : '',
+      data.change > 0 ? '<div class="row"><span>Change</span><span>' + getCurrency().symbol + ' ' + data.change.toFixed(2) + '</span></div>' : '',
     ].join('');
 
     const receiptHTML = [
@@ -284,11 +285,11 @@ export default function PrintReceipt({ data, isOpen, onClose, categoryConfig }: 
         '</div>',
         '<div class="divider"></div>',
         '<div style="font-size: 10px;">',
-          '<div class="row"><span>Subtotal</span><span>Rs ' + data.subtotal.toFixed(2) + '</span></div>',
-          (data.discount ? '<div class="row"><span>Disc (' + (data.discount.type === 'percentage' ? data.discount.value + '%' : 'Rs ' + data.discount.value) + ')</span><span>-Rs ' + data.discount.amount.toFixed(2) + '</span></div>' : ''),
+          '<div class="row"><span>Subtotal</span><span>' + getCurrency().symbol + ' ' + data.subtotal.toFixed(2) + '</span></div>',
+          (data.discount ? '<div class="row"><span>Disc (' + (data.discount.type === 'percentage' ? data.discount.value + '%' : getCurrency().symbol + ' ' + data.discount.value) + ')</span><span>-' + getCurrency().symbol + ' ' + data.discount.amount.toFixed(2) + '</span></div>' : ''),
           taxRow,
           '<div style="border-top: 1px dashed #000; margin: 2px 0;"></div>',
-          '<div class="row" style="font-size: 12px; font-weight: bold;"><span>TOTAL</span><span>Rs ' + data.total.toFixed(2) + '</span></div>',
+          '<div class="row" style="font-size: 12px; font-weight: bold;"><span>TOTAL</span><span>' + getCurrency().symbol + ' ' + data.total.toFixed(2) + '</span></div>',
           '<div class="divider"></div>',
           paymentRows,
         '</div>',
@@ -410,8 +411,8 @@ export default function PrintReceipt({ data, isOpen, onClose, categoryConfig }: 
               <div key={idx} className="mb-1">
                 <div className="text-[10px]">{item.name}</div>
                 <div className="flex justify-between text-[9px]">
-                  <span>{item.quantity} x Rs {item.price.toFixed(2)}</span>
-                  <span>Rs {(item.price * item.quantity).toFixed(2)}</span>
+                  <span>{item.quantity} x {getCurrency().symbol} {item.price.toFixed(2)}</span>
+                  <span>{getCurrency().symbol} {(item.price * item.quantity).toFixed(2)}</span>
                 </div>
                 {item.notes && (
                   <div className="text-[8px] text-gray-500 ml-1">
@@ -428,54 +429,54 @@ export default function PrintReceipt({ data, isOpen, onClose, categoryConfig }: 
           <div className="text-[10px]">
             <div className="flex justify-between">
               <span>Subtotal</span>
-              <span>Rs {data.subtotal.toFixed(2)}</span>
+              <span>{getCurrency().symbol} {data.subtotal.toFixed(2)}</span>
             </div>
             {data.discount && (
               <div className="flex justify-between">
-                <span>Disc ({data.discount.type === 'percentage' ? data.discount.value + '%' : 'Rs ' + data.discount.value})</span>
-                <span>-Rs {data.discount.amount.toFixed(2)}</span>
+                <span>Disc ({data.discount.type === 'percentage' ? data.discount.value + '%' : getCurrency().symbol + ' ' + data.discount.value})</span>
+                <span>-{getCurrency().symbol} {data.discount.amount.toFixed(2)}</span>
               </div>
             )}
             {data.tax && (
               <div className="flex justify-between">
                 <span>{data.tax.name} ({data.tax.rate}%)</span>
-                <span>Rs {data.tax.amount.toFixed(2)}</span>
+                <span>{getCurrency().symbol} {data.tax.amount.toFixed(2)}</span>
               </div>
             )}
             <div className="border-t border-dashed border-black my-1" />
             <div className="flex justify-between font-bold text-[12px]">
               <span>TOTAL</span>
-              <span>Rs {data.total.toFixed(2)}</span>
+              <span>{getCurrency().symbol} {data.total.toFixed(2)}</span>
             </div>
             <div className="border-t border-dashed border-black my-1" />
             {data.cash > 0 && (
               <div className="flex justify-between">
                 <span>Cash</span>
-                <span>Rs {data.cash.toFixed(2)}</span>
+                <span>{getCurrency().symbol} {data.cash.toFixed(2)}</span>
               </div>
             )}
             {data.card > 0 && (
               <div className="flex justify-between">
                 <span>Card</span>
-                <span>Rs {data.card.toFixed(2)}</span>
+                <span>{getCurrency().symbol} {data.card.toFixed(2)}</span>
               </div>
             )}
             {data.online > 0 && (
               <div className="flex justify-between">
                 <span>Online</span>
-                <span>Rs {data.online.toFixed(2)}</span>
+                <span>{getCurrency().symbol} {data.online.toFixed(2)}</span>
               </div>
             )}
             {data.credit > 0 && (
               <div className="flex justify-between">
                 <span>Credit</span>
-                <span>Rs {data.credit.toFixed(2)}</span>
+                <span>{getCurrency().symbol} {data.credit.toFixed(2)}</span>
               </div>
             )}
             {data.change > 0 && (
               <div className="flex justify-between">
                 <span>Change</span>
-                <span>Rs {data.change.toFixed(2)}</span>
+                <span>{getCurrency().symbol} {data.change.toFixed(2)}</span>
               </div>
             )}
           </div>

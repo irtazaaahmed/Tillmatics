@@ -19,7 +19,7 @@
 // previous version still load.
 
 import { useSyncExternalStore } from 'react';
-import { TILL_ID, type PosOrder } from '@/lib/pos-store';
+import { getCurrency, TILL_ID, type PosOrder } from '@/lib/pos-store';
 
 /* ---------------------------------------------------------------- types --- */
 
@@ -60,15 +60,17 @@ export interface ShiftBreak {
  */
 export type DenominationCount = Record<string, number>;
 
-/** Pakistani note/coin ladder used by the close dialog. */
+/** Pakistani note/coin ladder used by the close dialog. Labels are getters so
+ *  the currency chosen in Settings ▸ Taxes is read when a row renders, not when
+ *  this module is first imported. */
 export const CASH_DENOMINATIONS: { key: string; label: string; value: number }[] = [
-  { key: '5000', label: 'Rs 5,000', value: 5000 },
-  { key: '1000', label: 'Rs 1,000', value: 1000 },
-  { key: '500', label: 'Rs 500', value: 500 },
-  { key: '100', label: 'Rs 100', value: 100 },
-  { key: '50', label: 'Rs 50', value: 50 },
-  { key: '20', label: 'Rs 20', value: 20 },
-  { key: '10', label: 'Rs 10', value: 10 },
+  { key: '5000', get label() { return `${getCurrency().symbol} 5,000`; }, value: 5000 },
+  { key: '1000', get label() { return `${getCurrency().symbol} 1,000`; }, value: 1000 },
+  { key: '500', get label() { return `${getCurrency().symbol} 500`; }, value: 500 },
+  { key: '100', get label() { return `${getCurrency().symbol} 100`; }, value: 100 },
+  { key: '50', get label() { return `${getCurrency().symbol} 50`; }, value: 50 },
+  { key: '20', get label() { return `${getCurrency().symbol} 20`; }, value: 20 },
+  { key: '10', get label() { return `${getCurrency().symbol} 10`; }, value: 10 },
   { key: 'coins', label: 'Coins', value: 1 },
 ];
 

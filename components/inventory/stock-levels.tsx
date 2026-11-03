@@ -1,6 +1,9 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
+import { registerExportProvider } from '@/lib/csv-export';
+import { LiveEmptyState } from '@/components/operations/live-orders';
 import {
   Package,
   Search,
@@ -59,7 +62,6 @@ import {
   Badge,
   Button,
   Card,
-  EmptyPanel,
   FieldLabel,
   Input,
   Modal,
@@ -169,7 +171,7 @@ function weightedAvgCost(batches: ItemBatch[], fallback: number): number {
 
 /* -------------------------------------------------------------------------- */
 
-export default function StockLevels() {
+export default function StockLevels({ range }: { range?: RangeId }) {
   const items = useInventoryItems();
   const recipes = useRecipes();
   const batches = useBatches();
@@ -318,6 +320,11 @@ export default function StockLevels() {
         if (typeFilter === 'ingredient' && i.itemType !== 'Ingredient') return false;
         if (typeFilter === 'direct' && i.itemType !== 'Purchasable') return false;
         if (category !== 'All' && i.category !== category) return false;
+        // The header's day window bounds by the item's own last-touched date.
+        // Stock itself is a live figure, so this answers "which items moved in the
+        // period", not "what was in the store then" — the location headline metrics
+        // below deliberately stay whole-store, since they are current balances.
+        if (!isDayInListWindow(i.lastUpdated, range)) return false;
         // When scoped to a specific location, only show items that hold stock there.
         if (locationFilter !== 'all' && itemStockAtLocation(i, locationFilter, transfers) <= 0)
           return false;
@@ -332,7 +339,30 @@ export default function StockLevels() {
       })
       .map((i) => ({ item: i, view: viewOf(i) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, typeFilter, category, query, batches, locationFilter, transfers]);
+  }, [items, typeFilter, category, query, batches, locationFilter, transfers, range]);
+
+  // The banner's Export writes the rows the Period window and the
+  // location/type/category/search filters leave visible. Value is the RAW number
+  // behind the `money()` text.
+  useEffect(
+    () =>
+      registerExportProvider('stock-levels', () => ({
+        filename: 'stock-levels',
+        headers: ['Item', 'SKU', 'Category', 'Type', 'Unit', 'Stock Level', 'Reorder Point', 'Value', 'Status'],
+        rows: rows.map(({ item, view }) => [
+          item.name,
+          item.sku,
+          item.category,
+          item.itemType === 'Purchasable' ? 'Direct' : 'Ingredient',
+          item.unit,
+          view.stock,
+          item.reorderPoint,
+          view.value,
+          view.status,
+        ]),
+      })),
+    [rows],
+  );
 
   // Four headline metrics for the active location scope (see the Multi-Location
   // module): Total Stock across the business, the scoped Location Stock, and the
@@ -462,7 +492,7 @@ export default function StockLevels() {
           <button
             type="button"
             onClick={() => setTypeDropdownOpen((o) => !o)}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
           >
             {typeFilter === 'all' ? 'All Types' : TYPE_FILTERS.find((t) => t.key === typeFilter)?.label}
             <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
@@ -496,7 +526,7 @@ export default function StockLevels() {
           <button
             type="button"
             onClick={() => setCategoryDropdownOpen((o) => !o)}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
           >
             {category === 'All' ? 'All Categories' : category}
             <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
@@ -541,10 +571,10 @@ export default function StockLevels() {
           onClick={() => setScanMode((s) => !s)}
           aria-pressed={scanMode}
           title="Toggle barcode scan mode"
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2.5 text-sm font-semibold transition-colors ${
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-[13px] transition-colors ${
             scanMode
               ? 'border-black bg-black text-white hover:bg-gray-800'
-              : 'border-gray-200 bg-white text-gray-900 hover:bg-gray-100'
+              : 'border-gray-300 bg-white text-gray-900 hover:border-gray-400 hover:bg-gray-100'
           }`}
         >
           <ScanLine className="h-4 w-4" />
@@ -568,9 +598,16 @@ export default function StockLevels() {
           </table>
           {/* Scrollable body — vertical scrollbar starts here, below the header */}
           <div className="inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto" style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
-            <table className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
+            <table className={`w-full table-fixed border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`} style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
               <StockColGroup />
               <tbody>
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="px-3 py-0 align-middle">
+                      <LiveEmptyState filtered={false} title="No items found" body="Items created with Add Item appear here." glyphSrc="/icons/stock-boxes.png" />
+                    </td>
+                  </tr>
+                )}
               {rows.map(({ item, view }) => {
                 const isOpen = expanded === item.id;
 
@@ -934,7 +971,6 @@ export default function StockLevels() {
             </table>
           </div>
         </div>
-        {rows.length === 0 && <EmptyPanel icon={Package} title="No items found" />}
       </Card>
 
       {addOpen && <ItemModal onClose={() => setAddOpen(false)} />}

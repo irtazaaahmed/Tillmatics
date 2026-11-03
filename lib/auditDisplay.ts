@@ -1,4 +1,5 @@
 import { CompletedOrder } from '@/types/cashier';
+import { getCurrency } from '@/lib/pos-store';
 
 /**
  * Format audit trail information for display
@@ -11,7 +12,7 @@ export function formatAuditTrail(order: CompletedOrder): string {
   
   if (order.status === 'REFUNDED' && order.refundedAt && order.refundedBy) {
     const date = new Date(order.refundedAt).toLocaleString();
-    return `Refunded Rs ${order.refundAmount?.toFixed(2) || '0.00'} by ${order.refundedBy} on ${date}`;
+    return `Refunded ${getCurrency().symbol} ${order.refundAmount?.toFixed(2) || '0.00'} by ${order.refundedBy} on ${date}`;
   }
   
   return '';

@@ -260,7 +260,7 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
   const approverId = autoManager?.id ?? '';
 
   // Why we'd need manager approval
-  const onLeave = cashier ? isOnPaidLeave(cashier.id, iso, leave) || cashier.status === 'on-leave' : false;
+  const onLeave = cashier ? isOnPaidLeave(cashier, iso, leave) || cashier.status === 'on-leave' : false;
   const offRoster = cashier ? !rosteredIds.has(cashier.id) : false;
   const outsideShift = !!cashier && !!window_ && !staffInShift(cashier, window_.id);
   const hasManagerRule = !!window_ && (mode === 'dedicated' || !!window_.managerId);
