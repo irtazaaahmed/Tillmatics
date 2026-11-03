@@ -55,18 +55,20 @@
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(1 0 0);
-  --primary-foreground: oklch(0.145 0 0);
+  /* Indigo is the app's only hue: every other token below is grey, and it is the
+     depth white text survives at 12px (indigo-600/700 clear 4.5:1, -500 does not). */
+  --primary: oklch(0.457 0.215 277);
+  --primary-foreground: oklch(1 0 0);
   --secondary: oklch(0.145 0 0);
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.97 0 0);
   --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
+  --accent: oklch(0.962 0.018 272.3);
+  --accent-foreground: oklch(0.359 0.135 278.7);
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --ring: oklch(0.511 0.23 277);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
@@ -281,16 +283,31 @@
   background: linear-gradient(180deg, #1f2937 0%, #0b0f19 100%);
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
 }
-.inv-tables tbody tr.group {
+.inv-tables tbody tr.group,
+.row-accent tbody tr.group {
   transition: background-color 0.18s ease, box-shadow 0.18s ease;
 }
 /* Subtle zebra striping for readability */
 .inv-tables tbody tr.group:nth-child(even) {
   background-color: #fafafb;
 }
-/* Smoother hover with a refined left accent bar */
+/* Smoother hover */
 .inv-tables tbody tr.group:hover {
   background-color: #f1f5f9 !important;
+}
+/* The left accent bar on its own, so a table can opt in via `.row-accent`
+   without the zebra striping and column separators above. Painted on the
+   first cell too: a sticky left column covers the row's own inset shadow. */
+.inv-tables tbody tr.group:hover,
+.row-accent tbody tr.group:hover {
+  box-shadow: inset 3px 0 0 #0f172a;
+}
+.inv-tables tbody tr.group > td:first-child,
+.row-accent tbody tr.group > td:first-child {
+  transition: box-shadow 0.18s ease;
+}
+.inv-tables tbody tr.group:hover > td:first-child,
+.row-accent tbody tr.group:hover > td:first-child {
   box-shadow: inset 3px 0 0 #0f172a;
 }
 /* Vertical column separators â€” match the Order History table look */

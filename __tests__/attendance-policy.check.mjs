@@ -10,6 +10,7 @@ import {
   overlappingLeave,
   paidLeaveKeySet,
   paidSplitOfRequest,
+  policyForMember,
   quotaExhaustedKeys,
 } from '../lib/attendance-policy.ts';
 import { DEFAULT_ATTENDANCE_POLICY } from '../components/staff/staff-data.ts';
@@ -65,6 +66,29 @@ test('inside the allowance every approved paid day is paid', () => {
   const paid = paidLeaveKeySet(leave, policy);
   assert.equal(paid.size, 5);
   assert.equal(quotaExhaustedKeys(leave, policy).size, 0);
+});
+
+test('an employee allowance replaces the company one', () => {
+  const leave = [req({ type: 'sick', from: '2026-04-01', to: '2026-04-10' })]; // 10 days
+  assert.equal(paidLeaveKeySet(leave, policy).size, 8, 'the company default pays 8 of 10');
+
+  const raised = policyForMember(policy, { sickLeaveQuota: 12 });
+  assert.equal(paidLeaveKeySet(leave, raised).size, 10, 'their own 12 pays all of it');
+  assert.equal(leaveQuotaUsage(leave, raised, 'st-1', '2026').sick.left, 2);
+
+  // 0 is a real answer ("this person gets no paid sick leave"), not "unset".
+  assert.equal(paidLeaveKeySet(leave, policyForMember(policy, { sickLeaveQuota: 0 })).size, 0);
+});
+
+test('a blank or nonsense allowance falls back instead of unpaid-ing everything', () => {
+  assert.equal(policyForMember(policy, {}), policy, 'field never set');
+  assert.equal(policyForMember(policy, null), policy, 'no member at all');
+  assert.equal(policyForMember(policy, { sickLeaveQuota: 'lots' }), policy, 'not a number');
+  assert.equal(policyForMember(policy, { sickLeaveQuota: NaN }), policy, 'NaN');
+  assert.equal(policyForMember(policy, { sickLeaveQuota: 8 }), policy, 'same as company');
+  assert.equal(policyForMember(policy, { sickLeaveQuota: -4 }).leaveQuota.sick, 0, 'clamped');
+  // Only sick is overridable; the other two allowances must keep the policy value.
+  assert.equal(policyForMember(policy, { sickLeaveQuota: 2 }).leaveQuota.annual, 12);
 });
 
 test('the day past the allowance is not paid, and is reported as exhausted', () => {

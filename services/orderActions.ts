@@ -1,4 +1,5 @@
 import { CompletedOrder } from '@/types/cashier';
+import { getCurrency } from '@/lib/pos-store';
 
 export interface OrderActionResult {
   success: boolean;
@@ -71,7 +72,7 @@ export function reverseOrder(
 
   return {
     success: true,
-    message: `Order #${order.orderNumber} ${reversalType.toLowerCase()} reversed successfully (Rs ${reversalAmount.toFixed(2)})`,
+    message: `Order #${order.orderNumber} ${reversalType.toLowerCase()} reversed successfully (${getCurrency().symbol} ${reversalAmount.toFixed(2)})`,
     updatedOrder,
   };
 }
@@ -140,7 +141,7 @@ export function refundOrder(
 
   return {
     success: true,
-    message: `Order #${order.orderNumber} ${refundType.toLowerCase()} refunded successfully (Rs ${refundAmount.toFixed(2)})`,
+    message: `Order #${order.orderNumber} ${refundType.toLowerCase()} refunded successfully (${getCurrency().symbol} ${refundAmount.toFixed(2)})`,
     updatedOrder,
   };
 }
@@ -183,7 +184,7 @@ export function getRefundInfo(order: CompletedOrder): string {
   if (!order.refundedAt || !order.refundedBy) {
     return 'Not refunded';
   }
-  return `Refunded Rs ${order.refundAmount?.toFixed(2) || '0.00'} by ${order.refundedBy} on ${new Date(order.refundedAt).toLocaleString()}`;
+  return `Refunded ${getCurrency().symbol} ${order.refundAmount?.toFixed(2) || '0.00'} by ${order.refundedBy} on ${new Date(order.refundedAt).toLocaleString()}`;
 }
 
 /* ------------------------- Bulk credit settlement ------------------------ */

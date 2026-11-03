@@ -8,10 +8,65 @@ import {
   markOrderComplete,
   completionLabelFor,
   invoiceLabelWithTable,
+  orderTypeIconSrc,
   orderOvertimeMs,
   orderOvertimeMinutes,
+  useBusinessSettings,
+  type PosOrder,
 } from '@/lib/pos-store';
 import { isOverTime, LIVE_WINDOW_MS } from '@/components/operations/live-orders';
+
+/** The alert kind raised when the KDS finishes a ticket before it goes over time. */
+const KDS_READY_TYPE = 'kds-ready';
+
+/**
+ * One bell-drawer alert for a ticket. Both kinds carry the same `overdue` payload,
+ * because that is what makes the drawer render the Mark Served / Delivered / Picked Up
+ * button — a Ready ticket needs exactly the same action as an over-time one.
+ *
+ * Module-level on purpose: a closure here would be a new function every render and
+ * would re-arm the 5-second detection loop each time.
+ */
+function alertFor(o: PosOrder, kind: 'overdue' | typeof KDS_READY_TYPE) {
+  const typeLabel =
+    o.orderType === 'dine-in'
+      ? 'Dine-in'
+      : o.orderType === 'delivery'
+        ? 'Delivery'
+        : 'Takeaway';
+  const mins = orderOvertimeMinutes(o.orderType);
+  const ready = kind === KDS_READY_TYPE;
+  return {
+    id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    type: kind,
+    title: ready
+      ? `${typeLabel} Order · Ready in Kitchen`
+      : `${typeLabel} Order · Over ${mins} Min`,
+    message: ready
+      ? `Order #${o.orderNumber} (${typeLabel}) is READY. Mark it ${completionLabelFor(
+          o.orderType,
+        )} to clear it from the queue.`
+      : `Order #${o.orderNumber} (${typeLabel}) is OVER ${mins} minutes. Mark it ${completionLabelFor(
+          o.orderType,
+        )} to clear it from the queue.`,
+    timestamp: Date.now(),
+    read: false,
+    // Show the exact invoice number (e.g. "ORD-00049"), plus the selected
+    // table (e.g. "Table 07") for dine-in orders only.
+    invoiceLabel: invoiceLabelWithTable(
+      `ORD-${String(o.orderNumber).padStart(5, '0')}`,
+      o.orderType,
+      o.tableNumber,
+    ),
+    overdue: {
+      orderNumber: o.orderNumber,
+      createdAt: o.createdAt,
+      orderType: o.orderType,
+      tokenNumber: o.tokenNumber,
+      tableNumber: o.tableNumber,
+    },
+  };
+}
 
 /**
  * OVER-TIME ALERT WATCHER (global, always-mounted)
@@ -24,8 +79,8 @@ import { isOverTime, LIVE_WINDOW_MS } from '@/components/operations/live-orders'
  * runs on EVERY screen — cashier and admin — from a single place.
  *
  * It scans the shared order queue every 5s for tickets past their per-type
- * over-time SLA (dine-in & takeaway 20 min, delivery 30 min — see
- * ORDER_OVERTIME_MINUTES_BY_TYPE) that are still unresolved, raises a drawer
+ * over-time SLA (owner-set in Settings ▸ Order buzzer; 20/20/30 min by default —
+ * see orderOvertimeMinutes) that are still unresolved, raises a drawer
  * notification for each, sounds a 7-second buzzer (re-armed every 12s until
  * acknowledged), and shows a red popup carrying the type-matched action
  * (Served / Delivered / Picked Up) that clears the order from the queue.
@@ -39,10 +94,22 @@ import { isOverTime, LIVE_WINDOW_MS } from '@/components/operations/live-orders'
 export default function OverdueAlertWatcher({ showPopup = true }: { showPopup?: boolean } = {}) {
   const orders = usePosOrders();
   const [notifications, setNotifications] = usePosNotificationsState();
+  // Reactive so the master switch in Settings ▸ Order buzzer takes effect on the
+  // screen that is already open, not after a reload.
+  const { buzzerEnabled } = useBusinessSettings();
 
   // Keys (`orderNumber-createdAt`) already alerted this session so one order
   // never buzzes twice on first detection.
   const overdueAlertedKeysRef = useRef<Set<string>>(new Set());
+  // Which tickets have already been announced as Ready, and whether this screen has
+  // taken its first look at the board. Declared here because the detection loop below
+  // reads them — `const` is in its temporal dead zone until its line runs.
+  const readyAnnouncedRef = useRef<Set<string>>(new Set());
+  const readyPrimedRef = useRef(false);
+  // When the last single-shot Ready tone was started. The repeating-tone cleanup below
+  // stops the buzzer whenever no breach is pending, and without this it would cut the
+  // Ready announcement off in the same tick that raised it.
+  const readyToneUntilRef = useRef(0);
 
   // ---- Buzzer (real "correct answer" tone asset) --------------------------
   // Cycle is unchanged: sound for BUZZER_DURATION_S (7s), go silent for
@@ -191,6 +258,21 @@ export default function OverdueAlertWatcher({ showPopup = true }: { showPopup?: 
   useEffect(() => {
     const ACTIVE_STAGES = ['new', 'kitchen', 'preparing', 'ready'];
     const checkOverdue = () => {
+      // Master off: retire whatever over-time alerts are already up — which also
+      // stops the re-arming tone — and raise nothing new. The minutes in
+      // Settings are untouched, so switching it back on resumes from them.
+      if (!buzzerEnabled) {
+        overdueAlertedKeysRef.current.clear();
+        readyAnnouncedRef.current.clear();
+        readyPrimedRef.current = false;
+        readyToneUntilRef.current = 0;
+        setNotifications((prev) => {
+          const cleaned = prev.filter((n) => !n.overdue);
+          return cleaned.length === prev.length ? prev : cleaned;
+        });
+        stopBuzzer();
+        return;
+      }
       const now = Date.now();
       const overdueOrders = orders.filter((o) => {
         if (!isOverTime(o, now)) return false;
@@ -201,60 +283,40 @@ export default function OverdueAlertWatcher({ showPopup = true }: { showPopup?: 
       const fresh = overdueOrders.filter(
         (o) => !overdueAlertedKeysRef.current.has(`${o.orderNumber}-${o.createdAt}`),
       );
+      // A ticket the KDS has finished is the other thing the cashier must SEE, not only
+      // hear: food is sitting on the pass. It supersedes that ticket's over-time alert,
+      // which is moot once it is Ready.
+      const readyOrders = orders.filter(
+        (o) => o.kitchenStatus === 'ready' && !o.completedAt && o.createdAt >= now - LIVE_WINDOW_MS,
+      );
+      const readyKeys = new Set(readyOrders.map((o) => `${o.orderNumber}-${o.createdAt}`));
+
       setNotifications((prev) => {
         let next = prev;
-        // Auto-clear overdue alerts whose order left the queue elsewhere.
-        const stillActive = new Set(overdueOrders.map((o) => `${o.orderNumber}-${o.createdAt}`));
-        const cleaned = next.filter(
-          (n) => !n.overdue || stillActive.has(`${n.overdue.orderNumber}-${n.overdue.createdAt}`),
-        );
-        if (cleaned.length !== next.length) next = cleaned;
-        // Raise a new alert for each freshly-overdue order (dedupe against the feed).
-        const toAdd = fresh.filter(
-          (o) =>
-            !next.some(
-              (n) =>
-                n.overdue &&
-                n.overdue.orderNumber === o.orderNumber &&
-                n.overdue.createdAt === o.createdAt,
-            ),
-        );
-        if (toAdd.length === 0) return next;
-        const added = toAdd.map((o) => {
-          const typeLabel =
-            o.orderType === 'dine-in'
-              ? 'Dine-in'
-              : o.orderType === 'delivery'
-                ? 'Delivery'
-                : 'Takeaway';
-          return {
-            id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            type: 'overdue',
-            title: `${typeLabel} Order · Over ${orderOvertimeMinutes(o.orderType)} Min`,
-            message: `Order #${o.orderNumber} (${typeLabel}) is OVER ${orderOvertimeMinutes(
-              o.orderType,
-            )} minutes. Mark it ${overdueActionLabel(
-              o.orderType,
-            )} to clear it from the queue.`,
-            timestamp: Date.now(),
-            read: false,
-            // Show the exact invoice number (e.g. "ORD-00049"), plus the selected
-            // table (e.g. "Table 07") for dine-in orders only.
-            invoiceLabel: invoiceLabelWithTable(
-              `ORD-${String(o.orderNumber).padStart(5, '0')}`,
-              o.orderType,
-              o.tableNumber,
-            ),
-            overdue: {
-              orderNumber: o.orderNumber,
-              createdAt: o.createdAt,
-              orderType: o.orderType,
-              tokenNumber: o.tokenNumber,
-              tableNumber: o.tableNumber,
-            },
-          };
+        // Auto-clear: an over-time alert dies when its ticket stops being overdue or
+        // finally reaches Ready; a Ready alert dies once the ticket leaves the pass.
+        const stillOverdue = new Set(overdueOrders.map((o) => `${o.orderNumber}-${o.createdAt}`));
+        const cleaned = next.filter((n) => {
+          if (!n.overdue) return true;
+          const k = `${n.overdue.orderNumber}-${n.overdue.createdAt}`;
+          return n.type === KDS_READY_TYPE
+            ? readyKeys.has(k)
+            : stillOverdue.has(k) && !readyKeys.has(k);
         });
-        return [...added, ...next];
+        if (cleaned.length !== next.length) next = cleaned;
+        // One alert per ticket, whichever kind it is.
+        const alreadyAlerted = (o: PosOrder) =>
+          next.some(
+            (n) =>
+              n.overdue &&
+              n.overdue.orderNumber === o.orderNumber &&
+              n.overdue.createdAt === o.createdAt,
+          );
+        const added = [
+          ...fresh.filter((o) => !alreadyAlerted(o)).map((o) => alertFor(o, 'overdue')),
+          ...readyOrders.filter((o) => !alreadyAlerted(o)).map((o) => alertFor(o, KDS_READY_TYPE)),
+        ];
+        return added.length > 0 ? [...added, ...next] : next;
       });
       // Purge stale keys for orders that are no longer overdue (e.g. reversed, cancelled, completed)
       const currentActiveKeys = new Set(overdueOrders.map((o) => `${o.orderNumber}-${o.createdAt}`));
@@ -267,11 +329,28 @@ export default function OverdueAlertWatcher({ showPopup = true }: { showPopup?: 
         fresh.forEach((o) => overdueAlertedKeysRef.current.add(`${o.orderNumber}-${o.createdAt}`));
         playBuzzer();
       }
+
+      // Sound once per ticket as it LANDS in Ready. The first pass only records what is
+      // already on the pass, so opening this screen never buzzes for an old ticket; a key
+      // is dropped when the ticket leaves Ready, so a re-cook announces again.
+      const firstReadyPass = !readyPrimedRef.current;
+      readyPrimedRef.current = true;
+      const freshReady = readyOrders.filter(
+        (o) => !readyAnnouncedRef.current.has(`${o.orderNumber}-${o.createdAt}`),
+      );
+      for (const o of readyOrders) readyAnnouncedRef.current.add(`${o.orderNumber}-${o.createdAt}`);
+      for (const key of readyAnnouncedRef.current) {
+        if (!readyKeys.has(key)) readyAnnouncedRef.current.delete(key);
+      }
+      if (freshReady.length > 0 && !firstReadyPass) {
+        readyToneUntilRef.current = Date.now() + BUZZER_DURATION_S * 1000;
+        playBuzzer();
+      }
     };
     checkOverdue();
     const interval = setInterval(checkOverdue, 5000);
     return () => clearInterval(interval);
-  }, [orders, setNotifications, playBuzzer, overdueActionLabel]);
+  }, [orders, setNotifications, playBuzzer, stopBuzzer, buzzerEnabled]);
 
   // Resolve: mark the order complete in the shared store (drops it off the
   // queue) then remove the alert from the feed.
@@ -299,15 +378,21 @@ export default function OverdueAlertWatcher({ showPopup = true }: { showPopup?: 
   // Full cycle = 7s of sound + 12s of silence (19s), so it plays, rests, then
   // plays again — repeating until the order is Served / Delivered / Picked Up.
   useEffect(() => {
-    if (activeOverdueNotifications.length === 0) {
+    // Only a genuine over-time breach re-arms. A Ready ticket announces once — food on
+    // the pass is not an alarm, and a repeating tone for it would ring until somebody
+    // cleared the ticket.
+    const breaches = activeOverdueNotifications.filter((n) => n.type !== KDS_READY_TYPE).length;
+    if (breaches === 0) {
       // Marked Served / Delivered / Picked Up (or dismissed) — cut the tone now
-      // instead of letting the current 7s window ring out.
-      stopBuzzer();
+      // instead of letting the current 7s window ring out. But never on top of a Ready
+      // announcement that has not finished playing: it is a one-shot with no re-arm
+      // behind it, and stopping here is what silenced it.
+      if (Date.now() >= readyToneUntilRef.current) stopBuzzer();
       return;
     }
     const id = setInterval(() => playBuzzer(), (BUZZER_DURATION_S + BUZZER_SILENCE_S) * 1000);
     return () => clearInterval(id);
-  }, [activeOverdueNotifications.length, playBuzzer, stopBuzzer]);
+  }, [activeOverdueNotifications, playBuzzer, stopBuzzer]);
 
   // Cashier screen shows these alerts inside the bell drawer already, so the
   // floating popup is suppressed there while the loop/buzzer above keep running.
@@ -318,19 +403,18 @@ export default function OverdueAlertWatcher({ showPopup = true }: { showPopup?: 
     <div className="fixed top-4 right-4 z-[9999] flex w-[320px] max-w-[calc(100vw-2rem)] flex-col gap-2">
       {activeOverdueNotifications.map((notif) => {
         const TypeIcon = overdueActionIcon(notif.overdue!.orderType);
-        const typeIconSrc =
-          notif.overdue!.orderType === 'delivery'
-            ? '/icons/delivery.png'
-            : notif.overdue!.orderType === 'takeaway'
-              ? '/icons/takeaway.png'
-              : '/icons/dine-in.png';
+        const typeIconSrc = orderTypeIconSrc(notif.overdue!.orderType);
+        // Ready is an announcement, not a breach — red would read as over-time.
+        const breach = notif.type !== KDS_READY_TYPE;
         return (
           <div
             key={notif.id}
             role="alert"
-            className="animate-in slide-in-from-right-4 fade-in overflow-hidden rounded-xl border border-red-300 bg-white shadow-2xl ring-1 ring-red-200"
+            className={`animate-in slide-in-from-right-4 fade-in overflow-hidden rounded-xl border bg-white shadow-2xl ring-1 ${
+              breach ? 'border-red-300 ring-red-200' : 'border-emerald-300 ring-emerald-200'
+            }`}
           >
-            <div className="flex items-center gap-2 bg-red-600 px-3 py-2 text-white">
+            <div className={`flex items-center gap-2 px-3 py-2 text-white ${breach ? 'bg-red-600' : 'bg-emerald-600'}`}>
               <Bell className="h-4 w-4 animate-pulse" />
               <span className="text-[12px] font-bold tracking-wide">{notif.title}</span>
             </div>

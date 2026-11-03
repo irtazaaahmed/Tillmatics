@@ -48,14 +48,15 @@ import {
   type LeaveRequest,
   type PayrollAdjustment,
   type PayrollRun,
-  type ActivityEntry,
 } from '@/components/staff/staff-data';
+import { setAuditActor } from '@/lib/audit-store';
 import { lateDeductionFor, minutesLate, dayBasisFor, plannedHoursOf } from '@/lib/attendance-rule';
 import {
   absenceCutIndex,
   dayKey,
   isAbsenceRecord,
   paidLeaveKeySet,
+  policyForMember,
 } from '@/lib/attendance-policy';
 import {
   rateOn,
@@ -100,7 +101,6 @@ const LEAVE_KEY = 'rms:staff-leave';
 const ADJ_KEY = 'rms:staff-adjustments';
 const PAID_KEY = 'rms:staff-payroll-paid';
 const SESSION_KEY = 'rms:staff-session';
-const ACTIVITY_KEY = 'rms:staff-activity';
 const TEMPLATES_KEY = 'rms:staff-shift-templates';
 const PREV_SHIFTS_KEY = 'rms:staff-prev-shifts';
 const RUNS_KEY = 'rms:staff-payroll-runs';
@@ -135,8 +135,6 @@ let paidLedger: Record<string, boolean> = {};
 // every permission check resolves against THIS user's role, and audit entries
 // are attributed to them. Defaults to the owner.
 let currentUserId: string = INITIAL_STAFF[0]?.id ?? '';
-// Append-only audit trail of staff-module actions.
-let activity: ActivityEntry[] = [];
 // Global "Cashier View" filter. Lives in the store (not component state) so it
 // persists as the admin shell remounts this module for each sub-tab.
 let cashierDetached = false;
@@ -207,7 +205,6 @@ function hydrate() {
     adjustments = readStored(window.localStorage.getItem(ADJ_KEY), adjustments);
     paidLedger = readStored(window.localStorage.getItem(PAID_KEY), paidLedger);
     currentUserId = readStored(window.localStorage.getItem(SESSION_KEY), currentUserId);
-    activity = readStored(window.localStorage.getItem(ACTIVITY_KEY), activity);
     shiftTemplates = readStored(window.localStorage.getItem(TEMPLATES_KEY), shiftTemplates);
     previousWeekShifts = readStored(window.localStorage.getItem(PREV_SHIFTS_KEY), previousWeekShifts);
     payrollRuns = readStored(window.localStorage.getItem(RUNS_KEY), payrollRuns);
@@ -252,7 +249,6 @@ function hydrate() {
       else if (e.key === ADJ_KEY && e.newValue) adjustments = readStored(e.newValue, adjustments);
       else if (e.key === PAID_KEY && e.newValue) paidLedger = readStored(e.newValue, paidLedger);
       else if (e.key === SESSION_KEY && e.newValue) currentUserId = readStored(e.newValue, currentUserId);
-      else if (e.key === ACTIVITY_KEY && e.newValue) activity = readStored(e.newValue, activity);
       else if (e.key === TEMPLATES_KEY && e.newValue) shiftTemplates = readStored(e.newValue, shiftTemplates);
       else if (e.key === PREV_SHIFTS_KEY && e.newValue) previousWeekShifts = readStored(e.newValue, previousWeekShifts);
       else if (e.key === RUNS_KEY && e.newValue) payrollRuns = readStored(e.newValue, payrollRuns);
@@ -513,19 +509,9 @@ export function setPaidLedger(u: Updater<Record<string, boolean>>) {
 export function setCurrentUserId(u: Updater<string>) {
   currentUserId = resolve(u, currentUserId);
   persist(SESSION_KEY, currentUserId);
-  emit();
-}
-/** Append one audit-log entry (newest first). Trimmed to the last 200 entries. */
-export function logActivity(action: string, detail: string) {
-  const entry: ActivityEntry = {
-    id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    ts: Date.now(),
-    actorId: currentUserId,
-    action,
-    detail,
-  };
-  activity = [entry, ...activity].slice(0, 200);
-  persist(ACTIVITY_KEY, activity);
+  // The trail lives in lib/audit-store.ts, which must be told who is acting without
+  // importing this module back — that edge would close a cycle.
+  setAuditActor(currentUserId);
   emit();
 }
 
@@ -545,7 +531,6 @@ const getLeave = () => leave;
 const getAdjustments = () => adjustments;
 const getPaidLedger = () => paidLedger;
 const getCurrentUserId = () => currentUserId;
-const getActivity = () => activity;
 
 /** The ladder in force, hydrated first so callers outside React get the saved rule. */
 export function getLatenessRule(): LatenessRule {
@@ -572,8 +557,6 @@ const serverAdjustments = () => INITIAL_ADJUSTMENTS;
 const EMPTY_PAID: Record<string, boolean> = {};
 const serverPaidLedger = () => EMPTY_PAID;
 const serverCurrentUserId = () => INITIAL_STAFF[0]?.id ?? '';
-const EMPTY_ACTIVITY: ActivityEntry[] = [];
-const serverActivity = () => EMPTY_ACTIVITY;
 
 export function useStaff(): StaffMember[] {
   return useSyncExternalStore(subscribe, getStaff, serverStaff);
@@ -600,6 +583,28 @@ export function usePreviousWeekShifts(): Shift[] {
 }
 export function usePayrollRuns(): Record<string, PayrollRun> {
   return useSyncExternalStore(subscribe, getPayrollRuns, serverPayrollRuns);
+}
+
+/** Which close actions the Payroll tab's month on screen actually offers. The page
+ *  banner renders exactly these, so a Finalize pill never appears on a month the
+ *  signed-in role cannot close — the same rule that hides the banner Export when no
+ *  provider is registered. Null means the Payroll tab is not mounted. */
+export type PayrollActions = { finalize: boolean; reopen: boolean };
+let payrollActions: PayrollActions | null = null;
+const getPayrollActions = () => payrollActions;
+export function setPayrollActions(next: PayrollActions | null): void {
+  const same =
+    (!payrollActions && !next) ||
+    (!!payrollActions &&
+      !!next &&
+      payrollActions.finalize === next.finalize &&
+      payrollActions.reopen === next.reopen);
+  if (same) return;
+  payrollActions = next;
+  emit();
+}
+export function usePayrollActions(): PayrollActions | null {
+  return useSyncExternalStore(subscribe, getPayrollActions, () => null);
 }
 export function useAttendance(): AttendanceRecord[] {
   return useSyncExternalStore(subscribe, getAttendance, serverAttendance);
@@ -662,9 +667,6 @@ export function usePaidLedger(): Record<string, boolean> {
 }
 export function useCurrentUserId(): string {
   return useSyncExternalStore(subscribe, getCurrentUserId, serverCurrentUserId);
-}
-export function useActivity(): ActivityEntry[] {
-  return useSyncExternalStore(subscribe, getActivity, serverActivity);
 }
 
 /* -------------------------------- Derived --------------------------------- */
@@ -882,15 +884,20 @@ export function periodStatsFor(staffId: string, list: AttendanceRecord[], period
  * `paidLeaveKeySet` instead, which expand every request once.
  */
 export function isOnPaidLeave(
-  staffId: string,
+  member: Pick<StaffMember, 'id' | 'sickLeaveQuota'>,
   date: string,
   leave: LeaveRequest[],
   policy: AttendancePolicy = getAttendancePolicy(),
 ): boolean {
-  return paidLeaveKeySet(leave, policy).has(dayKey(staffId, date));
+  return paidLeaveKeySet(leave, policyForMember(policy, member)).has(dayKey(member.id, date));
 }
 
 /* -------------------------------- Payroll --------------------------------- */
+
+/** Every finalized payroll run posts one expense line whose description starts with
+ *  this prefix. The Payroll tab writes it and Financials reads it to split payroll
+ *  out of money-out, so the two can never drift apart and double-count a month. */
+export const PAYROLL_EXPENSE_PREFIX = 'Payroll run — ';
 
 export interface PayrollLine {
   employmentType: StaffMember['employmentType'];
@@ -1011,9 +1018,13 @@ export function payrollForScope(
   leave: LeaveRequest[],
   scope: PayrollScope,
   rule: LatenessRule = getLatenessRule(),
-  policy: AttendancePolicy = getAttendancePolicy(),
+  basePolicy: AttendancePolicy = getAttendancePolicy(),
   pay: PayContext = {},
 ): PayrollLine {
+  // The venue policy with THIS employee's own sick allowance folded in, resolved
+  // once at the top so the paid-leave set and the absence cuts below cannot drift
+  // apart by each reading a different allowance.
+  const policy = policyForMember(basePolicy, member);
   const otRule = pay.otRule ?? getOvertimeRule();
   const history = pay.history ?? getSalaryHistory();
   const holidays = pay.holidays ?? getHolidays();
@@ -1235,35 +1246,14 @@ export function paidKey(period: string, staffId: string): string {
   return `${period}:${staffId}`;
 }
 
-/** Build a payroll CSV string for a period. */
+/** The payroll export payload. Quoting, CRLF and the Excel BOM belong to the
+ *  banner's writer (`lib/csv-export.ts`), so this returns cells, not a string. */
 export function payrollCSV(
   rows: { member: StaffMember; line: PayrollLine; paid: boolean }[],
-  period: string,
-): string {
-  const header = [
-    'Staff',
-    'Role',
-    'Type',
-    'Reg Hours',
-    'OT Hours',
-    'Regular Pay',
-    'OT Pay',
-    'Bonus',
-    'Advance',
-    'Deduction',
-    'Absent Days',
-    'Absent Deduction',
-    'Late Minutes',
-    'Late Deduction',
-    'Net Pay',
-    'Status',
-  ];
-  const esc = (v: string | number) => {
-    const s = String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const lines = rows.map((r) =>
-    [
+): { headers: string[]; rows: (string | number)[][] } {
+  return {
+    headers: ['Staff', 'Role', 'Type', 'Reg Hours', 'OT Hours', 'Regular Pay', 'OT Pay', 'Bonus', 'Advance', 'Deduction', 'Absent Days', 'Absent Deduction', 'Late Minutes', 'Late Deduction', 'Net Pay', 'Status'],
+    rows: rows.map((r) => [
       `${r.member.firstName} ${r.member.lastName}`,
       r.member.role,
       r.line.employmentType,
@@ -1280,11 +1270,8 @@ export function payrollCSV(
       Math.round(r.line.lateDeduction),
       Math.round(r.line.net),
       r.paid ? 'Paid' : 'Pending',
-    ]
-      .map(esc)
-      .join(','),
-  );
-  return [`Payroll — ${period}`, header.join(','), ...lines].join('\n');
+    ]),
+  };
 }
 
 /** Trigger a client-side download of arbitrary text as a file. */

@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
+import { getCurrency } from '@/lib/pos-store';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -64,11 +65,11 @@ const currency = (n: number) => {
   const abs = Math.abs(n);
   const sign = n < 0 ? '-' : '';
   const compact = (v: number, suffix: string) =>
-    `Rs ${sign}${v.toFixed(1).replace(/\.0$/, '')}${suffix}`;
+    `${getCurrency().symbol} ${sign}${v.toFixed(1).replace(/\.0$/, '')}${suffix}`;
   if (abs >= 1e9) return compact(abs / 1e9, 'B');
   if (abs >= 1e6) return compact(abs / 1e6, 'M');
   if (abs >= 1e3) return compact(abs / 1e3, 'K');
-  return `Rs ${sign}${abs.toLocaleString('en-PK', { maximumFractionDigits: 0 })}`;
+  return `${getCurrency().symbol} ${sign}${abs.toLocaleString('en-PK', { maximumFractionDigits: 0 })}`;
 };
 
 // Date-filter definitions are generated dynamically in report-ui and re-exported
@@ -171,7 +172,7 @@ export default function SalesReport({ period = '7d' }: { period?: PeriodId }) {
     },
     {
       label: 'Avg Order Value',
-      value: `Rs ${totals.aov.toFixed(0)}`,
+      value: `${getCurrency().symbol} ${totals.aov.toFixed(0)}`,
       delta: '+3.2%',
       positive: true,
       hint: 'Net sales per order',

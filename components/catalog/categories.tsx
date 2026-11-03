@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { registerExportProvider } from '@/lib/csv-export';
 import { createPortal } from 'react-dom';
 import {
   TagsIcon,
@@ -139,6 +140,28 @@ export default function Categories() {
     const q = query.trim().toLowerCase();
     return q ? sorted.filter((c) => c.name.toLowerCase().includes(q)) : sorted;
   }, [categories, query]);
+
+  // The banner's Export writes the categories the search leaves, in the same
+  // sortOrder the cards use. Item counts come from `countFor` — the live
+  // catalog-derived number the card prints — NOT the stored `productCount`, which
+  // drifts once products move between categories.
+  useEffect(
+    () =>
+      registerExportProvider('categories', () => ({
+        filename: 'categories',
+        headers: ['Category', 'Items', 'Order', 'Status', 'Channel', 'Parent'],
+        rows: ordered.map((c) => [
+          c.name,
+          countFor(c),
+          c.sortOrder,
+          c.isActive ? 'Active' : 'Hidden',
+          c.channel,
+          c.parentId ?? '',
+        ]),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ordered, catalogCounts],
+  );
 
   const stats = useMemo(() => {
     const total = categories.length;

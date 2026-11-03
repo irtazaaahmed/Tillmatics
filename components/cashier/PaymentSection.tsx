@@ -1,4 +1,5 @@
 import React, { memo } from 'react';
+import { getCurrency } from '@/lib/pos-store';
 
 interface PaymentSectionProps {
   orderTotal: number;
@@ -72,8 +73,8 @@ export const PaymentSection = memo(({
             </div>
             {parseFloat(cashReceived) > 0 && (
               <div className="p-2 bg-blue-50 rounded text-sm">
-                <p className="text-gray-600">Order Total: Rs {orderTotal.toFixed(2)}</p>
-                <p className="font-semibold text-blue-600">Change: Rs {change.toFixed(2)}</p>
+                <p className="text-gray-600">Order Total: {getCurrency().symbol} {orderTotal.toFixed(2)}</p>
+                <p className="font-semibold text-blue-600">Change: {getCurrency().symbol} {change.toFixed(2)}</p>
               </div>
             )}
           </>
@@ -99,8 +100,8 @@ export const PaymentSection = memo(({
               );
             })}
             <div className="p-2 bg-blue-50 rounded text-sm mt-2">
-              <p className="text-gray-600">Total: Rs {(parseFloat(splitCash) + parseFloat(splitOnline) + parseFloat(splitCard) || 0).toFixed(2)}</p>
-              <p className="font-semibold text-blue-600">Due: Rs {orderTotal.toFixed(2)}</p>
+              <p className="text-gray-600">Total: {getCurrency().symbol} {(parseFloat(splitCash) + parseFloat(splitOnline) + parseFloat(splitCard) || 0).toFixed(2)}</p>
+              <p className="font-semibold text-blue-600">Due: {getCurrency().symbol} {orderTotal.toFixed(2)}</p>
             </div>
           </div>
         )}
@@ -121,7 +122,7 @@ export const PaymentSection = memo(({
       {/* Credit Balance */}
       {creditBalance > 0 && (
         <div className="p-2 bg-yellow-50 border border-yellow-200 rounded text-sm">
-          <p className="text-gray-700">Customer Credit: <span className="font-semibold">Rs {creditBalance.toFixed(2)}</span></p>
+          <p className="text-gray-700">Customer Credit: <span className="font-semibold">{getCurrency().symbol} {creditBalance.toFixed(2)}</span></p>
         </div>
       )}
 

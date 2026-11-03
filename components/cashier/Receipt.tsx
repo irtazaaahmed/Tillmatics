@@ -2,6 +2,7 @@ import React, { memo, useState, useEffect } from 'react';
 import { CompletedOrder } from '@/types/cashier';
 import { ReceiptPaymentDisplay } from '@/components/cashier/ReceiptPaymentDisplay';
 import { ReceiptUpdateService, ReceiptUpdateConfig } from '@/services/receiptUpdateService';
+import { getCurrency } from '@/lib/pos-store';
 
 interface ReceiptProps {
   order: CompletedOrder;
@@ -116,7 +117,7 @@ export const Receipt = memo(({ order, onClose, updateDelay = 500 }: ReceiptProps
               <div key={item.id} className="text-sm">
                 <div className="flex justify-between">
                   <span>{item.dealItems && item.dealItems.length > 0 ? item.name : `${item.name} × ${item.quantity}`}</span>
-                  <span>Rs {(item.price * item.quantity).toFixed(2)}</span>
+                  <span>{getCurrency().symbol} {(item.price * item.quantity).toFixed(2)}</span>
                 </div>
               </div>
             ))}
@@ -126,18 +127,18 @@ export const Receipt = memo(({ order, onClose, updateDelay = 500 }: ReceiptProps
           <div className="space-y-1 text-sm border-t pt-3">
             <div className="flex justify-between">
               <span className="text-gray-600">Subtotal</span>
-              <span>Rs {(displayOrder.subtotal).toFixed(2)}</span>
+              <span>{getCurrency().symbol} {(displayOrder.subtotal).toFixed(2)}</span>
             </div>
             {displayOrder.discountPercentage > 0 && (
               <div className="flex justify-between text-green-600">
                 <span>Discount ({displayOrder.discountPercentage}%)</span>
-                <span>-Rs {displayOrder.discount.toFixed(2)}</span>
+                <span>-{getCurrency().symbol} {displayOrder.discount.toFixed(2)}</span>
               </div>
             )}
             {displayOrder.deliveryFee && displayOrder.deliveryFee > 0 && (
               <div className="flex justify-between">
                 <span className="text-gray-600">Delivery Fee</span>
-                <span>Rs {displayOrder.deliveryFee.toFixed(2)}</span>
+                <span>{getCurrency().symbol} {displayOrder.deliveryFee.toFixed(2)}</span>
               </div>
             )}
           </div>
@@ -149,7 +150,7 @@ export const Receipt = memo(({ order, onClose, updateDelay = 500 }: ReceiptProps
             <span>Total</span>
             <span className={`transition-colors ${
               isRefunded ? 'text-red-600' : isReversed ? 'text-orange-600' : 'text-blue-600'
-            }`}>Rs {displayOrder.total.toFixed(2)}</span>
+            }`}>{getCurrency().symbol} {displayOrder.total.toFixed(2)}</span>
           </div>
 
           {/* Payment / Billing details — single source of truth.

@@ -9,6 +9,9 @@
     "build": "next build --webpack",
     "build:turbo": "next build",
     "start": "next start",
+    "desktop": "electron electron/main.cjs http://localhost:3000",
+    "desktop:prod": "electron electron/main.cjs http://localhost:3100",
+    "start:prod": "next start -p 3100",
     "lint": "eslint ."
   },
   "dependencies": {
@@ -48,6 +51,7 @@
     "@types/node": "^24",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "electron": "^45.2.1",
     "playwright": "^1.63.0",
     "postcss": "^8.5",
     "tailwindcss": "^4.3.3",

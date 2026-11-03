@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { registerExportProvider } from '@/lib/csv-export';
+import { LiveEmptyState } from '@/components/operations/live-orders';
 import {
   Trash2,
   Search,
@@ -236,6 +238,37 @@ function LogView({ logs, fillHeight = false }: { logs: WastageLog[]; fillHeight?
     );
   }, [logs, reason, from, to, query]);
 
+  // The banner's Export writes the rows the Start date / End date panel leaves
+  // visible. Money is the raw number and the screen's `—` placeholders become
+  // empty cells, so the file stays summable and filterable.
+  useEffect(
+    () =>
+      registerExportProvider('wastage', () => ({
+        filename: 'wastage',
+        headers: ['Item', 'Category', 'Date', 'Batch', 'Qty', 'Unit', 'Cost Impact', 'Reason', 'Reported By', 'Note', 'Comped'],
+        rows: filtered.map((w) => {
+          const batch = w.consumed.length
+            ? w.consumed.map((c) => `#${c.batchId}`).join(' ')
+            : batches.filter((b) => b.itemId === w.itemId).map((b) => b.batchNo).join(', ');
+          return [
+            w.itemName,
+            w.category,
+            w.date,
+            batch,
+            w.qtyWasted,
+            w.unit,
+            w.costImpact,
+            w.reason,
+            w.reportedBy,
+            w.notes,
+            w.comped ? 'Yes' : 'No',
+          ];
+        }),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filtered, batches],
+  );
+
   const totals = useMemo(() => {
     const wastage = filtered.filter((w) => !w.comped).reduce((s, w) => s + w.costImpact, 0);
     const comp = filtered.filter((w) => w.comped).reduce((s, w) => s + w.costImpact, 0);
@@ -260,7 +293,7 @@ function LogView({ logs, fillHeight = false }: { logs: WastageLog[]; fillHeight?
             <button
               type="button"
               aria-label="Filter by reason"
-              className="relative w-auto min-w-[9rem] rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+              className="relative w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
             >
               {reason === 'All' ? 'All Reasons' : reason}
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
@@ -304,9 +337,16 @@ function LogView({ logs, fillHeight = false }: { logs: WastageLog[]; fillHeight?
           </table>
           {/* Scrollable body — vertical scrollbar starts here, below the header */}
           <div className={`inv-no-scrollbar min-w-[680px] overflow-x-hidden overflow-y-auto ${fillHeight ? 'min-h-0 flex-1' : 'h-[480px]'}`}>
-            <table className="w-full min-w-[680px] table-fixed border-collapse text-[12px]">
+            <table className={`w-full min-w-[680px] table-fixed border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}>
               <WastageCols />
               <tbody>
+                {filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="px-3 py-0 align-middle">
+                      <LiveEmptyState filtered={false} title="No wastage found" body="Wastage logged with Log Wastage appears here." glyph={<img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="w-6 h-6 brightness-0" />} />
+                    </td>
+                  </tr>
+                )}
                 {filtered.map((w) => (
                   <tr key={w.id} className="group border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50">
                     <td className="text-[12px] font-normal px-3 py-3">
@@ -333,7 +373,7 @@ function LogView({ logs, fillHeight = false }: { logs: WastageLog[]; fillHeight?
                     <td className="text-[12px] font-normal px-3 py-3 text-center tabular-nums text-gray-900">{w.qtyWasted} <span className="font-normal text-gray-400">{w.unit}</span></td>
                     <td className="text-[12px] font-normal px-3 py-3 text-center tabular-nums text-gray-900">{money(w.costImpact)}</td>
                     <td className="text-[12px] font-normal px-3 py-3 text-center"><Badge className={`w-28 justify-center py-1 text-[12px] ${WASTAGE_BADGE_SOLID[w.reason]}`}>{w.reason === 'Staff Meal/Comp' ? 'Staff Meal' : w.reason === 'Overproduction' ? 'Overprod.' : w.reason}</Badge></td>
-                    <td className="text-[12px] font-normal px-3 py-3 text-center"><Badge className={`w-24 justify-center !py-1.5 text-[12px] ${CATEGORY_BADGE}`}>{w.reportedBy}</Badge></td>
+                    <td className="text-[12px] font-normal px-3 py-3 text-center"><Badge className={`w-24 justify-center !py-1 text-[12px] ${CATEGORY_BADGE}`}>{w.reportedBy}</Badge></td>
                     <td className="text-[12px] font-normal px-3 py-3 max-w-[180px] truncate text-center text-gray-400" title={w.notes}>{w.notes || '—'}</td>
                     <td className="text-[12px] font-normal px-3 py-3">
                       <div className="flex items-center justify-center gap-0.5">
@@ -352,7 +392,6 @@ function LogView({ logs, fillHeight = false }: { logs: WastageLog[]; fillHeight?
             </table>
           </div>
         </div>
-        {filtered.length === 0 && <EmptyPanel icon={Trash2} title="No wastage entries match your filters" />}
       </Card>
     </div>
   );
@@ -425,11 +464,11 @@ function ExpiringView({
               <span className="text-[13px] text-gray-400">At-risk value: <span className={`font-normal ${tone.text}`}>{money(groupValue)}</span></span>
             </div>
             <div className="inv-no-scrollbar overflow-x-auto">
-              <table className="w-full min-w-[760px] border-collapse text-[13px]">
+              <table className="w-full min-w-[760px] border-collapse text-[12px]">
                 <thead>
-                  <tr className="border-b border-gray-100 bg-gray-50/60 text-left text-[13px] text-gray-500">
+                  <tr className="border-b border-gray-100 bg-gray-50 text-left text-[12px] text-gray-500">
                     {['Item', 'Batch', 'Expiry', 'Days Left', 'Qty Remaining', 'At-Risk Value', ''].map((h) => (
-                      <th key={h} className="text-[11px] whitespace-nowrap px-3 py-2 font-normal">{h}</th>
+                      <th key={h} className="text-[12px] whitespace-nowrap px-3 py-2 font-normal">{h}</th>
                     ))}
                   </tr>
                 </thead>
@@ -439,13 +478,13 @@ function ExpiringView({
                     const d = daysUntil(b.expiryDate as string);
                     return (
                       <tr key={b.id} className="group border-b border-gray-100 last:border-0 hover:bg-gray-50/60">
-                        <td className="text-[13px] font-normal px-3 py-2.5 text-gray-900">{item?.name ?? `#${b.itemId}`}</td>
-                        <td className="text-[13px] font-normal px-3 py-2.5 font-mono text-gray-500">{b.batchNo}</td>
-                        <td className="text-[13px] font-normal px-3 py-2.5 text-gray-500">{b.expiryDate}</td>
-                        <td className={`text-[13px] font-normal px-3 py-2.5 tabular-nums ${tone.text}`}>{d < 0 ? `${Math.abs(d)}d ago` : `${d}d`}</td>
-                        <td className="text-[13px] font-normal px-3 py-2.5 tabular-nums text-gray-900">{b.qtyRemaining} <span className="text-gray-400">{item?.unit}</span></td>
-                        <td className="text-[13px] font-normal px-3 py-2.5 tabular-nums text-gray-900">{money(b.qtyRemaining * b.unitCost)}</td>
-                        <td className="text-[13px] font-normal px-3 py-2.5">
+                        <td className="text-[12px] font-normal px-3 py-2 text-gray-900">{item?.name ?? `#${b.itemId}`}</td>
+                        <td className="text-[12px] font-normal px-3 py-2 font-mono text-gray-500">{b.batchNo}</td>
+                        <td className="text-[12px] font-normal px-3 py-2 text-gray-500">{b.expiryDate}</td>
+                        <td className={`text-[12px] font-normal px-3 py-2 tabular-nums ${tone.text}`}>{d < 0 ? `${Math.abs(d)}d ago` : `${d}d`}</td>
+                        <td className="text-[12px] font-normal px-3 py-2 tabular-nums text-gray-900">{b.qtyRemaining} <span className="text-gray-400">{item?.unit}</span></td>
+                        <td className="text-[12px] font-normal px-3 py-2 tabular-nums text-gray-900">{money(b.qtyRemaining * b.unitCost)}</td>
+                        <td className="text-[12px] font-normal px-3 py-2">
                           <div className="flex justify-end opacity-0 transition-opacity duration-150 group-hover:opacity-100">
                             <Button
                               variant="secondary"
@@ -501,7 +540,7 @@ function ReportView({ logs }: { logs: WastageLog[] }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3">
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
         <span className="text-[11px] font-semibold uppercase tracking-widest text-gray-500">Date Range</span>
         <div className="flex items-center gap-1.5">
           <DateField value={from} onChange={setFrom} placeholder="From" ariaLabel="Report from" />

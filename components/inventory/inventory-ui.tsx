@@ -7,8 +7,9 @@
 
 import { useEffect, useRef, useState, useCallback, createContext, useContext } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Star, Minus, Plus, CheckCircle2, AlertCircle, Info, Package, Settings2 } from 'lucide-react';
+import { X, Star, Minus, Plus, CheckCircle2, AlertCircle, Info, Package, Settings2, ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { formatMoney } from '@/lib/pos-store';
 
 /* ----------------------------- Tab navigation ----------------------------- */
 
@@ -43,13 +44,83 @@ export function TabLink({
   );
 }
 
+/* ------------------------------ Filter select ------------------------------ */
+
+/**
+ * Detached dropdown used by the toolbar cards. A native `<select>` is painted by
+ * the operating system (a solid blue block on Windows), which is why every toolbar
+ * in this app renders its own list — this is the one owner of that control.
+ */
+export function FilterSelect({
+  value,
+  options,
+  onChange,
+  width = 'min-w-[12rem]',
+  ariaLabel,
+}: {
+  value: string;
+  options: { key: string; label: string }[];
+  onChange: (key: string) => void;
+  width?: string;
+  ariaLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [open]);
+
+  const current = options.find((o) => o.key === value);
+  return (
+    <div className={`relative ${width}`} ref={ref}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-label={ariaLabel}
+        aria-expanded={open}
+        className="relative w-full min-w-0 appearance-none rounded-lg border border-gray-200 bg-white py-[8px] pl-3 pr-9 text-left text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
+      >
+        {current?.label ?? value}
+        <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+      </button>
+      {open && (
+        <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-60 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg [&::-webkit-scrollbar]:hidden">
+          {options.map((o) => (
+            <button
+              key={o.key}
+              type="button"
+              onClick={() => {
+                onChange(o.key);
+                setOpen(false);
+              }}
+              className={`block w-full px-3 py-2 text-left text-sm hover:bg-gray-100 ${
+                value === o.key ? 'font-semibold text-gray-900' : 'text-gray-700'
+              }`}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* -------------------------------- Currency -------------------------------- */
 
-export const money = (n: number) =>
-  `Rs ${Math.round(n).toLocaleString('en-PK')}`;
+// Both formatters delegate to the single money formatter in pos-store, which
+// reads the live Settings ▸ Taxes currency on every call — so changing it
+// re-labels the next render anywhere in the app, with no second copy of the
+// symbol to drift and no reload needed.
+export const money = (n: number) => formatMoney(n);
 
-export const moneyExact = (n: number) =>
-  `Rs ${n.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const moneyExact = (n: number) => formatMoney(n, true);
 
 /* -------------------------------- Buttons --------------------------------- */
 

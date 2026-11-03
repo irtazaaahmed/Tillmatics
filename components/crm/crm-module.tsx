@@ -3,20 +3,20 @@
 /**
  * CRM (Customer Relationship Management) module for BistroOS.
  * Single-file, local-state-only. Pure custom components + Lucide icons.
- * Five sub-tabs: Segments, Customers, Credit Ledger, Feedback, Complaints.
+ * Three sub-tabs: Segments, Customers, Credit Ledger.
  * The Segments tab is a four-view page (grid / new / rules / members).
- * Full cross-tab integration: segment auto-assign, credit updates customer
- * balance, complaint compensation issues credit, negative feedback escalates
- * to complaints, auto-calculated sentiment / priority / segment matching.
+ * Cross-tab integration: segment auto-assign, and credit transactions update the
+ * customer balance, with segment matching calculated from live rows.
  */
 
 import { useMemo, useState, useCallback, useEffect, useRef, Fragment } from 'react';
+import { isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
+import { LiveEmptyState } from '@/components/operations/live-orders';
+import { registerExportProvider } from '@/lib/csv-export';
 import {
   User,
   Users,
   BookOpen,
-  Heart,
-  MessageSquareWarning,
   Plus,
   Pencil,
   Eye,
@@ -32,55 +32,45 @@ import {
   CheckCircle,
   MoreHorizontal,
   MoreVertical,
-  ThumbsUp,
   Ban,
   Gift,
   CreditCard,
   LayoutGrid,
-  ArrowLeft,
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAdminSidebarPreference } from '@/hooks/useAdminSidebarPreference';
 import { StatCard } from '@/components/reports/report-ui';
-import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend, Tooltip } from 'recharts';
-import { CHART_SERIES, GRID_STROKE, AXIS_TICK, AXIS_LINE, TOOLTIP_CURSOR, ChartTooltip, renderLegend } from '@/components/reports/chart-ui';
+import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Legend, Tooltip } from 'recharts';
+import { GRID_STROKE, AXIS_TICK, AXIS_LINE, TOOLTIP_LINE_CURSOR, ChartTooltip, renderLegend } from '@/components/reports/chart-ui';
 
 import {
   useCustomers,
   useCustomer,
   useSegments,
   useCreditTransactions,
-  useFeedback,
-  useComplaints,
   addCreditTransaction as storeAddCreditTransaction,
   upsertCustomer as storeUpsertCustomer,
   updateCustomer as storeUpdateCustomer,
   deleteCustomer as storeDeleteCustomer,
-  setFeedbackList,
-  setComplaintsList,
   setSegmentsList,
   normalizePhone,
+  DEFAULT_CREDIT_LIMIT,
   getCustomers,
   settleCustomerBill,
+  creditInvoiceRows,
+  creditLedgerLines,
   type Customer,
   type Segment,
   type CreditTransaction,
-  type Feedback,
-  type Complaint,
   type SegmentType,
   type CustomerStatus,
   type CreditType,
-  type FeedbackCategory,
-  type Sentiment,
-  type ComplaintCategory,
-  type Priority,
-  type ComplaintStatus,
   type SegmentRule,
   type SegmentDefType,
 } from '@/lib/crm-store';
-import { usePosOrdersState, setOrders as setPosOrders, getOrders, type PosOrder } from '@/lib/pos-store';
+import { getCurrency, usePosOrdersState, setOrders as setPosOrders, getOrders, type PosOrder } from '@/lib/pos-store';
 import { actorName } from '@/lib/session-store';
 
 const TODAY = '2026-08-09';
@@ -92,7 +82,7 @@ const STAFF = ['Priya', 'Sam', 'Aisha', 'Manager'];
    â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
 
 const money = (n: number) =>
-  `Rs ${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: n % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`;
+  `${getCurrency().symbol} ${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: n % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`;
 
 /** Customer phone attached to a POS order, across every order type. */
 const posPhoneOf = (o: PosOrder): string | undefined =>
@@ -109,12 +99,6 @@ const SEGMENT_COLORS: Record<string, string> = {
   Custom: '#111111',
 };
 
-function sentimentFromRating(rating: number): Sentiment {
-  if (rating >= 4) return 'Positive';
-  if (rating === 3) return 'Neutral';
-  return 'Negative';
-}
-
 function relativeDate(dateStr: string | null): string {
   if (!dateStr) return 'Never';
   const then = new Date(dateStr).getTime();
@@ -128,6 +112,23 @@ function relativeDate(dateStr: string | null): string {
   return `${Math.floor(days / 365)} year${Math.floor(days / 365) > 1 ? 's' : ''} ago`;
 }
 
+/** Days since the customer last ordered; null when there is no recorded order. */
+function daysSinceLastOrder(c: Customer): number | null {
+  if (!c.lastOrderDate || c.lastOrderDate === 'Never') return null;
+  const then = new Date(c.lastOrderDate).getTime();
+  if (isNaN(then)) return null;
+  return Math.round((new Date(TODAY).getTime() - then) / 86400000);
+}
+
+function compareNumbers(field: number, operator: SegmentRule['operator'], num: number): boolean {
+  if (operator === '>') return field > num;
+  if (operator === '<') return field < num;
+  if (operator === '>=') return field >= num;
+  if (operator === '<=') return field <= num;
+  if (operator === '==') return field === num;
+  return false;
+}
+
 /** Evaluate a single rule against a customer. */
 function matchesRule(c: Customer, rule: SegmentRule): boolean {
   const v = rule.value;
@@ -135,22 +136,17 @@ function matchesRule(c: Customer, rule: SegmentRule): boolean {
     case 'totalSpent':
     case 'totalOrders':
     case 'averageOrderValue':
-    case 'loyaltyPoints': {
-      const field = c[rule.field] as number;
-      const num = Number(v);
-      if (rule.operator === '>') return field > num;
-      if (rule.operator === '<') return field < num;
-      if (rule.operator === '>=') return field >= num;
-      if (rule.operator === '<=') return field <= num;
-      if (rule.operator === '==') return field === num;
-      return false;
+    case 'loyaltyPoints':
+      return compareNumbers(c[rule.field] as number, rule.operator, Number(v));
+    // 'lastOrderDate' compares days since the last order, so the value is a day count.
+    case 'lastOrderDate': {
+      const days = daysSinceLastOrder(c);
+      return days === null ? false : compareNumbers(days, rule.operator, Number(v));
     }
     case 'city':
       return rule.operator === '==' ? c.city === v : String(c.city).toLowerCase().includes(String(v).toLowerCase());
     case 'tags':
       return c.tags.some((t) => t.toLowerCase() === String(v).toLowerCase());
-    case 'lastOrderDate':
-      return true;
     default:
       return false;
   }
@@ -200,7 +196,7 @@ function Avatar({ name, initials: init, size = 44, color }: { name: string; init
 
 function Badge({ children, className = '' }: { children: React.ReactNode; className?: string }) {
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${className} text-[11px]`}>
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 font-normal ${className} text-[12px]`}>
       {children}
     </span>
   );
@@ -210,7 +206,7 @@ function SegmentBadge({ segment, className = '' }: { segment: string; className?
   const color = SEGMENT_COLORS[segment] ?? '#111111';
   return (
     <span
-      className={`inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-semibold ${className}`}
+      className={`inline-flex items-center rounded-sm px-2 py-1 text-[12px] font-normal ${className}`}
       style={{ backgroundColor: color, color: '#fff' }}
     >
       {segment}
@@ -325,13 +321,13 @@ function Select({ value, onChange, options, className = '' }: { value: string; o
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="relative w-full min-w-0 appearance-none rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-medium text-gray-700 outline-none transition-colors focus:border-gray-400"
+        className="relative w-full min-w-0 appearance-none rounded-lg border border-gray-200 bg-white py-[8px] pl-3 pr-9 text-left text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
       >
         {selected}
         <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
       </button>
       {open && (
-        <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-lg [&::-webkit-scrollbar]:hidden">
+        <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-60 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg [&::-webkit-scrollbar]:hidden">
           {options.map((o) => (
             <button
               key={o.value}
@@ -367,28 +363,6 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
   );
 }
 
-function StarRating({ rating, onChange, size = 16 }: { rating: number; onChange?: (r: number) => void; size?: number }) {
-  return (
-    <span className="inline-flex items-center gap-0.5">
-      {[1, 2, 3, 4, 5].map((i) => (
-        <button
-          key={i}
-          type="button"
-          disabled={!onChange}
-          onClick={() => onChange?.(i)}
-          className={onChange ? 'cursor-pointer' : 'cursor-default'}
-          aria-label={`${i} star${i > 1 ? 's' : ''}`}
-        >
-          <Star
-            style={{ width: size, height: size }}
-            className={i <= rating ? 'fill-yellow-400 text-yellow-400' : 'fill-gray-200 text-gray-200'}
-          />
-        </button>
-      ))}
-    </span>
-  );
-}
-
 function ProgressBar({ value, max }: { value: number; max: number }) {
   const pct = max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
   return (
@@ -398,7 +372,7 @@ function ProgressBar({ value, max }: { value: number; max: number }) {
   );
 }
 
-function Modal({ open, onClose, title, children, maxWidth = 'max-w-md', className, header }: { open: boolean; onClose: () => void; title: string; children: React.ReactNode; maxWidth?: string; className?: string; header?: React.ReactNode }) {
+function Modal({ open, onClose, title, children, maxWidth = 'max-w-md', className, header, bodyClassName }: { open: boolean; onClose: () => void; title: string; children: React.ReactNode; maxWidth?: string; className?: string; header?: React.ReactNode; bodyClassName?: string }) {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -411,7 +385,7 @@ function Modal({ open, onClose, title, children, maxWidth = 'max-w-md', classNam
             <IconButton title="Close" onClick={onClose}><X className="h-4 w-4" /></IconButton>
           </div>
         )}
-        <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
+        <div className={cn('min-h-0 flex-1 overflow-y-auto p-5', bodyClassName)}>{children}</div>
       </div>
     </div>
   );
@@ -448,7 +422,7 @@ function Drawer({ open, onClose, width = 'w-[480px]', side = 'right', floating =
             ? 'crm-floating-drawer left-0 top-0 overflow-hidden transform transition-all duration-300 ease-out drawer-slide-in'
             : `${side === 'left' ? 'left-0' : 'right-0'} top-0 h-full ${width} max-w-full flex-col border-l border-gray-200`
         }`}
-        style={floating ? { width: 'min(450px, calc(100vw - 292px))', height: 'calc(100vh - 96px)', marginTop: '89px', marginLeft: `${floatingLeft}px`, borderRadius: '8px', overflow: 'hidden' } : undefined}
+        style={floating ? { width: 'min(450px, calc(100vw - 292px))', height: 'calc(100vh - 89px - 1rem)', marginTop: '89px', marginLeft: `${floatingLeft}px`, borderRadius: '8px', overflow: 'hidden' } : undefined}
       >
         {floating && (
           <style>{`@keyframes slideInFromLeft { from { transform: translateX(-100%); } to { transform: translateX(0); } } .drawer-slide-in { animation: slideInFromLeft 0.3s ease-out; } @media (max-width: 767px) { .crm-floating-drawer { left: 8px !important; margin-left: 0 !important; width: calc(100vw - 16px) !important; } }`}</style>
@@ -515,13 +489,11 @@ const SUB_TABS = [
   { id: 'segments', label: 'Segments', icon: LayoutGrid },
   { id: 'customers', label: 'Customers', icon: User },
   { id: 'credit-ledger', label: 'Credit Ledger', icon: BookOpen },
-  { id: 'feedback', label: 'Feedback', icon: Heart },
-  { id: 'complaints', label: 'Complaints', icon: MessageSquareWarning },
 ] as const;
 
 type SubTabId = (typeof SUB_TABS)[number]['id'];
 
-export default function CRMModule({ initialTab = 'customers' }: { initialTab?: SubTabId }) {
+export default function CRMModule({ initialTab = 'customers', range }: { initialTab?: SubTabId; range?: RangeId }) {
   const [activeTab, setActiveTab] = useState<SubTabId>(initialTab);
   useEffect(() => setActiveTab(initialTab), [initialTab]);
 
@@ -529,8 +501,6 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
   const customers = useCustomers();
   const segments = useSegments();
   const transactions = useCreditTransactions();
-  const feedback = useFeedback();
-  const complaints = useComplaints();
 
   // Toasts — disabled: no CRM toast notifications.
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -544,8 +514,6 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
     setDrawerCustomerId(id);
     setDrawerInitialTab(tab);
   };
-
-  const openComplaintsCount = complaints.filter((c) => c.status === 'Open' || c.status === 'Escalated').length;
 
   /* â”€â”€ Cross-tab mutations â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
@@ -569,14 +537,6 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
   // Segments live in the store; the Segments tab is the only write path.
   const setSegments = useCallback((updater: React.SetStateAction<Segment[]>) => {
     setSegmentsList((prev) => (typeof updater === 'function' ? (updater as (p: Segment[]) => Segment[])(prev) : updater));
-  }, []);
-
-  const setFeedback = useCallback((updater: React.SetStateAction<Feedback[]>) => {
-    setFeedbackList((prev) => (typeof updater === 'function' ? updater(prev) : updater));
-  }, []);
-
-  const setComplaints = useCallback((updater: React.SetStateAction<Complaint[]>) => {
-    setComplaintsList((prev) => (typeof updater === 'function' ? updater(prev) : updater));
   }, []);
 
   // Apply a credit transaction: records the ledger row and, for bulk
@@ -623,51 +583,22 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
         ...data,
         segment: data.status === 'Blacklisted' ? ('Lost' as SegmentType) : autoSegment(data, segments),
       };
-      storeUpsertCustomer(withSegment);
+      // Upsert matches on phone, so editing an existing record's number would
+      // insert a second customer and leave the original untouched.
+      if (customers.some((c) => c.id === data.id)) storeUpdateCustomer(data.id, withSegment);
+      else storeUpsertCustomer(withSegment);
     },
-    [segments],
+    [segments, customers],
   );
 
-  const escalateFeedbackToComplaint = useCallback(
-    (fb: Feedback) => {
-      const cust = customers.find((c) => c.id === fb.customerId);
-      const isVip = cust?.segment === 'VIP';
-      const highPriorityCat = fb.category === 'Food Quality' || fb.category === 'Service';
-      const priority: Priority = isVip && highPriorityCat ? 'High' : 'Medium';
-      setComplaints((prev) => [
-        {
-          id: Math.max(0, ...prev.map((c) => c.id)) + 1,
-          customerId: fb.customerId,
-          customerName: fb.customerName,
-          orderId: fb.orderId,
-          date: TODAY,
-          category: (fb.category === 'Ambiance' || fb.category === 'Value' || fb.category === 'Overall' ? 'Other' : fb.category) as ComplaintCategory,
-          priority,
-          status: 'Open',
-          subject: `Escalated from feedback: ${fb.category}`,
-          description: fb.comment,
-          assignedTo: null,
-          resolution: null,
-          resolvedAt: null,
-          compensation: 0,
-          followUpDate: null,
-        },
-        ...prev,
-      ]);
-      pushToast(`Escalated to a ${priority} priority complaint`, 'info');
-      setActiveTab('complaints');
-    },
-    [customers, pushToast],
-  );
 
   const shared = {
     customers, setCustomers,
     segments, setSegments,
     transactions, setTransactions,
-    feedback, setFeedback,
-    complaints, setComplaints,
-    addTransaction, saveCustomer, escalateFeedbackToComplaint,
+    addTransaction, saveCustomer,
     pushToast, openCustomer,
+    range,
   };
 
   return (
@@ -677,8 +608,6 @@ export default function CRMModule({ initialTab = 'customers' }: { initialTab?: S
         {activeTab === 'segments' && <SegmentsTab {...shared} />}
         {activeTab === 'customers' && <CustomersTab {...shared} />}
         {activeTab === 'credit-ledger' && <CreditLedgerTab {...shared} />}
-        {activeTab === 'feedback' && <FeedbackTab {...shared} />}
-        {activeTab === 'complaints' && <ComplaintsTab {...shared} />}
       </div>
 
       {/* Global customer detail drawer */}
@@ -704,15 +633,13 @@ interface SharedProps {
   setSegments: React.Dispatch<React.SetStateAction<Segment[]>>;
   transactions: CreditTransaction[];
   setTransactions: React.Dispatch<React.SetStateAction<CreditTransaction[]>>;
-  feedback: Feedback[];
-  setFeedback: React.Dispatch<React.SetStateAction<Feedback[]>>;
-  complaints: Complaint[];
-  setComplaints: React.Dispatch<React.SetStateAction<Complaint[]>>;
   addTransaction: (customerId: number, type: CreditType, amount: number, description: string, orderId: number | null, staffName: string) => boolean;
   saveCustomer: (data: Customer) => void;
-  escalateFeedbackToComplaint: (fb: Feedback) => void;
   pushToast: (message: string, tone?: Toast['tone']) => void;
   openCustomer: (id: number, tab?: CustomerDrawerTab) => void;
+  /** The admin panel's day filter. Only the Credit Ledger tab is a dated ledger,
+   *  so only it reads this. */
+  range?: RangeId;
 }
 
 /* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
@@ -723,12 +650,12 @@ const EMPTY_CUSTOMER = (id: number): Customer => ({
   id, name: '', email: '', phone: '', avatar: '', dateOfBirth: null, anniversary: null,
   address: '', city: 'New York', zipCode: '', segment: 'New', totalOrders: 0, totalSpent: 0,
   averageOrderValue: 0, lastOrderDate: null, lastVisitDate: null, favoriteItems: [],
-  dietaryPreferences: [], allergies: [], creditBalance: 0, creditLimit: 100, loyaltyPoints: 0,
+  dietaryPreferences: [], allergies: [], creditBalance: 0, creditLimit: DEFAULT_CREDIT_LIMIT, loyaltyPoints: 0,
   referralCount: 0, notes: '', tags: [], createdAt: TODAY, status: 'Active',
 });
 
 function CustomersTab(props: SharedProps) {
-  const { customers, openCustomer, saveCustomer, pushToast } = props;
+  const { customers, openCustomer, saveCustomer, pushToast, range } = props;
   const [segFilter, setSegFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [query, setQuery] = useState('');
@@ -740,13 +667,40 @@ function CustomersTab(props: SharedProps) {
     return customers.filter((c) => {
       if (segFilter !== 'All' && c.segment !== segFilter) return false;
       if (statusFilter !== 'All' && c.status !== statusFilter) return false;
+      // The header's day window bounds the LIST by the customer's own activity
+      // date, walking back from Last Visit to Last Order to the record's creation
+      // date so no row vanishes merely for having a blank visit field. The four
+      // cards above deliberately stay whole-book: "Outstanding Credit" is a live
+      // balance, not a period's activity.
+      if (!isDayInListWindow(c.lastVisitDate ?? c.lastOrderDate ?? c.createdAt, range)) return false;
       if (q) {
         const hay = `${c.name} ${c.phone} ${c.email} ${c.city} ${c.tags.join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [customers, segFilter, statusFilter, query]);
+  }, [customers, segFilter, statusFilter, query, range]);
+
+  // The banner's Export writes this same list. Money columns carry the RAW numbers,
+  // not the `Rs 1,234` text on screen, so the file stays summable.
+  useEffect(
+    () =>
+      registerExportProvider('customers', () => ({
+        filename: 'customers',
+        headers: ['Customer', 'Phone', 'Segment', 'Orders', 'Spent', 'Credit Balance', 'Last Visit', 'Status'],
+        rows: filtered.map((c) => [
+          c.name,
+          c.phone,
+          c.segment,
+          c.totalOrders,
+          c.totalSpent,
+          c.creditBalance,
+          c.lastVisitDate ?? '',
+          c.status,
+        ]),
+      })),
+    [filtered],
+  );
 
   const stats = useMemo(() => {
     const total = customers.length;
@@ -797,12 +751,9 @@ function CustomersTab(props: SharedProps) {
       </div>
       </div>
 
-      {filtered.length === 0 ? (
-        <EmptyState icon={Users} title="No customers found" hint="Try adjusting your filters or add a new customer." />
-      ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm transition-all duration-150 hover:shadow-md">
           <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-            <table className="w-full min-w-[820px] border-collapse text-[12px]">
+            <table className={`row-accent w-full min-w-[880px] border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}>
             <thead className="sticky top-0 z-10">
               <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-white/90 shadow-sm">
                 <th className="w-[200px] px-3 py-3 text-center text-[12px] font-normal">Customer</th>
@@ -817,6 +768,18 @@ function CustomersTab(props: SharedProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={9} className="px-3 py-0 align-middle">
+                    <LiveEmptyState
+                      filtered={false}
+                      title="No customers found"
+                      body="Try adjusting your filters or add a new customer."
+                      glyph={<img src="/icons/customers.png" alt="" aria-hidden="true" className="w-7 h-7" />}
+                    />
+                  </td>
+                </tr>
+              )}
               {filtered.map((c) => (
                 <tr key={c.id} onClick={() => openCustomer(c.id)} className="group cursor-pointer text-center transition-colors [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0 hover:bg-gray-50/70">
                   <td className="px-6 py-3 text-[12px] font-normal">
@@ -848,7 +811,6 @@ function CustomersTab(props: SharedProps) {
           </table>
           </div>
         </div>
-      )}
 
       {showModal && editing && (
         <CustomerModal
@@ -922,7 +884,7 @@ function CustomerModal({ customer, isNew, onClose, onSave }: { customer: Custome
           <div><Label>Credit Limit</Label><Input type="number" value={form.creditLimit} onChange={(e) => set('creditLimit', Number(e.target.value))} /></div>
           <div><Label>Status</Label><Select value={form.status} onChange={(v) => set('status', v as CustomerStatus)} options={['Active', 'Inactive', 'Blacklisted'].map((s) => ({ value: s, label: s }))} /></div>
         </div>
-        <div><Label>Notes</Label><Textarea value={form.notes} onChange={(e) => set('notes', e.target.value)} rows={2} placeholder="Internal notes..." /></div>
+        <div><Label>Notes</Label><Textarea value={form.notes} onChange={(e) => set('notes', e.target.value)} rows={2} placeholder="Internal notes..." className="field-sizing-fixed h-[160px] resize-none" /></div>
         <div className="flex justify-end gap-2 pt-1">
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
           <Button onClick={submit}>{isNew ? 'Add Customer' : 'Save Changes'}</Button>
@@ -934,10 +896,10 @@ function CustomerModal({ customer, isNew, onClose, onSave }: { customer: Custome
 
 /* â”€â”€ Customer Detail Drawer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
-type CustomerDrawerTab = 'overview' | 'orders' | 'credit' | 'feedback' | 'complaints' | 'notes';
+type CustomerDrawerTab = 'overview' | 'orders' | 'credit' | 'notes';
 
 function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedProps & { customerId: number; initialTab: CustomerDrawerTab; onClose: () => void }) {
-  const { customers, transactions, feedback, complaints, addTransaction, setCustomers, pushToast } = props;
+  const { customers, transactions, addTransaction, setCustomers, pushToast } = props;
   // Track the admin sidebar width so the floating drawer always lines up
   // vertically with the header's left edge — expanded (272) or collapsed (80).
   // When collapsed, nudge the drawer 7px right so it clears the narrowed sidebar.
@@ -970,37 +932,45 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
     });
   }, [allOrders, cNorm, c.name]);
 
-  const orderTypeMix = useMemo(() => {
-    const labels: Record<string, string> = { 'dine-in': 'Dine-in', takeaway: 'Takeaway', delivery: 'Delivery' };
-    const acc: Record<string, number> = {};
+  // Billed vs collected per calendar month; `order.credit` is what stayed on account.
+  const salesVsCollected = useMemo(() => {
+    const bucket: Record<string, { billed: number; collected: number }> = {};
+    const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const touch = (k: string) => {
+      if (!bucket[k]) bucket[k] = { billed: 0, collected: 0 };
+      return bucket[k];
+    };
+
     for (const o of customerOrders) {
-      if (o.status === 'CANCELLED') continue;
-      const k = o.orderType || 'dine-in';
-      acc[k] = (acc[k] || 0) + o.total;
+      if (o.status === 'CANCELLED' || !o.createdAt) continue;
+      const b = touch(monthKey(new Date(o.createdAt)));
+      b.billed += o.total ?? 0;
+      b.collected += Math.max(0, (o.total ?? 0) - (o.credit ?? 0));
     }
-    const total = Object.values(acc).reduce((a, b) => a + b, 0);
-    if (!total) return [] as { name: string; value: number }[];
-    return Object.entries(acc).map(([k, v]) => ({ name: labels[k] || k, value: Math.round((v / total) * 100) }));
-  }, [customerOrders]);
-
-  const paymentMix = useMemo(() => {
-    const labels: Record<string, string> = { cash: 'Cash', card: 'Card', online: 'Online', split: 'Split' };
-    const acc: Record<string, number> = {};
-    for (const o of customerOrders) {
-      if (o.status === 'CANCELLED') continue;
-      const k = o.paymentMethod || 'cash';
-      acc[k] = (acc[k] || 0) + o.total;
+    for (const t of transactions) {
+      if (t.customerId !== c.id || t.type !== 'Payment Received') continue;
+      const d = new Date(t.date);
+      if (Number.isNaN(d.getTime())) continue;
+      touch(monthKey(d)).collected += Math.abs(t.amount);
     }
-    const total = Object.values(acc).reduce((a, b) => a + b, 0);
-    if (!total) return [] as { name: string; value: number }[];
-    return Object.entries(acc).map(([k, v]) => ({ name: labels[k] || k, value: Math.round((v / total) * 100) }));
-  }, [customerOrders]);
 
-  const custTxns = transactions.filter((t) => t.customerId === c.id);
-  const custFeedback = feedback.filter((f) => f.customerId === c.id);
-  const custComplaints = complaints.filter((x) => x.customerId === c.id);
+    return Object.keys(bucket)
+      .sort()
+      .map((k) => {
+        const [y, m] = k.split('-').map(Number);
+        return {
+          month: new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short', year: '2-digit' }),
+          billed: Math.round(bucket[k].billed),
+          collected: Math.round(bucket[k].collected),
+        };
+      });
+  }, [customerOrders, transactions, c.id]);
 
-  const drawerTabs: CustomerDrawerTab[] = ['overview', 'orders', 'credit', 'feedback', 'complaints', 'notes'];
+  // One row per credit-carrying invoice; the rules (and the money) live in
+  // `creditInvoiceRows`, so the drawer just renders what the engine reports.
+  const creditInvoices = useMemo(() => creditInvoiceRows(customerOrders), [customerOrders]);
+
+  const drawerTabs: CustomerDrawerTab[] = ['overview', 'orders', 'credit', 'notes'];
 
   const blacklist = () => {
     setCustomers((prev) => prev.map((x) => (x.id === c.id ? { ...x, status: x.status === 'Blacklisted' ? 'Active' : 'Blacklisted' } : x)));
@@ -1028,9 +998,9 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
          ))}
        </div>
 
-      <div className="flex-1 min-h-0 overflow-hidden p-4">
+      <div className={`flex-1 min-h-0 overflow-hidden px-4 pb-4 ${tab === 'overview' ? 'pt-1' : tab === 'credit' ? 'pt-0' : 'pt-4'}`}>
         {tab === 'overview' && (
-          <div className="inv-no-scrollbar flex h-full min-h-0 flex-col gap-3 overflow-y-auto">
+          <div className="inv-no-scrollbar grid h-full min-h-0 grid-rows-[auto_auto_minmax(180px,1fr)] gap-3 overflow-y-auto [align-content:safe_center]">
             <section>
 <div className="flex items-center gap-2 bg-white">
                 <svg width="0" height="0" className="absolute" aria-hidden>
@@ -1062,51 +1032,26 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
               <StatCard compact label="Spent" value={money(c.totalSpent)} delta="" positive hint="Total amount spent" icon={Gift} />
               <StatCard compact label="Orders" value={String(c.totalOrders)} delta="" positive hint="Total orders placed" icon={BookOpen} />
             </section>
-            <section className="grid grid-cols-2 gap-3">
-              <div className="flex min-w-0 flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-                <h3 className="text-sm font-bold text-black">Sales by Order Type</h3>
-                <p className="text-xs text-gray-500">Share of net sales by channel</p>
-                {orderTypeMix.length === 0 ? (
-                  <p className="py-8 text-center text-[11px] text-gray-400">No sales recorded yet.</p>
-                ) : (
-                  <div className="mt-2 h-[220px] w-full">
-                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-                      <PieChart>
-                        <Pie data={orderTypeMix} dataKey="value" nameKey="name" outerRadius="78%" paddingAngle={3} cornerRadius={4} stroke="#fff" strokeWidth={2}>
-                          {orderTypeMix.map((entry, i) => (
-                            <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
-                          ))}
-                        </Pie>
-                        <Tooltip content={(p) => <ChartTooltip {...p} valueMap={{ value: (v) => `${v}%` }} />} />
-                        <Legend verticalAlign="bottom" height={28} iconType="circle" iconSize={8} formatter={renderLegend()} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  </div>
-                )}
-              </div>
-              <div className="flex min-w-0 flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-                <h3 className="text-sm font-bold text-black">Sales by Payment Method</h3>
-                <p className="text-xs text-gray-500">Share of collected payments</p>
-                {paymentMix.length === 0 ? (
-                  <p className="py-8 text-center text-[11px] text-gray-400">No payments recorded yet.</p>
-                ) : (
-                  <div className="mt-2 h-[220px] w-full">
-                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-                      <BarChart data={paymentMix} layout="vertical" margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} horizontal={false} />
-                        <XAxis type="number" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} tickFormatter={(v) => `${v}%`} />
-                        <YAxis type="category" dataKey="name" width={52} tick={AXIS_TICK} axisLine={false} tickLine={false} />
-                        <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} valueMap={{ value: (v) => `${v}%` }} />} />
-                        <Bar dataKey="value" radius={[0, 4, 4, 0]} maxBarSize={26}>
-                          {paymentMix.map((entry, i) => (
-                            <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                )}
-              </div>
+            <section className="flex min-h-0 min-w-0 flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+              <h3 className="text-sm font-bold text-black">Sales vs Payments</h3>
+              <p className="text-xs text-gray-500">Billed and collected per month</p>
+              {salesVsCollected.length === 0 ? (
+                <p className="py-8 text-center text-[11px] text-gray-400">No sales recorded yet.</p>
+              ) : (
+                <div className="mt-2 min-h-0 w-full flex-1">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                    <LineChart data={salesVsCollected} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
+                      <XAxis dataKey="month" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
+                      <YAxis width={48} tick={AXIS_TICK} axisLine={false} tickLine={false} tickFormatter={(v: number) => `${getCurrency().symbol} ${v >= 1000 ? `${Math.round(v / 1000)}k` : v}`} />
+                      <Tooltip cursor={TOOLTIP_LINE_CURSOR} content={(p) => <ChartTooltip {...p} valueMap={{ billed: (v) => money(v), collected: (v) => money(v) }} />} />
+                      <Legend verticalAlign="bottom" height={28} iconType="circle" iconSize={8} formatter={renderLegend()} />
+                      <Line type="monotone" dataKey="billed" name="Sales billed" stroke="#dc2626" strokeWidth={2} dot={{ r: 2.5 }} activeDot={{ r: 4 }} />
+                      <Line type="monotone" dataKey="collected" name="Payments collected" stroke="#059669" strokeWidth={2} dot={{ r: 2.5 }} activeDot={{ r: 4 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
             </section>
           </div>
         )}
@@ -1217,82 +1162,44 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
         )}
 
         {tab === 'credit' && (
-          <div className="flex h-full min-h-0 flex-col gap-4">
-            <div className="rounded-2xl border border-gray-200 p-4 text-center">
+          <div className="flex h-full min-h-0 flex-col gap-3">
+            <div className="rounded-2xl border border-gray-200 px-4 py-8 text-center">
               <p className="text-[11px] uppercase tracking-widest text-gray-400">Current Balance</p>
               <p className={`text-3xl font-bold ${c.creditBalance > 0 ? 'text-emerald-600' : c.creditBalance < 0 ? 'text-red-600' : 'text-gray-500'}`}>
                 {c.creditBalance < 0 ? '-' : ''}{money(c.creditBalance)}
               </p>
               <div className="mt-3">
-                <div className="mb-1 flex justify-between text-[11px] text-gray-400"><span>Credit used</span><span>Limit {money(c.creditLimit)}</span></div>
-                <ProgressBar value={Math.max(0, -c.creditBalance)} max={c.creditLimit || 1} />
+                <div className="mb-1 flex justify-between text-[11px] text-gray-400"><span>Credit used</span><span>{c.creditLimit > 0 ? `Limit ${money(c.creditLimit)}` : 'No limit set'}</span></div>
+                {c.creditLimit > 0
+                  ? <ProgressBar value={Math.max(0, -c.creditBalance)} max={c.creditLimit} />
+                  : <div className="h-2 w-full rounded-full bg-gray-200" />}
               </div>
             </div>
-            <div className="flex justify-end"><Button size="sm" onClick={() => setShowAddCredit(true)} disabled={c.status === 'Blacklisted'}><Plus className="h-4 w-4" />Add Credit</Button></div>
+            <div className="flex justify-end"><Button size="sm" className="rounded-sm" onClick={() => setShowAddCredit(true)} disabled={c.status === 'Blacklisted'}><Plus className="h-4 w-4" />Add Credit</Button></div>
             <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-gray-200">
               <div className="inv-no-scrollbar h-full min-h-0 overflow-auto">
               <table className="w-full min-w-[340px] table-fixed border-collapse text-[12px]">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                    <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Date</th>
-                    <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Type</th>
+                    <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Invoice</th>
+                    <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Status</th>
                     <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Amount</th>
                     <th className="text-[12px] whitespace-nowrap px-3 py-3 font-normal text-center">Balance</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {custTxns.map((t) => (
-                    <tr key={t.id} className="border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50 [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0">
-                      <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-500">{t.date}</td>
-                      <td className="text-[12px] font-normal px-3 py-3 text-center"><CreditTypeBadge type={t.type} /></td>
-                      <td className={`text-[12px] font-semibold px-3 py-3 text-center ${t.amount >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{t.amount >= 0 ? '+' : '-'}{money(t.amount)}</td>
-                      <td className="text-[12px] font-semibold px-3 py-3 text-center text-gray-900">{money(t.balanceAfter)}</td>
+                  {creditInvoices.map((o) => (
+                    <tr key={o.orderNumber} className="border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50 [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0">
+                      <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-900">{`BP-${String(o.orderNumber).padStart(5, '0')}`}</td>
+                      <td className="text-[12px] font-normal px-3 py-3 text-center"><CreditStatusBadge status={o.status} /></td>
+                      <td className="text-[12px] font-normal px-3 py-3 text-center text-red-600">{money(o.amount)}</td>
+                      <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-900">{money(o.balance)}</td>
                     </tr>
                   ))}
-                  {custTxns.length === 0 && <tr><td colSpan={4} className="px-3 py-6 text-center text-gray-400">No transactions.</td></tr>}
+                  {creditInvoices.length === 0 && <tr><td colSpan={4} className="px-3 py-6 text-center text-gray-400">No credit on any invoice.</td></tr>}
                 </tbody>
               </table>
               </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 'feedback' && (
-          <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200">
-            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
-              {custFeedback.length === 0 ? (
-                <EmptyState className="h-full border-0 bg-transparent" icon={Heart} title="No feedback" hint="This customer hasn't left feedback yet." />
-              ) : (
-                <div className="flex flex-col gap-3">
-                  {custFeedback.map((f) => (
-                    <div key={f.id} className="rounded-xl border border-gray-200 p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2"><StarRating rating={f.rating} /><SentimentBadge sentiment={f.sentiment} /></div>
-                      <p className="mt-1.5 text-[13px] italic text-gray-700">{f.comment}</p>
-                      <p className="mt-1 text-[11px] text-gray-400">{f.category} · {f.date}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {tab === 'complaints' && (
-          <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200">
-            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
-              {custComplaints.length === 0 ? (
-                <EmptyState className="h-full border-0 bg-transparent" icon={MessageSquareWarning} title="No complaints" hint="This customer has no logged complaints." />
-              ) : (
-                <div className="flex flex-col gap-3">
-                  {custComplaints.map((x) => (
-                    <div key={x.id} className="rounded-xl border border-gray-200 p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2"><PriorityBadge priority={x.priority} /><ComplaintStatusBadge status={x.status} /></div>
-                      <p className="mt-1.5 text-[13px] font-semibold text-gray-900">{x.subject}</p>
-                      <p className="mt-0.5 text-[11px] text-gray-400">{x.date} · {x.assignedTo ?? 'Unassigned'}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
         )}
@@ -1434,7 +1341,7 @@ function SegmentEditorPage({
             <textarea rows={2} value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="What is this group for?" className={`w-full leading-relaxed ${SEG_FIELD_INPUT}`} />
           </label>
 
-          {members.length > 0 && (
+          {mode === 'create' && members.length > 0 && (
             <div>
               <span className={SEG_FIELD_LABEL}>Sample Matches</span>
               <div className="mt-1.5 flex flex-col divide-y divide-gray-100">
@@ -1462,7 +1369,7 @@ function SegmentEditorPage({
                 setForm((f) => ({ ...f, autoAssign: v, type: v ? (next as SegmentDefType) : f.type }));
               }} />
             </div>
-            {form.autoAssign && (
+            {mode === 'create' && form.autoAssign && (
               <div className="mt-3 flex flex-col gap-1.5">
                 <span className={SEG_FIELD_LABEL}>Assign As</span>
                 <Select value={form.type} onChange={(v) => set('type', v as SegmentDefType)} options={SEG_TYPES.slice(0, 5).map((t) => ({ value: t, label: t }))} />
@@ -1510,7 +1417,7 @@ function SegmentCard({
 
   return (
     <div className="flex flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md">
-      <div className="flex items-start justify-between gap-2 bg-black px-4 py-3">
+      <div className="flex items-start justify-between gap-2 bg-black px-4 py-2.5">
         <div className="min-w-0">
           <p className="truncate text-[15px] font-bold text-white">{segment.name}</p>
           <p className="truncate text-[11px] text-gray-300">{segment.description || 'No description'}</p>
@@ -1529,7 +1436,7 @@ function SegmentCard({
         </div>
       </div>
 
-      <div className="flex flex-1 flex-col gap-3 p-4">
+      <div className="flex flex-1 flex-col gap-3 px-4 py-2.5">
         <div className="grid grid-cols-2 gap-2">
           <div className="rounded-xl border border-gray-100 bg-gray-50/50 py-2 text-center">
             <p className="text-[10px] uppercase tracking-widest text-gray-400">Customers</p>
@@ -1542,8 +1449,6 @@ function SegmentCard({
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ backgroundColor: `${segment.color}18`, color: segment.color }}>{segment.type}</span>
-          {segment.autoAssign && <span className="rounded-full bg-black px-2 py-0.5 text-[11px] font-semibold text-white">Auto</span>}
           {m.credit > 0 && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-600">Credit {money(m.credit)}</span>}
         </div>
 
@@ -1563,7 +1468,7 @@ function SegmentCard({
         </button>
       </div>
 
-      <div className="border-t border-gray-100 p-4">
+      <div className="border-t border-gray-100 px-4 py-2.5">
         <button type="button" onClick={onView} className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-black py-2.5 text-sm font-semibold text-white transition-colors hover:bg-gray-800">
           <Users className="h-4 w-4" /> View Customers
         </button>
@@ -1577,8 +1482,6 @@ function SegmentCard({
    TAB 2: SEGMENTS
    ════════════════════════════════════════════════════════════════════════ */
 
-type SegmentViewId = 'grid' | 'customers' | 'rules' | 'create';
-
 const SEG_TYPES: SegmentDefType[] = ['VIP', 'Regular', 'New', 'At Risk', 'Lost', 'Corporate', 'Family', 'Custom'];
 
 const RULE_FIELDS: { value: SegmentRule['field']; label: string; numeric: boolean }[] = [
@@ -1588,7 +1491,7 @@ const RULE_FIELDS: { value: SegmentRule['field']; label: string; numeric: boolea
   { value: 'loyaltyPoints', label: 'Loyalty Points', numeric: true },
   { value: 'city', label: 'City', numeric: false },
   { value: 'tags', label: 'Has Tag', numeric: false },
-  { value: 'lastOrderDate', label: 'Last Order Date', numeric: false },
+  { value: 'lastOrderDate', label: 'Days Since Last Order', numeric: true },
 ];
 
 const NUM_OPERATORS: SegmentRule['operator'][] = ['>', '>=', '<', '<=', '=='];
@@ -1635,20 +1538,6 @@ function segmentMetrics(members: Customer[]) {
   };
 }
 
-/** Header of a segment sub-page (create / rules / customers) — Back + title + actions. */
-function SegmentPageHeader({ title, hint, onBack, children }: { title: string; hint: string; onBack: () => void; children?: React.ReactNode }) {
-  return (
-    <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
-      <IconButton title="Back" onClick={onBack} className="border border-gray-200"><ArrowLeft className="h-4 w-4" /></IconButton>
-      <div className="min-w-0 flex-1">
-        <h3 className="truncate text-[15px] font-bold text-gray-900">{title}</h3>
-        <p className="truncate text-[12px] text-gray-500">{hint}</p>
-      </div>
-      {children}
-    </div>
-  );
-}
-
 function RuleRow({ rule, index, onChange, onRemove }: { rule: SegmentRule; index: number; onChange: (r: SegmentRule) => void; onRemove: () => void }) {
   const field = RULE_FIELDS.find((f) => f.value === rule.field) ?? RULE_FIELDS[0];
   const operators = field.numeric ? NUM_OPERATORS : TEXT_OPERATORS;
@@ -1670,10 +1559,9 @@ function RuleRow({ rule, index, onChange, onRemove }: { rule: SegmentRule; index
 }
 
 
-/** The Segments tab: one page, four views. */
+/** The Segments tab: one page, with the editor and the members list as pop-ups. */
 function SegmentsTab(props: SharedProps) {
-  const { customers, segments, setSegments, pushToast, openCustomer } = props;
-  const [view, setView] = useState<SegmentViewId>('grid');
+  const { customers, segments, setSegments, pushToast, openCustomer, range } = props;
   const [draft, setDraft] = useState<Segment>(() => emptySegment(1));
   const [editingId, setEditingId] = useState<number | null>(null);
   const [memberId, setMemberId] = useState<number | null>(null);
@@ -1683,14 +1571,20 @@ function SegmentsTab(props: SharedProps) {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorMode, setEditorMode] = useState<'create' | 'rules'>('create');
 
-  // Cards always carry live member + revenue figures, never the stored ones.
+  // Cards always carry live member + revenue figures, never the stored ones. The
+  // header's day window bounds MEMBERSHIP the same way the Customers list is
+  // bounded (Last Visit → Last Order → created), so a segment card counts only the
+  // customers of that segment who were active in the period — and its Revenue is
+  // those customers' lifetime spend, because the CRM store holds no per-day spend.
   const rows = useMemo(
     () =>
       segments.map((seg) => {
-        const members = segmentMembers(seg, customers);
+        const members = segmentMembers(seg, customers).filter((c) =>
+          isDayInListWindow(c.lastVisitDate ?? c.lastOrderDate ?? c.createdAt, range),
+        );
         return { seg, members, revenue: members.reduce((s, c) => s + c.totalSpent, 0) };
       }),
-    [segments, customers],
+    [segments, customers, range],
   );
 
   const stats = useMemo(() => {
@@ -1715,6 +1609,34 @@ function SegmentsTab(props: SharedProps) {
             : a.seg.name.localeCompare(b.seg.name));
   }, [rows, query, typeFilter, sortBy]);
 
+  // The banner's Export writes the segments the type/search filters leave, in the
+  // same sort the cards use. Figures come from `segmentMetrics` over the LIVE
+  // member list — the same source the cards print — never the stored `customerCount`
+  // / `totalRevenue`, which drift with the membership rules.
+  useEffect(
+    () =>
+      registerExportProvider('segments', () => ({
+        filename: 'segments',
+        headers: ['Segment', 'Type', 'Customers', 'Active', 'Orders', 'Revenue', 'Avg order', 'Credit owed', 'Auto-assign', 'Description'],
+        rows: filtered.map(({ seg, members, revenue }) => {
+          const m = segmentMetrics(members);
+          return [
+            seg.name,
+            seg.type,
+            m.count,
+            m.active,
+            m.orders,
+            +revenue.toFixed(2),
+            +m.aov.toFixed(2),
+            +m.credit.toFixed(2),
+            seg.autoAssign ? 'Yes' : 'No',
+            seg.description || '',
+          ];
+        }),
+      })),
+    [filtered],
+  );
+
   const openCreate = useCallback(() => {
     setDraft(emptySegment(Math.max(0, ...segments.map((s) => s.id)) + 1));
     setEditingId(null);
@@ -1723,7 +1645,7 @@ function SegmentsTab(props: SharedProps) {
   }, [segments]);
 
   const openRules = (seg: Segment) => { setDraft(seg); setEditingId(seg.id); setEditorMode('rules'); setEditorOpen(true); };
-  const openMembers = (id: number) => { setMemberId(id); setView('customers'); };
+  const openMembers = (id: number) => setMemberId(id);
   const closeEditor = () => { setEditorOpen(false); setEditingId(null); };
 
   // The header's "New Segment" button fires this event — the same contract
@@ -1769,35 +1691,29 @@ function SegmentsTab(props: SharedProps) {
 
   return (
     <>
-      {editorOpen && (
+      {memberSeg && (
         <Modal
           open
-          onClose={closeEditor}
+          onClose={() => setMemberId(null)}
           title=""
           className={modalClassName}
-          header={editorHeader}
+          header={
+            <div className="flex shrink-0 items-center justify-between bg-black px-6 py-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
+                  <Users className="h-5 w-5 text-white" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white">{memberSeg.name}</h3>
+                  <p className="text-xs text-gray-300">{`${memberList.length} customer${memberList.length === 1 ? '' : 's'} · ${memberSeg.type}`}</p>
+                </div>
+              </div>
+              <Button variant="secondary" onClick={() => openRules(memberSeg)}><SlidersHorizontal className="h-4 w-4" /> Edit Rules</Button>
+            </div>
+          }
         >
-          <SegmentEditorPage
-            mode={editorMode}
-            segment={draft}
-            customers={customers}
-            onCancel={closeEditor}
-            onSave={save}
-          />
-        </Modal>
-      )}
-      {view === 'customers' && memberSeg ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-5">
-          <SegmentPageHeader
-            title={memberSeg.name}
-            hint={`${memberList.length} customer${memberList.length === 1 ? '' : 's'} · ${memberSeg.type}`}
-            onBack={() => setView('grid')}
-          >
-            <Button variant="secondary" onClick={() => openRules(memberSeg)}><SlidersHorizontal className="h-4 w-4" /> Edit Rules</Button>
-          </SegmentPageHeader>
-
           {memberList.length === 0 ? (
-            <EmptyState icon={Users} title="No customers in this segment" hint="Loosen the rules, or wait for matching customers to be added." />
+            <EmptyState icon={Users} title="No customers in this segment" hint="Loosen the rules, or wait for matching customers to be added." className="h-full py-0" />
           ) : (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
               <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
@@ -1839,9 +1755,27 @@ function SegmentsTab(props: SharedProps) {
               </div>
             </div>
           )}
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-5">
+        </Modal>
+      )}
+      {editorOpen && (
+        <Modal
+          open
+          onClose={closeEditor}
+          title=""
+          className={modalClassName}
+          header={editorHeader}
+          bodyClassName="inv-no-scrollbar"
+        >
+          <SegmentEditorPage
+            mode={editorMode}
+            segment={draft}
+            customers={customers}
+            onCancel={closeEditor}
+            onSave={save}
+          />
+        </Modal>
+      )}
+      <div className="flex min-h-0 flex-1 flex-col gap-5">
           <div className="z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5 lg:sticky lg:top-0">
             <div className="grid w-full grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-5">
               <StatCard label="Segments" value={String(stats.count)} delta="" positive hint="Saved customer groups" icon={LayoutGrid} />
@@ -1886,7 +1820,6 @@ function SegmentsTab(props: SharedProps) {
             </div>
           )}
         </div>
-      )}
     </>
   );
 }
@@ -1897,60 +1830,122 @@ function SegmentsTab(props: SharedProps) {
 // ponytail: short labels for selects only — stored values stay the full CreditType strings
 const CREDIT_TYPE_SHORT: Record<CreditType, string> = {
   'Credit Added': 'Added',
-  'Credit Used': 'Used',
-  'Payment Received': 'Received',
+  'Credit Used': 'Credited',
+  'Payment Received': 'Paid',
   'Refund Issued': 'Refund',
   Adjustment: 'Adjust',
 };
 const CREDIT_TYPES = Object.keys(CREDIT_TYPE_SHORT) as CreditType[];
 
+/** Colour for the ledger type chip in the tables. */
+const CREDIT_TYPE_TONE: Record<CreditType, string> = {
+  'Credit Added': 'bg-emerald-600 text-white',
+  'Credit Used': 'bg-orange-600 text-white',
+  'Payment Received': 'bg-emerald-600 text-white',
+  'Refund Issued': 'bg-red-600 text-white',
+  Adjustment: 'bg-yellow-500 text-gray-900',
+};
+
 function CreditTypeBadge({ type }: { type: CreditType }) {
-  // Solid fills (white on color) and one fixed width so every type tag in the
-  // ledger lines up in its column.
-  const map: Record<CreditType, string> = {
-    'Credit Added': 'bg-emerald-600 text-white',
-    'Credit Used': 'bg-blue-600 text-white',
-    'Payment Received': 'bg-gray-700 text-white',
-    'Refund Issued': 'bg-amber-600 text-white',
-    Adjustment: 'bg-violet-600 text-white',
-  };
+  // Solid fills (white on color), and the chip fills the CELL rather than carrying a
+  // fixed width: a `w-28` tag inside a `px-3` cell needs 122.4px, which is wider than
+  // a `table-fixed` column in the 450px drawer, so it crossed the column lines.
   return (
     <Badge
-      className={`!font-normal !py-1 !rounded-sm whitespace-nowrap w-28 justify-center ${map[type]} text-[12px]`}
+      className={`!font-normal !py-1 !rounded-sm whitespace-nowrap w-full justify-center ${CREDIT_TYPE_TONE[type]} text-[12px]`}
     >
       {CREDIT_TYPE_SHORT[type]}
     </Badge>
   );
 }
 
+/** Colour for the per-invoice status chip in the customer drawer's credit table. */
+const CREDIT_STATUS_WORD = { UNPAID: 'Unpaid', PARTIAL: 'Partial', PAID: 'Paid' } as const;
+const CREDIT_STATUS_TONE = {
+  UNPAID: 'bg-red-600 text-white',
+  PARTIAL: 'bg-orange-600 text-white',
+  PAID: 'bg-emerald-600 text-white',
+} as const;
+
+function CreditStatusBadge({ status }: { status: string }) {
+  // Unpaid is the catch-all: a bill with credit against it that is neither Partial
+  // nor Paid is still wholly owed. Cancelled / Reversed / Refunded bills never reach
+  // these tables, so they need no tone.
+  const key = status === 'PAID' ? 'PAID' : status === 'PARTIAL' ? 'PARTIAL' : 'UNPAID';
+  return (
+    <Badge
+      className={`!font-normal !py-1 !rounded-sm whitespace-nowrap w-full justify-center ${CREDIT_STATUS_TONE[key]} text-[12px]`}
+    >
+      {CREDIT_STATUS_WORD[key]}
+    </Badge>
+  );
+}
+
 function CreditLedgerTab(props: SharedProps) {
-  const { customers, transactions, addTransaction, openCustomer, pushToast } = props;
-  const [typeFilter, setTypeFilter] = useState('All');
+  const { customers, transactions, addTransaction, openCustomer, pushToast, range } = props;
+  const [statusFilter, setStatusFilter] = useState('All');
   const [query, setQuery] = useState('');
   const [showAdd, setShowAdd] = useState(false);
+  const [ledgerOrders] = usePosOrdersState();
+
+  // The four cards above the table describe the MOVEMENTS in the header's day
+  // window, so they keep reading the transaction list even though the table itself
+  // is now per invoice.
+  const inPeriod = useMemo(
+    () => transactions.filter((t) => isDayInListWindow(t.date, range)),
+    [transactions, range],
+  );
+
+  // Declared before the memos that call it: `const` is in temporal dead zone until
+  // its line runs, so using it inside `filtered` below only worked while the search
+  // box was empty — typing a query threw "Cannot access 'custName' before initialization".
+  const custName = (id: number) => customers.find((c) => c.id === id);
+
+  const lines = useMemo(
+    () => creditLedgerLines(ledgerOrders, customers, transactions),
+    [ledgerOrders, customers, transactions],
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return transactions.filter((t) => {
-      if (typeFilter !== 'All' && t.type !== typeFilter) return false;
+    return lines.filter((l) => {
+      if (!isDayInListWindow(l.date, range)) return false;
+      // A movement line carries a credit type, not a bill status, so picking a
+      // status narrows the table to invoices only.
+      if (statusFilter !== 'All' && (l.invoice === null || l.status !== statusFilter)) return false;
       if (q) {
-        const c = custName(t.customerId);
-        const hay = `${c?.name ?? ''} ${t.description} ${t.staffName} ${t.orderId ?? ''} ${t.type}`.toLowerCase();
+        const c = custName(l.customerId);
+        const hay = `${c?.name ?? ''} ${l.invoice ?? ''} ${l.description ?? ''} ${l.status}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [transactions, typeFilter, query, customers]);
+  }, [lines, statusFilter, query, range, customers]);
 
   const stats = useMemo(() => {
-    const issued = transactions.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
-    const used = transactions.filter((t) => t.amount < 0).reduce((s, t) => s + Math.abs(t.amount), 0);
+    const issued = inPeriod.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
+    const used = inPeriod.filter((t) => t.amount < 0).reduce((s, t) => s + Math.abs(t.amount), 0);
     const net = customers.reduce((s, c) => s + c.creditBalance, 0);
     const overdue = customers.filter((c) => c.creditBalance < 0).length;
     return { issued, used, net, overdue };
-  }, [transactions, customers]);
+  }, [inPeriod, customers]);
 
-  const custName = (id: number) => customers.find((c) => c.id === id);
+  // The banner's Export writes the ledger lines on screen — same Period window, same
+  // status filter. Amount and Balance are RAW: on an invoice line they are the credit
+  // taken and what is still owed; on a movement line, the signed amount and the
+  // account balance after it.
+  useEffect(
+    () =>
+      registerExportProvider('credit-ledger', () => ({
+        filename: 'credit-ledger',
+        headers: ['Customer', 'Invoice', 'Status', 'Amount', 'Balance', 'Description'],
+        rows: filtered.map((l) => {
+          const c = custName(l.customerId);
+          return [c?.name ?? '', l.invoice ?? '', l.status, l.amount, l.balance, l.description ?? ''];
+        }),
+      })),
+    [filtered],
+  );
 
   // The "Add Transaction" action lives in the admin panel header. It fires a
   // `crm:add-transaction` event which we handle here to open the create form.
@@ -1978,51 +1973,61 @@ function CreditLedgerTab(props: SharedProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search transactions by customer, description, staff..."
+            placeholder="Search by customer, invoice or note..."
             className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
-        <Select value={typeFilter} onChange={setTypeFilter} options={['All', ...CREDIT_TYPES].map((v) => ({ value: v, label: v === 'All' ? 'All Types' : CREDIT_TYPE_SHORT[v as CreditType] }))} className="w-44" />
+        <Select value={statusFilter} onChange={setStatusFilter} options={['All', ...Object.keys(CREDIT_STATUS_WORD)].map((v) => ({ value: v, label: v === 'All' ? 'All Status' : CREDIT_STATUS_WORD[v as keyof typeof CREDIT_STATUS_WORD] }))} className="w-44" />
       </div>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm transition-all duration-150 hover:shadow-md">
         <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-          <table className="w-full min-w-[860px] border-collapse text-[12px]">
+          <table className={`w-full min-w-[920px] border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}>
           <thead className="sticky top-0 z-10">
             <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-[12px] text-white/90 shadow-sm">
-              <th className="px-3 py-3 text-[12px] font-normal">Date</th>
               <th className="px-3 py-3 text-[12px] font-normal">Customer</th>
-              <th className="w-36 min-w-36 px-3 py-3 text-[12px] font-normal">Type</th>
+              <th className="px-3 py-3 text-[12px] font-normal">Invoice</th>
+              <th className="w-36 min-w-36 px-3 py-3 text-[12px] font-normal">Status</th>
               <th className="px-3 py-3 text-[12px] font-normal">Amount</th>
               <th className="px-3 py-3 text-[12px] font-normal">Balance</th>
               <th className="px-3 py-3 text-[12px] font-normal">Description</th>
-              <th className="px-3 py-3 text-[12px] font-normal">Order</th>
-              <th className="px-3 py-3 text-[12px] font-normal">Staff</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
-            {filtered.map((t) => {
-              const c = custName(t.customerId);
+            {filtered.map((l) => {
+              const c = custName(l.customerId);
               return (
-                <tr key={t.id} onClick={() => openCustomer(t.customerId, 'credit')} className="group cursor-pointer text-center transition-colors [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0 hover:bg-gray-50/70">
-                  <td className="px-3 py-3 text-[12px] font-normal text-gray-500">{t.date}</td>
+                <tr key={l.key} onClick={() => openCustomer(l.customerId, 'credit')} className="group cursor-pointer text-center transition-colors [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0 hover:bg-gray-50/70">
                   <td className="px-3 py-3 text-[12px] font-normal">
                     <div className="flex items-center justify-center gap-2">
-                      {c && <Avatar name={c.name} initials={c.avatar} size={28} />}
                       <span className="text-[12px] font-normal text-gray-800">{c?.name ?? '—'}</span>
                     </div>
                   </td>
-                  <td className="px-3 py-3 text-[12px] font-normal"><CreditTypeBadge type={t.type} /></td>
-                  <td className={`px-3 py-3 font-normal tabular-nums ${t.amount >= 0 ? 'text-emerald-600' : t.amount < 0 ? 'text-red-600' : 'text-gray-500'} text-[12px]`}>{t.amount >= 0 ? '+' : '-'}{money(t.amount)}</td>
-                  <td className="px-3 py-3 text-[12px] font-normal tabular-nums text-gray-900">{money(t.balanceAfter)}</td>
-                  <td className="px-3 py-3 text-[12px] font-normal text-gray-500">{t.description}</td>
-                  <td className="px-3 py-3 text-[12px] font-normal text-gray-400">{t.orderId ? `#${t.orderId}` : '—'}</td>
-                  <td className="px-3 py-3 text-[12px] font-normal text-gray-500">{t.staffName}</td>
+                  <td className="px-3 py-3 text-[12px] font-normal tabular-nums text-gray-900">{l.invoice ?? '—'}</td>
+                  <td className="px-3 py-3 text-[12px] font-normal">
+                    {l.invoice
+                      ? <CreditStatusBadge status={l.status} />
+                      : <CreditTypeBadge type={l.status as CreditType} />}
+                  </td>
+                  <td className={`px-3 py-3 font-normal tabular-nums ${l.invoice ? 'text-red-600' : l.amount >= 0 ? 'text-emerald-600' : 'text-red-600'} text-[12px]`}>{l.invoice ? money(l.amount) : `${l.amount >= 0 ? '+' : '-'}{money(l.amount)}`}</td>
+                  <td className="px-3 py-3 text-[12px] font-normal tabular-nums text-gray-900">{money(l.balance)}</td>
+                  <td className="px-3 py-3 text-[12px] font-normal text-gray-500">{l.description ?? '—'}</td>
                 </tr>
               );
             })}
-            {filtered.length === 0 && <tr><td colSpan={8} className="px-3 py-10 text-center text-[12px] font-normal text-gray-400">No transactions match your filters.</td></tr>}
+            {filtered.length === 0 && (
+              <tr>
+                <td colSpan={6} className="px-3 py-0 align-middle">
+                  <LiveEmptyState
+                    filtered={false}
+                    title="No credit lines found"
+                    body="Credited invoices and entries recorded with Add Transaction appear here."
+                    glyphSrc="/icons/credit-card.png"
+                  />
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
         </div>
@@ -2053,13 +2058,25 @@ function AddCreditModal({ customers, fixedCustomerId, onClose, onSave }: { custo
   const [type, setType] = useState<CreditType>('Credit Added');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
+  const [error, setError] = useState('');
 
   const submit = () => {
     const num = Number(amount);
     if (!num || isNaN(num)) return;
     // Credit Used & Payment received when reducing balance stored as negative for "used".
     const signed = type === 'Credit Used' ? -Math.abs(num) : type === 'Adjustment' ? num : Math.abs(num);
-    onSave(customerId, type, signed, description || type);
+    const target = customers.find((c) => c.id === customerId);
+    if (target && target.status === 'Blacklisted' && type !== 'Payment Received') {
+      setError(`${target.name} is blacklisted — they can pay down what they owe, but cannot take new credit.`);
+      return;
+    }
+    if (target && target.creditLimit > 0 && signed < 0 && target.creditBalance + signed < -target.creditLimit) {
+      const available = Math.max(0, target.creditLimit + target.creditBalance);
+      setError(`Over the credit limit of ${money(target.creditLimit)}. ${target.name} has ${money(available)} of credit left; this needs ${money(Math.abs(signed))}.`);
+      return;
+    }
+    setError('');
+    onSave(customerId, type, signed, description || CREDIT_TYPE_SHORT[type]);
   };
 
   return (
@@ -2069,9 +2086,9 @@ function AddCreditModal({ customers, fixedCustomerId, onClose, onSave }: { custo
           <div><Label>Customer</Label><Select value={String(customerId)} onChange={(v) => setCustomerId(Number(v))} options={customers.map((c) => ({ value: String(c.id), label: c.name }))} /></div>
         )}
         <div><Label>Type</Label><Select value={type} onChange={(v) => setType(v as CreditType)} options={CREDIT_TYPES.map((t) => ({ value: t, label: CREDIT_TYPE_SHORT[t] }))} /></div>
-        <div><Label>Amount</Label><Input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" /><p className="mt-1 text-[11px] text-gray-400">{type === 'Credit Used' ? 'Recorded as a deduction.' : type === 'Payment Received' ? 'Settles outstanding credited orders oldest-first.' : type === 'Adjustment' ? 'Use a negative value to deduct.' : 'Recorded as a credit.'}</p></div>
+        <div><Label>Amount</Label><Input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" /><p className="mt-1 text-[11px] text-gray-400">{type === 'Credit Used' ? 'Recorded as a deduction.' : type === 'Payment Received' ? 'Settles outstanding credited orders oldest-first.' : type === 'Adjustment' ? 'Use a negative value to deduct.' : 'Recorded as a credit.'}</p>{error && <p className="mt-1 text-[11px] font-semibold text-red-600">{error}</p>}</div>
         <div><Label>Description</Label><Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Reason / reference" /></div>
-        <div className="flex justify-end gap-2 pt-1"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={submit}><Check className="h-4 w-4" />Save</Button></div>
+        <div className="flex gap-2 pt-1"><Button variant="secondary" onClick={onClose} className="flex-1">Cancel</Button><Button onClick={submit} className="flex-1">Save</Button></div>
       </div>
     </Modal>
   );
@@ -2081,435 +2098,3 @@ function AddCreditModal({ customers, fixedCustomerId, onClose, onSave }: { custo
    TAB 4: FEEDBACK
    â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
 
-function SentimentBadge({ sentiment }: { sentiment: Sentiment }) {
-  const map: Record<Sentiment, string> = { Positive: 'bg-emerald-100 text-emerald-700', Neutral: 'bg-amber-100 text-amber-700', Negative: 'bg-red-100 text-red-700' };
-  return <Badge className={map[sentiment]}>{sentiment}</Badge>;
-}
-
-function FeedbackTab(props: SharedProps) {
-  const { customers, feedback, setFeedback, escalateFeedbackToComplaint, pushToast } = props;
-  const [ratingFilter, setRatingFilter] = useState('All');
-  const [catFilter, setCatFilter] = useState('All');
-  const [sentFilter, setSentFilter] = useState('All');
-  const [showAdd, setShowAdd] = useState(false);
-  const [respondingId, setRespondingId] = useState<number | null>(null);
-  const [responseText, setResponseText] = useState('');
-
-  const filtered = useMemo(() => feedback.filter((f) => {
-    if (ratingFilter !== 'All' && f.rating !== Number(ratingFilter)) return false;
-    if (catFilter !== 'All' && f.category !== catFilter) return false;
-    if (sentFilter !== 'All' && f.sentiment !== sentFilter) return false;
-    return true;
-  }), [feedback, ratingFilter, catFilter, sentFilter]);
-
-  const stats = useMemo(() => {
-    const total = feedback.length;
-    const avg = total ? feedback.reduce((s, f) => s + f.rating, 0) / total : 0;
-    const positivePct = total ? Math.round((feedback.filter((f) => f.sentiment === 'Positive').length / total) * 100) : 0;
-    const pending = feedback.filter((f) => !f.response).length;
-    const thisWeek = feedback.filter((f) => relativeDate(f.date).includes('day') || relativeDate(f.date) === 'Today' || relativeDate(f.date) === 'Yesterday').length;
-    return { total, avg, positivePct, pending, thisWeek };
-  }, [feedback]);
-
-  const submitResponse = (id: number) => {
-    setFeedback((prev) => prev.map((f) => (f.id === id ? { ...f, response: responseText, respondedBy: actorName(), respondedAt: TODAY } : f)));
-    setRespondingId(null);
-    setResponseText('');
-    pushToast('Response published');
-  };
-
-  // The "Add Feedback" action lives in the admin panel header. It fires a
-  // `crm:add-feedback` event which we handle here to open the create form.
-  useEffect(() => {
-    const onNew = () => setShowAdd(true);
-    window.addEventListener('crm:add-feedback', onNew as EventListener);
-    return () => window.removeEventListener('crm:add-feedback', onNew as EventListener);
-  }, []);
-
-  return (
-    <div className="flex flex-col gap-5 pb-6">
-      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-5">
-        <StatCard label="Total Reviews" value={String(stats.total)} delta="" positive hint="All customer feedback" icon={Heart} />
-        <StatCard label="Avg Rating" value={stats.avg.toFixed(1)} delta="" positive hint="Out of 5 stars" icon={Star} />
-        <StatCard label="Positive %" value={`${stats.positivePct}%`} delta="" positive hint="Positive sentiment share" icon={ThumbsUp} />
-        <StatCard label="Pending Response" value={String(stats.pending)} delta="" positive={stats.pending === 0} hint="Awaiting a reply" icon={AlertTriangle} />
-        <StatCard label="This Week" value={String(stats.thisWeek)} delta="" positive hint="Received in the last 7 days" icon={Zap} />
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Select value={ratingFilter} onChange={setRatingFilter} options={['All', '5', '4', '3', '2', '1'].map((v) => ({ value: v, label: v === 'All' ? 'All Ratings' : `${v} Stars` }))} className="w-32" />
-        <Select value={catFilter} onChange={setCatFilter} options={['All', 'Food Quality', 'Service', 'Ambiance', 'Delivery', 'Value', 'Overall'].map((v) => ({ value: v, label: v === 'All' ? 'All Categories' : v }))} className="w-40" />
-        <Select value={sentFilter} onChange={setSentFilter} options={['All', 'Positive', 'Neutral', 'Negative'].map((v) => ({ value: v, label: v === 'All' ? 'All Sentiment' : v }))} className="w-36" />
-      </div>
-      </div>
-
-      <div className="flex flex-col gap-3">
-        {filtered.length === 0 && <EmptyState icon={Heart} title="No feedback found" hint="Try adjusting the filters above." />}
-        {filtered.map((f) => {
-          const cust = customers.find((c) => c.id === f.customerId);
-          return (
-            <div key={f.id} className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
-              <div className="flex items-start justify-between">
-                <div className="flex items-center gap-2.5">
-                  {cust && <Avatar name={cust.name} initials={cust.avatar} size={40} />}
-                  <div>
-                    <p className="text-[13px] font-bold text-gray-900">{f.customerName}</p>
-                    <p className="text-[11px] text-gray-400">{f.orderId ?? '—'} · {f.date}</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {f.isPublic && <Badge className="bg-gray-100 text-gray-600">Published</Badge>}
-                  <SentimentBadge sentiment={f.sentiment} />
-                </div>
-              </div>
-              <div className="mt-3 flex items-center gap-2">
-                <StarRating rating={f.rating} /><span className="text-[14px] font-bold text-gray-900">{f.rating}.0</span>
-                <Badge className="bg-gray-100 text-gray-600">{f.category}</Badge>
-              </div>
-              <p className="mt-2 text-[13px] italic text-gray-700">&ldquo;{f.comment}&rdquo;</p>
-
-              {f.response ? (
-                <div className="mt-3 rounded-xl bg-gray-50 px-3 py-2">
-                  <p className="text-[11px] font-semibold text-gray-500">{f.respondedBy} responded · {f.respondedAt}</p>
-                  <p className="mt-0.5 text-[12px] text-gray-700">{f.response}</p>
-                </div>
-              ) : respondingId === f.id ? (
-                <div className="mt-3 flex flex-col gap-2">
-                  <Textarea value={responseText} onChange={(e) => setResponseText(e.target.value)} rows={2} placeholder="Write a response..." />
-                  <div className="flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setRespondingId(null)}>Cancel</Button><Button size="sm" onClick={() => submitResponse(f.id)}><Send className="h-3.5 w-3.5" />Publish</Button></div>
-                </div>
-              ) : null}
-
-              <div className="mt-3 flex items-center gap-1.5 border-t border-gray-100 pt-3">
-                <button className="inline-flex items-center gap-1 text-[12px] font-semibold text-gray-500 hover:text-gray-900" onClick={() => setFeedback((prev) => prev.map((x) => (x.id === f.id ? { ...x, helpful: x.helpful + 1 } : x)))}>
-                  <ThumbsUp className="h-3.5 w-3.5" />{f.helpful}
-                </button>
-                {!f.response && respondingId !== f.id && <Button variant="ghost" size="sm" onClick={() => { setRespondingId(f.id); setResponseText(''); }}><MoreHorizontal className="h-3.5 w-3.5" />Respond</Button>}
-                {f.rating <= 2 && <Button variant="danger" size="sm" className="ml-auto" onClick={() => escalateFeedbackToComplaint(f)}><Zap className="h-3.5 w-3.5" />Escalate to Complaint</Button>}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {showAdd && (
-        <AddFeedbackModal
-          customers={customers}
-          onClose={() => setShowAdd(false)}
-          onSave={(fb) => {
-            setFeedback((prev) => [{ ...fb, id: Math.max(0, ...prev.map((x) => x.id)) + 1 }, ...prev]);
-            setShowAdd(false);
-            pushToast('Feedback added');
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
-function AddFeedbackModal({ customers, onClose, onSave }: { customers: Customer[]; onClose: () => void; onSave: (f: Feedback) => void }) {
-  const [customerId, setCustomerId] = useState(customers[0]?.id ?? 0);
-  const [orderId, setOrderId] = useState('');
-  const [rating, setRating] = useState(5);
-  const [category, setCategory] = useState<FeedbackCategory>('Overall');
-  const [comment, setComment] = useState('');
-  const [isPublic, setIsPublic] = useState(true);
-
-  const submit = () => {
-    const cust = customers.find((c) => c.id === customerId);
-    if (!cust) return;
-    onSave({
-      id: 0, customerId, customerName: cust.name, orderId: orderId ? `#${orderId.replace('#', '')}` : null,
-      date: TODAY, rating, category, comment, sentiment: sentimentFromRating(rating), isPublic,
-      response: null, respondedBy: null, respondedAt: null, helpful: 0,
-    });
-  };
-
-  return (
-    <Modal open onClose={onClose} title="Add Feedback" maxWidth="max-w-sm">
-      <div className="flex flex-col gap-3">
-        <div><Label>Customer</Label><Select value={String(customerId)} onChange={(v) => setCustomerId(Number(v))} options={customers.map((c) => ({ value: String(c.id), label: c.name }))} /></div>
-        <div><Label>Order #</Label><Input value={orderId} onChange={(e) => setOrderId(e.target.value)} placeholder="4821 (optional)" /></div>
-        <div><Label>Rating</Label><div className="flex items-center gap-2"><StarRating rating={rating} onChange={setRating} size={24} /><SentimentBadge sentiment={sentimentFromRating(rating)} /></div></div>
-        <div><Label>Category</Label><Select value={category} onChange={(v) => setCategory(v as FeedbackCategory)} options={['Food Quality', 'Service', 'Ambiance', 'Delivery', 'Value', 'Overall'].map((c) => ({ value: c, label: c }))} /></div>
-        <div><Label>Comment</Label><Textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={3} placeholder="What did the customer say?" /></div>
-        <div className="flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2"><span className="text-[13px] font-semibold text-gray-700">Publish publicly</span><Toggle checked={isPublic} onChange={setIsPublic} /></div>
-        <div className="flex justify-end gap-2 pt-1"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={submit}><Check className="h-4 w-4" />Save</Button></div>
-      </div>
-    </Modal>
-  );
-}
-
-/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-   TAB 5: COMPLAINTS
-   â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
-
-function PriorityBadge({ priority }: { priority: Priority }) {
-  const map: Record<Priority, string> = { Low: 'bg-gray-100 text-gray-600', Medium: 'bg-blue-100 text-blue-700', High: 'bg-amber-100 text-amber-700', Critical: 'bg-red-100 text-red-700' };
-  return <Badge className={map[priority]}>{priority}</Badge>;
-}
-
-function ComplaintStatusBadge({ status }: { status: ComplaintStatus }) {
-  const map: Record<ComplaintStatus, string> = { Open: 'bg-red-100 text-red-700', 'In Progress': 'bg-blue-100 text-blue-700', Resolved: 'bg-emerald-100 text-emerald-700', Escalated: 'bg-violet-100 text-violet-700', Closed: 'bg-gray-100 text-gray-600' };
-  return <Badge className={map[status]}>{status}</Badge>;
-}
-
-function ComplaintsTab(props: SharedProps) {
-  const { customers, complaints, setComplaints, addTransaction, pushToast } = props;
-  const [statusFilter, setStatusFilter] = useState('All');
-  const [priorityFilter, setPriorityFilter] = useState('All');
-  const [catFilter, setCatFilter] = useState('All');
-  const [assignFilter, setAssignFilter] = useState('All');
-  const [showAdd, setShowAdd] = useState(false);
-  const [detail, setDetail] = useState<Complaint | null>(null);
-
-  const filtered = useMemo(() => complaints.filter((c) => {
-    if (statusFilter !== 'All' && c.status !== statusFilter) return false;
-    if (priorityFilter !== 'All' && c.priority !== priorityFilter) return false;
-    if (catFilter !== 'All' && c.category !== catFilter) return false;
-    if (assignFilter !== 'All' && c.assignedTo !== assignFilter) return false;
-    return true;
-  }), [complaints, statusFilter, priorityFilter, catFilter, assignFilter]);
-
-  const stats = useMemo(() => {
-    const total = complaints.length;
-    const open = complaints.filter((c) => c.status === 'Open').length;
-    const resolved = complaints.filter((c) => c.status === 'Resolved' || c.status === 'Closed').length;
-    const resolvedWithDates = complaints.filter((c) => c.resolvedAt);
-    const avgDays = resolvedWithDates.length
-      ? Math.round(resolvedWithDates.reduce((s, c) => s + Math.max(0, (new Date(c.resolvedAt!).getTime() - new Date(c.date).getTime()) / 86400000), 0) / resolvedWithDates.length)
-      : 0;
-    const comp = complaints.reduce((s, c) => s + c.compensation, 0);
-    return { total, open, resolved, avgDays, comp };
-  }, [complaints]);
-
-  const updateComplaint = (updated: Complaint, prevStatus: ComplaintStatus) => {
-    setComplaints((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-    // Compensation issues credit to the customer.
-    if (updated.compensation > 0 && prevStatus !== 'Resolved' && updated.status === 'Resolved') {
-      if (addTransaction(updated.customerId, 'Adjustment', updated.compensation, `Complaint compensation #${updated.id}`, updated.orderId ? Number(updated.orderId.replace('#', '')) : null, actorName())) {
-        pushToast(`Resolved & issued ${money(updated.compensation)} credit`);
-      } else {
-        pushToast('Complaint resolved, but the compensation credit was rejected (customer status) — issue it manually from the Credit Ledger', 'error');
-      }
-    } else {
-      pushToast('Complaint updated');
-    }
-    setDetail(null);
-  };
-
-  // The "New Complaint" action lives in the admin panel header. It fires a
-  // `crm:add-complaint` event which we handle here to open the create form.
-  useEffect(() => {
-    const onNew = () => setShowAdd(true);
-    window.addEventListener('crm:add-complaint', onNew as EventListener);
-    return () => window.removeEventListener('crm:add-complaint', onNew as EventListener);
-  }, []);
-
-  return (
-    <div className="flex flex-col gap-5 pb-6">
-      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
-      <div style={{ transform: 'scale(0.9)', transformOrigin: 'top left', width: '111.1%', marginBottom: '-5%' }}>
-        <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-5">
-          <StatCard label="Total Complaints" value={String(stats.total)} delta="" positive hint="All time" icon={MessageSquareWarning} />
-          <StatCard label="Open" value={String(stats.open)} delta="" positive={stats.open === 0} hint="Awaiting resolution" icon={AlertTriangle} />
-          <StatCard label="Resolved" value={String(stats.resolved)} delta="" positive hint="Resolved or closed" icon={CheckCircle} />
-          <StatCard label="Avg Resolution" value={`${stats.avgDays}d`} delta="" positive hint="Days to resolve" icon={Zap} />
-          <StatCard label="Compensation" value={money(stats.comp)} delta="" positive hint="Credit issued as compensation" icon={CreditCard} />
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Select value={statusFilter} onChange={setStatusFilter} options={['All', 'Open', 'In Progress', 'Resolved', 'Escalated', 'Closed'].map((v) => ({ value: v, label: v === 'All' ? 'All Status' : v }))} className="w-36" />
-        <Select value={priorityFilter} onChange={setPriorityFilter} options={['All', 'Low', 'Medium', 'High', 'Critical'].map((v) => ({ value: v, label: v === 'All' ? 'All Priority' : v }))} className="w-32" />
-        <Select value={catFilter} onChange={setCatFilter} options={['All', 'Food Quality', 'Service', 'Delivery', 'Billing', 'Hygiene', 'Other'].map((v) => ({ value: v, label: v === 'All' ? 'All Categories' : v }))} className="w-40" />
-        <Select value={assignFilter} onChange={setAssignFilter} options={['All', ...STAFF].map((v) => ({ value: v, label: v === 'All' ? 'All Assignees' : v }))} className="w-36" />
-      </div>
-      </div>
-
-      <div className="overflow-hidden overflow-x-auto rounded-2xl border border-gray-200 bg-white">
-        <table className="w-full min-w-[900px] text-left">
-          <thead>
-            <tr className="border-b border-gray-200 text-[11px] uppercase tracking-widest text-gray-500">
-              <th className="px-4 py-3 font-semibold">ID</th><th className="px-4 py-3 font-semibold">Customer</th><th className="px-4 py-3 font-semibold">Subject</th><th className="px-4 py-3 font-semibold">Category</th><th className="px-4 py-3 font-semibold">Priority</th><th className="px-4 py-3 font-semibold">Status</th><th className="px-4 py-3 font-semibold">Assigned</th><th className="px-4 py-3 font-semibold">Date</th><th className="px-4 py-3" />
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((x) => {
-              const cust = customers.find((c) => c.id === x.customerId);
-              return (
-                <tr key={x.id} onClick={() => setDetail(x)} className="cursor-pointer border-b border-gray-100 last:border-0 hover:bg-gray-50">
-                  <td className="px-4 py-3 font-semibold text-gray-400">#{x.id}</td>
-                  <td className="px-4 py-3"><div className="flex items-center gap-2">{cust && <Avatar name={cust.name} initials={cust.avatar} size={28} />}<span className="font-semibold text-gray-900">{x.customerName}</span></div></td>
-                  <td className="max-w-[200px] truncate px-4 py-3 font-semibold text-gray-700">{x.subject}</td>
-                  <td className="px-4 py-3"><Badge className="bg-gray-100 text-gray-600">{x.category}</Badge></td>
-                  <td className="px-4 py-3"><PriorityBadge priority={x.priority} /></td>
-                  <td className="px-4 py-3"><ComplaintStatusBadge status={x.status} /></td>
-                  <td className="px-4 py-3 text-gray-500">{x.assignedTo ?? '—'}</td>
-                  <td className="px-4 py-3 text-gray-400">{x.date}</td>
-                  <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                    <div className="flex items-center gap-0.5">
-                      <IconButton title="View" onClick={() => setDetail(x)}><Eye className="h-4 w-4" /></IconButton>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-            {filtered.length === 0 && <tr><td colSpan={9} className="px-4 py-10 text-center text-gray-400">No complaints match your filters.</td></tr>}
-          </tbody>
-        </table>
-      </div>
-
-      {showAdd && (
-        <AddComplaintModal
-          customers={customers}
-          onClose={() => setShowAdd(false)}
-          onSave={(comp) => {
-            setComplaints((prev) => [{ ...comp, id: Math.max(0, ...prev.map((x) => x.id)) + 1 }, ...prev]);
-            setShowAdd(false);
-            pushToast('Complaint logged', 'error');
-          }}
-        />
-      )}
-
-      {detail && (
-        <ComplaintDrawer
-          complaint={detail}
-          customer={customers.find((c) => c.id === detail.customerId)}
-          onClose={() => setDetail(null)}
-          onSave={updateComplaint}
-        />
-      )}
-    </div>
-  );
-}
-
-const COMPLAINT_STEPS: ComplaintStatus[] = ['Open', 'In Progress', 'Resolved'];
-
-function ComplaintDrawer({ complaint, customer, onClose, onSave }: { complaint: Complaint; customer?: Customer; onClose: () => void; onSave: (c: Complaint, prev: ComplaintStatus) => void }) {
-  const [status, setStatus] = useState<ComplaintStatus>(complaint.status);
-  const [assignedTo, setAssignedTo] = useState(complaint.assignedTo ?? '');
-  const [resolution, setResolution] = useState(complaint.resolution ?? '');
-  const [compensation, setCompensation] = useState(String(complaint.compensation || ''));
-  const [followUp, setFollowUp] = useState(complaint.followUpDate ?? '');
-
-  const stepIndex = COMPLAINT_STEPS.indexOf(status);
-
-  const save = () => {
-    onSave({
-      ...complaint,
-      status,
-      assignedTo: assignedTo || null,
-      resolution: resolution || null,
-      resolvedAt: status === 'Resolved' ? TODAY : complaint.resolvedAt,
-      compensation: Number(compensation) || 0,
-      followUpDate: followUp || null,
-    }, complaint.status);
-  };
-
-  return (
-    <Drawer open onClose={onClose} width="w-[460px]">
-      <div className="flex items-center justify-between border-b border-gray-200 px-5 py-4">
-        <div className="flex items-center gap-2">
-          <p className="text-[15px] font-bold text-gray-900">Complaint #{complaint.id}</p>
-          <PriorityBadge priority={complaint.priority} />
-          <ComplaintStatusBadge status={status} />
-        </div>
-        <IconButton title="Close" onClick={onClose}><X className="h-4 w-4" /></IconButton>
-      </div>
-
-      <div className="flex-1 overflow-y-auto p-5">
-        {customer && (
-          <div className="mb-4 flex items-center gap-3 rounded-xl bg-gray-50 px-3 py-2.5">
-            <Avatar name={customer.name} initials={customer.avatar} size={36} />
-            <div className="flex-1"><p className="text-[13px] font-bold text-gray-900">{customer.name}</p><p className="text-[11px] text-gray-400">{customer.phone}</p></div>
-            <SegmentBadge segment={customer.segment} />
-          </div>
-        )}
-
-        <h4 className="text-[14px] font-bold text-gray-900">{complaint.subject}</h4>
-        <p className="mt-1 text-[13px] text-gray-700">{complaint.description}</p>
-        <p className="mt-1.5 text-[11px] text-gray-400">{complaint.category} · {complaint.orderId ?? 'No order'} · {complaint.date}</p>
-
-        {/* Stepper */}
-        <div className="my-5 flex items-center">
-          {COMPLAINT_STEPS.map((s, i) => (
-            <div key={s} className="flex flex-1 items-center last:flex-none">
-              <div className="flex flex-col items-center">
-                <span className={`flex h-7 w-7 items-center justify-center rounded-full font-bold ${i <= stepIndex ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-400'} text-[11px]`}>
-                  {i < stepIndex ? <Check className="h-4 w-4" /> : i + 1}
-                </span>
-                <span className="mt-1 text-[10px] font-semibold text-gray-500">{s}</span>
-              </div>
-              {i < COMPLAINT_STEPS.length - 1 && <span className={`mx-1 h-0.5 flex-1 ${i < stepIndex ? 'bg-gray-900' : 'bg-gray-200'}`} />}
-            </div>
-          ))}
-        </div>
-
-        <div className="flex flex-col gap-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div><Label>Assigned To</Label><Select value={assignedTo} onChange={setAssignedTo} options={[{ value: '', label: 'Unassigned' }, ...STAFF.map((s) => ({ value: s, label: s }))]} /></div>
-            <div><Label>Status</Label><Select value={status} onChange={(v) => setStatus(v as ComplaintStatus)} options={['Open', 'In Progress', 'Resolved', 'Escalated', 'Closed'].map((s) => ({ value: s, label: s }))} /></div>
-          </div>
-          <div><Label>Resolution Notes</Label><Textarea value={resolution} onChange={(e) => setResolution(e.target.value)} rows={3} placeholder="Describe how this was resolved..." /></div>
-          <div className="grid grid-cols-2 gap-3">
-            <div><Label>Compensation (Rs)</Label><Input type="number" value={compensation} onChange={(e) => setCompensation(e.target.value)} placeholder="0" /></div>
-            <div><Label>Follow-up Date</Label><Input type="date" value={followUp} onChange={(e) => setFollowUp(e.target.value)} /></div>
-          </div>
-          {Number(compensation) > 0 && (
-            <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 text-[12px] font-semibold text-emerald-700"><Gift className="h-4 w-4" />Resolving will issue {money(Number(compensation))} credit to the customer.</div>
-          )}
-        </div>
-      </div>
-
-      <div className="flex justify-end gap-2 border-t border-gray-200 px-5 py-4">
-        <Button variant="secondary" onClick={onClose}>Cancel</Button>
-        <Button onClick={save}><Check className="h-4 w-4" />Save Complaint</Button>
-      </div>
-    </Drawer>
-  );
-}
-
-function AddComplaintModal({ customers, onClose, onSave }: { customers: Customer[]; onClose: () => void; onSave: (c: Complaint) => void }) {
-  const [customerId, setCustomerId] = useState(customers[0]?.id ?? 0);
-  const [orderId, setOrderId] = useState('');
-  const [category, setCategory] = useState<ComplaintCategory>('Food Quality');
-  const [priority, setPriority] = useState<Priority>('Medium');
-  const [subject, setSubject] = useState('');
-  const [description, setDescription] = useState('');
-
-  // Auto-suggest High priority for VIP + Food Quality/Service.
-  const cust = customers.find((c) => c.id === customerId);
-  const suggestHigh = cust?.segment === 'VIP' && (category === 'Food Quality' || category === 'Service');
-  useEffect(() => { if (suggestHigh) setPriority('High'); }, [suggestHigh]);
-
-  const submit = () => {
-    if (!subject.trim() || !cust) return;
-    onSave({
-      id: 0, customerId, customerName: cust.name, orderId: orderId ? `#${orderId.replace('#', '')}` : null,
-      date: TODAY, category, priority, status: 'Open', subject, description,
-      assignedTo: null, resolution: null, resolvedAt: null, compensation: 0, followUpDate: null,
-    });
-  };
-
-  return (
-    <Modal open onClose={onClose} title="New Complaint">
-      <div className="flex flex-col gap-3">
-        <div><Label>Customer</Label><Select value={String(customerId)} onChange={(v) => setCustomerId(Number(v))} options={customers.map((c) => ({ value: String(c.id), label: c.name }))} /></div>
-        <div className="grid grid-cols-2 gap-3">
-          <div><Label>Order # (optional)</Label><Input value={orderId} onChange={(e) => setOrderId(e.target.value)} placeholder="4821" /></div>
-          <div><Label>Category</Label><Select value={category} onChange={(v) => setCategory(v as ComplaintCategory)} options={['Food Quality', 'Service', 'Delivery', 'Billing', 'Hygiene', 'Other'].map((c) => ({ value: c, label: c }))} /></div>
-        </div>
-        <div>
-          <Label>Priority</Label>
-          <Select value={priority} onChange={(v) => setPriority(v as Priority)} options={['Low', 'Medium', 'High', 'Critical'].map((p) => ({ value: p, label: p }))} />
-          {suggestHigh && <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600"><Zap className="h-3 w-3" />VIP + {category}: High priority suggested.</p>}
-        </div>
-        <div><Label>Subject</Label><Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Short summary" /></div>
-        <div><Label>Description</Label><Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder="Full details of the complaint..." /></div>
-        <div className="flex justify-end gap-2 pt-1"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={submit}><Check className="h-4 w-4" />Log Complaint</Button></div>
-      </div>
-    </Modal>
-  );
-}

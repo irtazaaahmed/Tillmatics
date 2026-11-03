@@ -481,7 +481,7 @@ export default function RmsDashboard() {
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gray-900 text-white">
             <UtensilsCrossed className="h-4 w-4" />
           </div>
-          {!collapsed && <span className="text-base font-extrabold tracking-tight">BistroOS</span>}
+          {!collapsed && <span className="text-base font-extrabold tracking-tight">Restaurant POS ERP</span>}
         </div>
         <nav className="flex-1 space-y-1 px-3 py-2">
           {NAV.map((item) => (
@@ -513,7 +513,7 @@ export default function RmsDashboard() {
           <div className="rms-drawer-left relative flex w-60 flex-col bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center gap-2.5 px-4 py-5">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gray-900 text-white"><UtensilsCrossed className="h-4 w-4" /></div>
-              <span className="text-base font-extrabold tracking-tight">BistroOS</span>
+              <span className="text-base font-extrabold tracking-tight">Restaurant POS ERP</span>
             </div>
             <nav className="flex-1 space-y-1 px-3 py-2">
               {NAV.map((item) => (

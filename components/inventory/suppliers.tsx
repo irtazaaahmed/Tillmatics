@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { registerExportProvider } from '@/lib/csv-export';
+import { LiveEmptyState } from '@/components/operations/live-orders';
 import {
   Plus,
   Truck,
@@ -12,6 +14,7 @@ import {
   Eye,
 } from 'lucide-react';
 import { ReceiptIcon } from '@/components/inventory/receipt-icon';
+import { useBrand } from '@/lib/brand-store';
 import {
   useSuppliers,
   useInventoryItems,
@@ -32,7 +35,6 @@ import {
   Card,
   Select,
   Input,
-  EmptyPanel,
   Modal,
   Badge,
   FieldLabel,
@@ -295,6 +297,46 @@ export default function Suppliers() {
     return Array.from(groups.values());
   }, [filteredSuppliers]);
 
+  /* The banner's Export writes the same clustered rows the table shows. The Paid /
+     Due figures the row computes inline are rebuilt here through the SAME
+     computeSupplierBalance() helper — no second copy of the payable maths. */
+  useEffect(
+    () =>
+      registerExportProvider('suppliers', () => ({
+        filename: 'suppliers',
+        headers: ['Supplier', 'Contact', 'Categories', 'Items', 'Items Value', 'Paid', 'Due', 'Status'],
+        rows: clusteredSuppliers.map(({ rep: s, ids }) => {
+          const linked = ids.flatMap((id) => itemsBySupplier.get(id) ?? []);
+          const balance = ids.reduce<SupplierBalance>(
+            (acc, id) => {
+              const b = computeSupplierBalance(suppliers, expenses, payments, id);
+              return {
+                fromReceiving: acc.fromReceiving + b.fromReceiving,
+                billedExpenses: acc.billedExpenses + b.billedExpenses,
+                outstandingExpenses: acc.outstandingExpenses + b.outstandingExpenses,
+                paid: acc.paid + b.paid,
+                billed: acc.billed + b.billed,
+                outstanding: acc.outstanding + b.outstanding,
+              };
+            },
+            { fromReceiving: 0, billedExpenses: 0, outstandingExpenses: 0, paid: 0, billed: 0, outstanding: 0 },
+          );
+          const itemsValue = linked.reduce((sum, it) => sum + it.currentStock * it.unitCost, 0);
+          return [
+            s.name,
+            s.contactPerson || '',
+            s.categories.join('; '),
+            linked.length,
+            +itemsValue.toFixed(2),
+            +balance.paid.toFixed(2),
+            +balance.outstanding.toFixed(2),
+            s.active ? 'Active' : 'Inactive',
+          ];
+        }),
+      })),
+    [clusteredSuppliers, itemsBySupplier, suppliers, expenses, payments],
+  );
+
   /* Read-only order summary for the supplier open in the View popup: every item
      ever ordered from it, aggregated across all POs (qty ordered / received and
      spend), plus the PO list. Purely derived — nothing here is editable. */
@@ -360,7 +402,7 @@ export default function Suppliers() {
           <button
             type="button"
             onClick={() => setStatusDropdownOpen((o) => !o)}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
           >
             {statusFilter === 'all' ? 'All Statuses' : statusFilter === 'active' ? 'Active' : 'Inactive'}
             <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
@@ -395,7 +437,7 @@ export default function Suppliers() {
           <button
             type="button"
             onClick={() => setCategoryDropdownOpen((o) => !o)}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
           >
             {categoryFilter === 'All' ? 'All Categories' : categoryFilter}
             <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
@@ -436,11 +478,11 @@ export default function Suppliers() {
 
       {/* Directory */}
       <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {suppliers.length === 0 ? (
-          <EmptyPanel icon={Truck} title="No suppliers yet" />
-        ) : filteredSuppliers.length === 0 ? (
-          <EmptyPanel icon={Search} title="No suppliers match your search" />
-        ) : (
+        {/*
+          The black column header stays mounted when the directory is empty, the
+          same way Stock Levels does it: the header row renders and the message
+          sits below the table, instead of replacing the whole table.
+        */}
           <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-hidden">
             {/* Fixed header — the vertical scrollbar below affects only the supplier rows */}
             <table className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: SUPPLIER_TABLE_MIN_WIDTH }}>
@@ -457,9 +499,23 @@ export default function Suppliers() {
             </table>
             {/* Scrollable body — vertical scrollbar starts here, below the header */}
             <div className="inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto" style={{ minWidth: SUPPLIER_TABLE_MIN_WIDTH }}>
-              <table className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: SUPPLIER_TABLE_MIN_WIDTH }}>
+              <table className={`w-full table-fixed border-collapse text-[12px]${clusteredSuppliers.length === 0 ? ' h-full' : ''}`} style={{ minWidth: SUPPLIER_TABLE_MIN_WIDTH }}>
                 <SupplierColGroup />
                 <tbody>
+                  {clusteredSuppliers.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-3 py-0 align-middle">
+                        <LiveEmptyState
+                          filtered={suppliers.length > 0}
+                          title="No suppliers yet"
+                          filteredTitle="No suppliers match your search"
+                          body="Suppliers created with New Supplier appear here."
+                          filteredBody={<>No suppliers match the current search.<br />Try clearing the filters.</>}
+                          glyph={<img src="/icons/supplier-handover.png" alt="" aria-hidden="true" className="w-8 h-8" />}
+                        />
+                      </td>
+                    </tr>
+                  )}
                   {clusteredSuppliers.map(({ rep: s, ids }) => {
                   const linked = ids.flatMap((id) => itemsBySupplier.get(id) ?? []);
                   // Combine every linked account into one payable balance.
@@ -550,7 +606,6 @@ export default function Suppliers() {
               </table>
             </div>
           </div>
-        )}
       </Card>
 
       {/* Add / edit supplier */}
@@ -720,33 +775,33 @@ export default function Suppliers() {
               <>
                 {/* Aggregated per-item order totals */}
                 <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-xl border border-gray-200">
-                  <table className="w-full border-collapse text-[13px]">
+                  <table className="w-full border-collapse text-[12px]">
                     <thead>
-                      <tr className="sticky top-0 z-10 border-b border-gray-200 bg-gray-50 text-left text-[13px] font-normal text-gray-500 shadow-[inset_0_-1px_0_0_rgb(229,231,235)]">
-                        <th className="text-[11px] font-normal px-4 py-2.5">Item</th>
-                        <th className="text-[11px] font-normal px-4 py-2.5 text-center">Ordered</th>
-                        <th className="text-[11px] font-normal px-4 py-2.5 text-center">Delivered</th>
-                        <th className="text-[11px] font-normal px-4 py-2.5 text-center" title="Accepted into stock (net of returns) — the basis for your dues">Accepted</th>
-                        <th className="text-[11px] font-normal px-4 py-2.5 text-right">Avg Unit Cost</th>
-                        <th className="text-[11px] font-normal px-4 py-2.5 text-right">Total Cost</th>
+                      <tr className="sticky top-0 z-10 border-b border-gray-200 bg-gray-50 text-left text-[12px] font-normal text-gray-500 shadow-[inset_0_-1px_0_0_rgb(229,231,235)]">
+                        <th className="text-[12px] font-normal px-4 py-2.5">Item</th>
+                        <th className="text-[12px] font-normal px-4 py-2.5 text-center">Ordered</th>
+                        <th className="text-[12px] font-normal px-4 py-2.5 text-center">Delivered</th>
+                        <th className="text-[12px] font-normal px-4 py-2.5 text-center" title="Accepted into stock (net of returns) — the basis for your dues">Accepted</th>
+                        <th className="text-[12px] font-normal px-4 py-2.5 text-right">Avg Unit Cost</th>
+                        <th className="text-[12px] font-normal px-4 py-2.5 text-right">Total Cost</th>
                       </tr>
                     </thead>
                     <tbody>
                       {viewData.rows.map((r, i) => (
                         <tr key={i} className="border-b border-gray-100 last:border-0">
-                          <td className="text-[13px] font-normal px-4 py-2.5 text-gray-900">{r.itemName}</td>
-                          <td className="text-[13px] font-normal px-4 py-2.5 text-center tabular-nums text-gray-700">{r.qtyOrdered}</td>
-                          <td className="text-[13px] font-normal px-4 py-2.5 text-center tabular-nums text-gray-500">{r.qtyDelivered}</td>
-                          <td className="text-[13px] font-normal px-4 py-2.5 text-center tabular-nums text-emerald-600">{r.qtyAccepted}</td>
-                          <td className="text-[13px] font-normal whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-gray-700">{money(r.unitCost)}</td>
-                          <td className="text-[13px] font-normal whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-gray-900">{money(r.total)}</td>
+                          <td className="text-[12px] font-normal px-4 py-2.5 text-gray-900">{r.itemName}</td>
+                          <td className="text-[12px] font-normal px-4 py-2.5 text-center tabular-nums text-gray-700">{r.qtyOrdered}</td>
+                          <td className="text-[12px] font-normal px-4 py-2.5 text-center tabular-nums text-gray-500">{r.qtyDelivered}</td>
+                          <td className="text-[12px] font-normal px-4 py-2.5 text-center tabular-nums text-emerald-600">{r.qtyAccepted}</td>
+                          <td className="text-[12px] font-normal whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-gray-700">{money(r.unitCost)}</td>
+                          <td className="text-[12px] font-normal whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-gray-900">{money(r.total)}</td>
                         </tr>
                       ))}
                     </tbody>
                     <tfoot>
                       <tr className="sticky bottom-0 z-10 border-t border-gray-200 bg-gray-50 shadow-[inset_0_1px_0_0_rgb(229,231,235)]">
-                        <td className="text-[13px] font-normal px-4 py-2.5 text-gray-900" colSpan={4}>Total ordered value</td>
-                        <td className="text-[13px] font-normal whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-gray-900">{money(viewData.grandTotal)}</td>
+                        <td className="text-[12px] font-normal px-4 py-2.5 text-gray-900" colSpan={4}>Total ordered value</td>
+                        <td className="text-[12px] font-normal whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-gray-900">{money(viewData.grandTotal)}</td>
                       </tr>
                     </tfoot>
                   </table>
@@ -765,7 +820,7 @@ export default function Suppliers() {
                           <div className="text-[11px] text-gray-400">{p.createdAt} · {p.items.length} item{p.items.length === 1 ? '' : 's'}</div>
                         </div>
                         <div className="flex items-center gap-3">
-                          <Badge className="bg-gray-100 text-gray-600">{p.status}</Badge>
+                          <Badge className="w-28 justify-center !px-1 !py-1 text-[12px] bg-gray-100 text-gray-600">{p.status}</Badge>
                           <span className="font-semibold tabular-nums text-gray-900">{money(p.totalCost)}</span>
                         </div>
                       </div>
@@ -819,6 +874,7 @@ function SupplierReceiptModal({
   onClose: () => void;
 }) {
   const payments = useSupplierPayments();
+  const brand = useBrand();
   const purchaseOrders = usePurchaseOrders();
 
   const idSet = useMemo(() => new Set(ids), [ids]);
@@ -907,14 +963,14 @@ function SupplierReceiptModal({
                 className="mx-auto"
               />
             </div>
-            <h2 className="font-bold text-[10px]">BROTHERS FOOD</h2>
-            <p className="text-[10px] text-black">{'"Halal Affordable Quality"'}</p>
+            <h2 className="font-bold text-[10px]">{brand.name.toUpperCase()}</h2>
+            <p className="text-[10px] text-black">{`"${brand.tagline}"`}</p>
           </div>
 
           {/* Meta */}
           <div className="flex flex-col gap-0.5">
             <div className="flex justify-between gap-3"><span className="uppercase tracking-wide text-black">Supplier</span><span className="min-w-0 truncate text-right font-semibold text-black">{supplierName}</span></div>
-            <div className="flex justify-between gap-3"><span className="uppercase tracking-wide text-black">Paid By</span><span className="min-w-0 truncate text-right font-semibold text-black">Brothers Food</span></div>
+            <div className="flex justify-between gap-3"><span className="uppercase tracking-wide text-black">Paid By</span><span className="min-w-0 truncate text-right font-semibold text-black">{brand.name}</span></div>
             <div className="flex justify-between"><span className="uppercase tracking-wide text-black">Orders</span><span className="tabular-nums text-black">{orderCount}</span></div>
             <div className="flex justify-between"><span className="uppercase tracking-wide text-black">Date</span><span className="tabular-nums text-black">{today}</span></div>
           </div>
@@ -1001,7 +1057,7 @@ function SupplierReceiptModal({
 
           {/* Footer */}
           <div className="px-2 py-0.5 text-[10px] space-y-1 flex flex-col justify-center">
-            <p className="font-semibold mt-0.5 text-center text-black">Thank you for choosing Brother Food!</p>
+            <p className="font-semibold mt-0.5 text-center text-black">Thank you for choosing {brand.name}!</p>
             <p className="text-gray-600 text-[10px] mt-0.5 text-center">Powered by <span className="text-black font-semibold">dev2desk</span></p>
           </div>
         </div>

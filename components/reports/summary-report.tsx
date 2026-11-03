@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
+import { getCurrency } from '@/lib/pos-store';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -140,7 +141,7 @@ export default function SummaryReport({ period = '7d' }: { period?: PeriodId }) 
     { label: 'Net Profit', value: currency(d.netProfit), delta: '+7.1%', positive: true, hint: 'After all expenses', icon: PiggyBank },
     { label: 'Net Margin', value: `${d.netMargin.toFixed(1)}%`, delta: '+1.2%', positive: true, hint: 'Profit as % of revenue', icon: TrendingUp },
     { label: 'Orders', value: d.orders.toLocaleString(), delta: '+6.1%', positive: true, hint: 'Completed this period', icon: ShoppingBag },
-    { label: 'Avg Order Value', value: `Rs ${d.aov.toFixed(0)}`, delta: '+3.2%', positive: true, hint: 'Net sales per order', icon: Receipt },
+    { label: 'Avg Order Value', value: `${getCurrency().symbol} ${d.aov.toFixed(0)}`, delta: '+3.2%', positive: true, hint: 'Net sales per order', icon: Receipt },
     { label: 'Customers', value: d.customers.toLocaleString(), delta: '+5.7%', positive: true, hint: 'Unique customers', icon: Users },
   ];
 

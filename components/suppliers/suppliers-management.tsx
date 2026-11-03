@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { getCurrency } from '@/lib/pos-store';
 import {
   Plus,
   Search,
@@ -90,7 +91,7 @@ const TODAY = new Date('2026-08-13');
 // ------------------------------ Helpers ------------------------------
 
 const money = (n: number) =>
-  'Rs ' + new Intl.NumberFormat('en-PK', { maximumFractionDigits: 0 }).format(Math.round(n));
+  getCurrency().symbol + ' ' + new Intl.NumberFormat('en-PK', { maximumFractionDigits: 0 }).format(Math.round(n));
 
 const orderTotal = (o: Order) => o.items.reduce((s, it) => s + it.qty * it.unitPrice, 0);
 
@@ -398,7 +399,7 @@ export default function SuppliersManagement() {
         </section>
 
         {/* Toolbar */}
-        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-neutral-200 bg-white p-3 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
           <div className="relative min-w-[200px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
             <input

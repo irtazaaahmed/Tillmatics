@@ -16,7 +16,8 @@
 import { useSyncExternalStore } from 'react';
 import type { RoleKey, StaffMember } from '@/components/staff/staff-data';
 import { fullName } from '@/components/staff/staff-data';
-import { setCurrentUserId, getStaffSnapshot, logActivity } from '@/lib/staff-store';
+import { setCurrentUserId, getStaffSnapshot } from '@/lib/staff-store';
+import { logActivity } from '@/lib/audit-store';
 
 // What the terminal is allowed to do. Derived from the staff role so we never
 // store a second, drift-prone permission field.

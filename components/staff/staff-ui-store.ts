@@ -33,8 +33,8 @@ import {
   type LeaveRequest,
   type PayrollAdjustment,
   type PayrollRun,
-  type ActivityEntry,
 } from './staff-data';
+import { type ActivityEntry } from '@/lib/audit-store';
 import { DEFAULT_SHIFT_WINDOWS, type ShiftWindow } from '@/lib/shift-windows';
 
 /* ------------------------- static seed snapshots -------------------------- */

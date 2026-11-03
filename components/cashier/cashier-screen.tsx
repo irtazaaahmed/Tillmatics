@@ -2,19 +2,23 @@
 
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
- import { ShoppingCart, Copy, Trash2, Clock, MoreVertical, RefreshCw, ChevronLeft, ChevronRight, Search, Phone, MapPin, ShoppingBag, Eye, Bike, PackageCheck, HandPlatter, BellRing, Wallet, ArrowDownToLine, ArrowUpFromLine, Receipt, Lock, TrendingUp, AlertTriangle, History } from 'lucide-react';
+ import { ShoppingCart, Copy, Trash2, Clock, MoreVertical, RefreshCw, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Phone, MapPin, ShoppingBag, Eye, Bike, PackageCheck, HandPlatter, BellRing, Pause, CalendarDays, Wallet, ArrowDownToLine, ArrowUpFromLine, Receipt, Lock, TrendingUp, AlertTriangle, History, Check } from 'lucide-react';
 import { Toaster, sileo } from 'sileo';
 import 'sileo/styles.css';
 import Image from 'next/image';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { Calendar } from '@/components/ui/calendar';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { reverseOrder, refundOrder, canReverseOrder, canRefundOrder } from '@/services/orderActions';
-import { reverseSaleDeduction, recordRefundWastage, previewSaleDeduction, applySaleDeduction, type SaleOrder } from '@/lib/inventory-store';
+import { addReservation, closeReservationsOnBill, deleteReservation, findTableConflict, holdIsLive, isHoldClosed, SEAT_EVENT, seatAndHandOff, setReservationStatus, tablesBookedInWindow, takePendingSeat, updateReservation, validateReservation, todayKey, useReservations, type Reservation } from '@/lib/reservation-store';
+import { reverseSaleDeduction, recordRefundWastage, previewSaleDeduction, applySaleDeduction, useInventoryState, type SaleOrder } from '@/lib/inventory-store';
 import {
   findCustomerByPhone,
   searchCustomers,
   recordCustomerOrder,
   reverseCustomerOrder,
   normalizePhone,
+  DEFAULT_CREDIT_LIMIT,
   getCreditTransactions,
   addCreditTransaction,
   settleCustomerBill,
@@ -23,14 +27,19 @@ import {
 } from '@/lib/crm-store';
 import { ReceiptPaymentDisplay } from '@/components/cashier/ReceiptPaymentDisplay';
 import { ReceiptTemplate } from '@/components/cashier/ReceiptTemplate';
+import { ReceiptSlip } from '@/components/cashier/ReceiptSlip';
+import { useBrand } from '@/lib/brand-store';
 import { ReceiptUpdateService } from '@/services/receiptUpdateService';
 import { validateOrderBeforePunch, formatValidationErrors } from '@/services/orderValidation';
-import { UnifiedOrderState, DEFAULT_UNIFIED_ORDER_STATE, createResetOrderState, updateOrderState } from '@/types/unifiedOrderState';
+import { UnifiedOrderState, DEFAULT_UNIFIED_ORDER_STATE, createResetOrderState, updateOrderState, readTillDraft, writeTillDraft } from '@/types/unifiedOrderState';
 import { useDineModePreference } from '@/hooks/useDineModePreference';
 import { useStaff, useCurrentUserId } from '@/lib/staff-store';
 import { fullName } from '@/components/staff/staff-data';
-import { directPrintReceipt, detectAndStorePrinter, printCategoryTokens, expandCategoryTokenItems } from '@/components/cashier/direct-printer';
-import {
+import { printScreenNode, detectAndStorePrinter, expandCategoryTokenItems } from '@/components/cashier/direct-printer';
+import { routeTokensToPrinters } from '@/lib/print-routing';
+import { hasImagePrint, hasRawPrint, printRawOnDesktop } from '@/lib/print-bridge';
+import { escPosTokenJob, writeToDevice } from '@/lib/serial-printers';
+import { getCurrency,
   usePosOrdersState,
   usePosNotificationsState,
   markOrderComplete,
@@ -53,9 +62,16 @@ import {
   invoiceNumberOf,
   invoiceLabelWithTable,
   formatTableLabel,
+  upsertHeldDineInMirror,
+  removeHeldDineInMirror,
+  getBusinessSettings,
+  orderTypeIconSrc,
+  firstVisibleOrderType,
+  tillButtonTypeEnabled,
   type PosDiscount,
   type PosOrder,
 } from '@/lib/pos-store';
+import { checkoutTotals } from '@/lib/tax-rollup';
 import ManagerPinDialog from '@/components/operations/manager-pin-dialog';
 import { FloatingSelect } from '@/components/cashier/floating-select';
 import { usePosCatalogProducts, activePosProducts } from '@/lib/pos-products';
@@ -143,7 +159,17 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const { orderType: savedOrderType, updatePreference, resetToDefault, isLoaded } = useDineModePreference();
   
   // Unified order state - consolidates ALL order-related fields
-  const [unifiedOrder, setUnifiedOrder] = useState<UnifiedOrderState>(DEFAULT_UNIFIED_ORDER_STATE);
+  // Restored from the draft key, because leaving the till for the dashboard
+  // unmounts this screen and a fresh mount would otherwise start blank.
+  const [tillDraft] = useState(() => readTillDraft());
+  const [unifiedOrder, setUnifiedOrder] = useState<UnifiedOrderState>(
+    tillDraft ?? DEFAULT_UNIFIED_ORDER_STATE,
+  );
+
+  // Write-through on every change, so the ticket survives the next unmount.
+  useEffect(() => {
+    writeTillDraft(unifiedOrder);
+  }, [unifiedOrder]);
   
   // Helper to update unified order atomically
   const updateOrder = useCallback((updates: Partial<UnifiedOrderState>) => {
@@ -154,16 +180,24 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   }, []);
 
   // Helper to completely reset order state
+  // Empties the ticket but keeps its type: `orderType: null` unmounts the whole
+  // Dine In / Takeaway / Delivery field block, so after Pay Now the operator got
+  // a blank panel and an unlit type row instead of the same fields, cleared.
   const resetOrder = useCallback(() => {
-    setUnifiedOrder(createResetOrderState());
+    setUnifiedOrder((current) => ({
+      ...createResetOrderState(),
+      orderType: current.orderType,
+    }));
   }, []);
 
   // Initialize dine mode preference when hook is loaded
+  // Skipped when a restored draft already carries a type — the preference is the
+  // last thing clicked, and the ticket on screen outranks it.
   useEffect(() => {
-    if (isLoaded && savedOrderType) {
+    if (isLoaded && savedOrderType && !tillDraft?.orderType) {
       updateOrder({ orderType: savedOrderType as 'dine-in' | 'takeaway' | 'delivery' });
     }
-  }, [isLoaded, savedOrderType, updateOrder]);
+  }, [isLoaded, savedOrderType, updateOrder, tillDraft]);
 
   // Logged-in operator, resolved from the real staff directory. Everything the
   // till attributes to a cashier (sale deductions, cash-drawer movements,
@@ -277,11 +311,46 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
         .sort((a, b) => a.sortOrder - b.sortOrder),
     [posTables],
   );
+  // Every open booking on each table TODAY, earliest first. The picker tags from
+  // this list; a table only leaves the walk-in list while a hold actually covers
+  // the current time, so a 7pm booking must not cost the table its lunch covers.
+  const reservations = useReservations();
+  const holdsToday = useMemo(() => {
+    const today = todayKey();
+    const map = new Map<string, Reservation[]>();
+    for (const r of reservations) {
+      if (r.date !== today || isHoldClosed(r) || !r.tableNumber) continue;
+      const list = map.get(r.tableNumber);
+      if (list) list.push(r);
+      else map.set(r.tableNumber, [r]);
+    }
+    return map;
+  }, [reservations]);
+  // Tables whose hold covers this very minute, mapped to that hold. Recomputed on
+  // render, never memoised, so the window opening and closing is picked up
+  // without a write.
+  const tablesOnLiveHold = new Map<string, Reservation>();
+  holdsToday.forEach((list, name) => {
+    const live = list.find((r) => holdIsLive(r));
+    if (live) tablesOnLiveHold.set(name, live);
+  });
+  // The cue under Dine In's Table Number: which booking, if any, holds the table
+  // this ticket is already sitting on — including the one Open just put there.
+  const dineInHoldNote = tableHoldNote(tablesOnLiveHold.get(unifiedOrder.tableNumber));
+  // A table with a parked ticket is occupied right now — the same test both
+  // pickers use, defined once.
+  const tableIsHeld = useCallback(
+    (name: string) => heldOrders.some((order) => order.tableNumber === name),
+    [heldOrders],
+  );
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showAlertsModal, setShowAlertsModal] = useState(false);
   // Dedicated drawer for the live-order buzzer (over-time) alerts, kept
   // separate from the general Alerts & Notifications drawer.
   const [showBuzzerModal, setShowBuzzerModal] = useState(false);
+  // Table booking — the till row's fourth cell. A booking is never an order type,
+  // and its form opens inline in this panel rather than as a pop-up.
+  const [showReservationPanel, setShowReservationPanel] = useState(false);
   const [showAccessibilityModal, setShowAccessibilityModal] = useState(false);
   const [textScale, setTextScale] = useState<'small' | 'medium' | 'large'>('small');
   const [highContrast, setHighContrast] = useState(false);
@@ -352,6 +421,36 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Seat hand-off from Admin → Reservations. A seated booking is not a ticket —
+  // it never was one — so this is the point where it becomes one: the till opens
+  // on Dine In, on that table, with the guest's name and phone already in the
+  // ticket so Pay Now attaches the sale to their CRM record by phone.
+  useEffect(() => {
+    const applySeat = (pending: unknown) => {
+      if (!pending || typeof pending !== 'object') return;
+      const r = pending as Partial<Reservation>;
+      if (!r.tableNumber) return;
+      updateOrder({
+        orderType: 'dine-in',
+        tableNumber: r.tableNumber,
+        // The ticket now knows which booking it came from, so settling it closes
+        // that booking and frees the table.
+        reservationId: typeof r.id === 'number' ? r.id : null,
+        ...(r.phone ? { dineInPhone: r.phone } : {}),
+        ...(r.guestName ? { customerName: r.guestName } : {}),
+      });
+      updatePreference('dine-in');
+      setShowReservationPanel(false);
+    };
+    // Case A: the cashier was closed when Seat was pressed, so the slot waits here.
+    applySeat(takePendingSeat());
+    // Case B: the cashier is already open when the event fires.
+    const onSeat = (e: Event) => applySeat((e as CustomEvent).detail);
+    window.addEventListener(SEAT_EVENT, onSeat as EventListener);
+    return () => window.removeEventListener(SEAT_EVENT, onSeat as EventListener);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Deep-link from the admin "Held Orders" screen. Its [Resume] action stashes
   // the held order on `window.__posResumeOrder` and fires `pos:resume-order`.
   // We restore it into the current cart by REUSING the exact same `updateOrder`
@@ -389,6 +488,15 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               ? heldRecord.businessDate
               : computeBusinessDate(Date.now()),
         };
+      }
+      // Same settle-into-the-mirror guarantee as the in-cashier recall: point
+      // Pay at the kitchen's mirrored card so it updates that row instead of
+      // inserting a second one and stranding the first as a phantom UNPAID.
+      const resumedMirror = ordersRef.current.find(
+        (o) => o.onHold === true && o.orderNumber === resumedOrderNumber,
+      );
+      if (resumedMirror) {
+        setPendingLiveKey(`${resumedMirror.orderNumber}-${resumedMirror.createdAt}`);
       }
     };
     const slot = (window as unknown as { __posResumeOrder?: unknown }).__posResumeOrder;
@@ -531,6 +639,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       case 'discount': return 'DISCOUNT';
       case 'discount-removed': return 'DISCOUNT';
       case 'overdue': return 'OVERDUE';
+      case 'kds-ready': return 'READY';
       case 'blocked': return 'BLOCKED';
       default: return 'ALERT';
     }
@@ -549,6 +658,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       case 'discount':
       case 'discount-removed': return 'bg-indigo-600 text-white';
       case 'overdue': return 'bg-red-600 text-white';
+      case 'kds-ready': return 'bg-emerald-600 text-white';
       case 'blocked': return 'bg-red-600 text-white';
       default: return 'bg-black text-white';
     }
@@ -607,6 +717,11 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const [customerSuggestions, setCustomerSuggestions] = useState<CrmCustomer[]>([]);
   const [showCustomerDropdown, setShowCustomerDropdown] = useState(false);
   const customerDropdownRef = useRef<HTMLDivElement>(null);
+  // The receipt node the till prints, plus one print-only token stack per attached
+  // printer — the button fires a separate job for each, in printer order.
+  const receiptPrintRef = useRef<HTMLDivElement>(null);
+  const tokenCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const brand = useBrand();
   const [showCustomerDrawer, setShowCustomerDrawer] = useState(false);
   const [drawerCustomer, setDrawerCustomer] = useState<CrmCustomer | null>(null);
   const [drawerBillAmount, setDrawerBillAmount] = useState('');
@@ -993,7 +1108,14 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       discountAmount = unifiedOrder.discount.value;
     }
   }
-  const total = Math.max(0, subtotal - discountAmount);
+  // One owner for the till's money path: net → GST → total. `taxRatePct` is 0
+  // until the owner sets a rate in Admin → Settings → Taxes, so every total stays
+  // exactly what it was before tax existed.
+  const { tax: orderTax, total } = checkoutTotals(
+    subtotal,
+    discountAmount,
+    getBusinessSettings().taxRatePct,
+  );
 
   // ---- Live "No Recipe / Insufficient Stock" guard -----------------------
   // Rebuilt from the current cart so the guard is always in sync with what's on
@@ -1028,10 +1150,16 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     [unifiedOrder.orderItems],
   );
 
+  // The guard reads the inventory module synchronously, so without a subscription
+  // of its own it only ever re-derives when the cart changes: a recipe saved in
+  // the Recipes tab would leave this till still blocking the sale — and still
+  // showing "No Recipe Found" — for an item that is now sellable.
+  const inventory = useInventoryState();
+
   const liveGuardPreview = useMemo(() => {
     if (unifiedOrder.orderItems.length === 0 || total <= 0) return null;
     return previewSaleDeduction(liveGuardOrder);
-  }, [liveGuardOrder, unifiedOrder.orderItems.length, total]);
+  }, [liveGuardOrder, unifiedOrder.orderItems.length, total, inventory]);
 
   const guardBlocked =
     !!liveGuardPreview &&
@@ -1221,6 +1349,17 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     }
   }, [guardBlocked, liveGuardPreview, unifiedOrder.orderItems.length, addNotification]);
 
+  // These toasts are till-only chrome and they hold their slot on screen until
+  // dismissed, so leaving the till — for the Recipes tab, say — must retire them
+  // instead of trailing the operator across the app.
+  useEffect(
+    () => () => {
+      for (const { sid } of guardSileoToastsRef.current.values()) sileo.dismiss(sid);
+      guardSileoToastsRef.current.clear();
+    },
+    [],
+  );
+
   // Orders only appear on the Live Orders board when "Pay Now" is clicked.
   // The liveDraftRef tracks the stable identity (invoice/token) for the current
   // cart so Hold → Recall → Pay preserves the same number.
@@ -1304,97 +1443,124 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const displayOrder = selectedHistoryOrder ?? lastCompletedOrder ?? null;
   const isBuildingOrder = !displayOrder;
 
-  // Direct print to the system thermal printer (SPEEDX-200 / 80mm). Sends the
-  // receipt straight to the OS default printer with no separate preview screen,
-  // matching the "Brothers Food" FBR-style layout shown in the reference image.
-  const handlePrintReceipt = useCallback(async () => {
-    const order = displayOrder ?? lastCompletedOrder;
-    if (!order) return;
-    const items = (order.items as Array<{ name: string; quantity: number; price: number; total: number; notes?: string; category?: string }>).map((it) => ({
-      name: it.name,
-      quantity: it.quantity,
-      price: it.price,
-      total: it.total,
-      notes: it.notes,
-      category: it.category,
-    }));
-    // Total udhaar across ALL the customer's orders (negative CRM balance = owed).
-    const billPhone = (order as any).customerPhone || (order as any).dineInPhone || (order as any).deliveryPhone || (order as any).takeawayPhone;
-    const billCust = billPhone ? findCustomerByPhone(billPhone) : undefined;
-    const customerCreditBalance = billCust && billCust.creditBalance < 0 ? Math.abs(billCust.creditBalance) : undefined;
-await directPrintReceipt({
-  orderNumber: (order as any).orderNumber,
-  tokenNumber: ((order as any).tokenNumber ?? 0) as number,
-  businessDate: (order as any).businessDate,
-  items,
-  subtotal: (order as any).subtotal,
-  discount: (order as any).discount,
-  total: (order as any).total,
-  cash: (order as any).cash,
-  online: (order as any).online,
-  card: (order as any).card,
-  credit: ((order as any).credit ?? 0) as number,
-  change: (order as any).change,
-  customerCreditBalance,
-  orderType: (order as any).orderType,
-  paymentMethod: (order as any).paymentMethod,
-  status: (order as any).status,
-  timestamp: (order as any).timestamp || new Date().toLocaleString(),
-  tableNumber: (order as any).tableNumber,
-  waiterName: (order as any).waiterName,
-  customerName: (order as any).customerName,
-  riderName: (order as any).riderName,
-  deliveryFee: (order as any).deliveryFee,
-  deliveryAddress: (order as any).deliveryAddress,
-});
-  }, [displayOrder, lastCompletedOrder]);
+  // The order's token lines, grouped by category once, so the stack shown on screen
+  // and the print-only stacks are built from the same data.
+  const tokenData = useMemo(() => {
+    if (!displayOrder) return null;
+    const orderItems = displayOrder.items as Array<{ name: string; quantity: number; price: number; total: number; notes?: string; category?: string; dealItems?: string[]; dealComponents?: { productName?: string; name: string; variant?: string; quantity: number }[] }>;
+    const tokenItems = expandCategoryTokenItems(orderItems);
+    const groups = new Map<string, typeof tokenItems>();
+    for (const it of tokenItems) {
+      const cat = it.category || 'General';
+      if (!groups.has(cat)) groups.set(cat, []);
+      groups.get(cat)!.push(it);
+    }
+    return {
+      groups,
+      categories: [...groups.keys()],
+      orderBP: `BP-${String(displayOrder.orderNumber).padStart(5, '0')}`,
+    };
+  }, [displayOrder]);
 
-  // Print category-wise tokens (one token per category)
-  const handlePrintCategoryTokens = useCallback(async () => {
-    const order = displayOrder ?? lastCompletedOrder;
-    if (!order) return;
-    // Carry the deal metadata so the printed slips itemize each deal line into
-    // its components — every component lands under its OWN catalog category,
-    // the same category-wise token the bill shows for ordinary items.
-    const items = (order.items as Array<{ name: string; quantity: number; price: number; total: number; notes?: string; category?: string; dealItems?: string[]; dealComponents?: { productName?: string; name: string; variant?: string; quantity: number }[] }>).map((it) => ({
-      name: it.name,
-      quantity: it.quantity,
-      price: it.price,
-      total: it.total,
-      notes: it.notes,
-      category: it.category,
-      dealItems: it.dealItems,
-      dealComponents: it.dealComponents,
-    }));
-    const tokenPhone = (order as any).customerPhone || (order as any).dineInPhone || (order as any).deliveryPhone || (order as any).takeawayPhone;
-    const tokenCust = tokenPhone ? findCustomerByPhone(tokenPhone) : undefined;
-    await printCategoryTokens({
-      orderNumber: (order as any).orderNumber,
-      tokenNumber: (order as any).tokenNumber,
-      businessDate: (order as any).businessDate,
-      items,
-      subtotal: (order as any).subtotal,
-      discount: (order as any).discount,
-      total: (order as any).total,
-      cash: (order as any).cash,
-      online: (order as any).online,
-      card: (order as any).card,
-      credit: (order as any).credit,
-      change: (order as any).change,
-      customerCreditBalance: tokenCust && tokenCust.creditBalance < 0 ? Math.abs(tokenCust.creditBalance) : undefined,
-      orderType: (order as any).orderType,
-      paymentMethod: (order as any).paymentMethod,
-      status: (order as any).status,
-      timestamp: (order as any).timestamp || new Date().toISOString(),
-      tableNumber: (order as any).tableNumber,
-      waiterName: (order as any).waiterName,
-      customerName: (order as any).customerName,
-      riderName: (order as any).riderName,
-      deliveryFee: (order as any).deliveryFee,
-      deliveryAddress: (order as any).deliveryAddress,
-      deliveryPhone: (order as any).deliveryPhone,
-    });
-  }, [displayOrder, lastCompletedOrder]);
+  // Deliberately not memoised: a printer added in Settings must route the very next
+  // ticket without the till having to remount.
+  const tokenBatches = tokenData
+    ? routeTokensToPrinters(tokenData.categories, getBusinessSettings().printers)
+    : [];
+
+  /**
+   * ONE category's ticket. This is the unit of printing: each category is captured, fed
+   * and cut as its own job, which is what a kitchen line expects — a burger ticket and a
+   * shawarma ticket are two pieces of paper, not one long one.
+   *
+   * Shared by the stack the cashier sees and the print-only nodes, so paper cannot drift
+   * from screen — the reason this screen prints its own DOM at all.
+   */
+  const renderTokenCard = (cat: string) => {
+    if (!tokenData) return null;
+    const items = tokenData.groups.get(cat) ?? [];
+    return (
+      <div className="rounded p-3 mt-3 mb-3 bg-gray-50">
+        <p className="text-center font-bold text-[13px] text-black">{brand.name.toUpperCase()}</p>
+        <p className="text-center text-[10px] font-bold text-red-600">PICKUP TOKEN</p>
+        <p className="text-center font-bold text-[13px] text-black">{tokenData.orderBP}-{cat.toUpperCase()}</p>
+        <div className="border border-gray-500 rounded px-2 py-0.5 mt-1 text-center">
+          <p className="text-[10px] font-bold">{cat.toUpperCase()}</p>
+        </div>
+        <div className="flex justify-between mt-1 text-[11px] font-semibold border-b border-gray-400 pb-0.5">
+          <span>ITEM</span><span>QTY</span>
+        </div>
+        {items.map((it, i) => (
+          <div key={i} className="flex justify-between text-[11px] font-semibold">
+            <span>{it.name}</span><span>{it.quantity}</span>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  /** The whole stack on screen: the heading plus every category's card, solid rules between. */
+  const renderTokenStack = (cats: string[]) => {
+    if (!tokenData) return null;
+    return (
+      <div className="mt-2 border-t-2 border-gray-400 pt-2 mx-3">
+        <p className="text-[11px] font-bold text-center mb-1">CATEGORY TOKENS</p>
+        {cats.map((cat, idx) => (
+          <div key={cat}>
+            {idx > 0 && <div className="border-t-2 border-gray-400 mx-3"></div>}
+            {renderTokenCard(cat)}
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  // Print the receipt exactly as the third screen shows it — the node itself goes into
+  // the hidden iframe, so there is no second copy of the layout to keep in step.
+  const handlePrintReceipt = useCallback(() => {
+    // Poppins on the paper only; the third screen keeps the app's own font.
+    if (receiptPrintRef.current) void printScreenNode(receiptPrintRef.current, 'Receipt', undefined, undefined, 'Poppins, sans-serif');
+  }, []);
+
+  // One job per CATEGORY per attached printer, awaited in order: `printViaHiddenIframeHTML`
+  // removes every print iframe when it starts and the shell serialises its own spooler
+  // queue, so firing tickets in parallel would lose one. Awaiting keeps the paper in order.
+  //
+  // Pixels first, because that is the ticket the cashier is looking at; ESC/POS text stays
+  // behind it for a unit that rejects the raster command, and the rendered page as the last
+  // resort — a ticket on the wrong path beats no ticket.
+  const handlePrintCategoryTokens = async () => {
+    for (const batch of tokenBatches) {
+      for (const cat of batch.categories) {
+        const node = tokenCardRefs.current[`${batch.printer.id}|${cat}`];
+        const bytes = escPosTokenJob(batch.printer.widthMm, [
+          {
+            heading: brand.name,
+            kind: 'PICKUP TOKEN',
+            code: `${tokenData?.orderBP ?? ''}-${cat}`,
+            category: cat,
+            items: (tokenData?.groups.get(cat) ?? []).map((it) => ({ name: it.name, quantity: it.quantity })),
+          },
+        ]);
+
+        if (batch.printer.device) {
+          const res = await writeToDevice(batch.printer.device, bytes);
+          if (res.ok) continue;
+          console.warn('[print] serial station failed, falling back:', res.error);
+        }
+        if (node && hasImagePrint()) {
+          await printScreenNode(node, `Token ${cat}`, batch.printer.widthMm, batch.printer.printerName);
+          continue;
+        }
+        if (hasRawPrint()) {
+          const res = await printRawOnDesktop({ bytes, title: `Token ${cat}`, printerName: batch.printer.printerName });
+          if (res?.ok) continue;
+          console.warn('[print] raw queue job failed, falling back to the rendered page:', res?.error);
+        }
+        if (node) await printScreenNode(node, `Token ${cat}`, batch.printer.widthMm, batch.printer.printerName);
+      }
+    }
+  };
 
   // Auto-detect SPEEDX-200 / 80mm thermal printer on mount. The result is
   // stored in localStorage so subsequent prints use the same paper size.
@@ -1460,6 +1626,34 @@ await directPrintReceipt({
       font-weight: 400 !important;
     }
   `;
+
+  // Order-type row: only the buttons the owner keeps switched on in
+  // Settings ▸ Order types. With all four on, the row is icons exactly as it has
+  // always been; the moment one is hidden the survivors print their label, so a
+  // three- or two-button row never reads as a tile that failed to load.
+  const visibleOrderTypes = (['dine-in', 'takeaway', 'delivery'] as const).filter((t) =>
+    tillButtonTypeEnabled(t),
+  );
+  const reservationVisible = tillButtonTypeEnabled('reservation');
+  const orderTypesAsIcons = visibleOrderTypes.length === 3 && reservationVisible;
+  const orderTypeLabel = (t: 'dine-in' | 'takeaway' | 'delivery') =>
+    t === 'dine-in' ? 'Dine In' : t === 'takeaway' ? 'Takeaway' : 'Delivery';
+
+  // A ticket restored from the draft key must not sit in a type the owner has
+  // since switched off: its button is gone, so nothing on screen could move it
+  // back. Re-home it on the first type that is still on.
+  useEffect(() => {
+    const current = unifiedOrder.orderType;
+    if (current && !tillButtonTypeEnabled(current)) {
+      updateOrder({ orderType: firstVisibleOrderType() });
+    }
+  }, [
+    unifiedOrder.orderType,
+    tillButtonTypeEnabled('dine-in'),
+    tillButtonTypeEnabled('takeaway'),
+    tillButtonTypeEnabled('delivery'),
+    updateOrder,
+  ]);
 
   return (
     <div className={accessRootClass}>
@@ -1536,7 +1730,7 @@ await directPrintReceipt({
                   <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: '10px' }} onClick={(e) => e.stopPropagation()}>
                     {/* Drawer Header */}
                     <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
-                      <h2 className="font-bold text-[14px] ml-[4px]">Alerts &amp; Notifications ({regularNotifications.length})</h2>
+                      <h2 className="font-bold text-[14px] ml-[4px]">Alerts &amp; Notifications</h2>
                       <div className="flex items-center gap-3">
                         {unreadCount > 0 && (
                           <button
@@ -1734,9 +1928,9 @@ await directPrintReceipt({
                                     )}
                                     <span className="text-slate-500">{notif.meta.itemCount} {notif.meta.itemCount === 1 ? 'item' : 'items'}</span>
                                     <span className="text-gray-300">|</span>
-                                    <span>Total: <span className="font-semibold text-slate-900">Rs {notif.meta.total.toFixed(0)}</span></span>
+                                    <span>Total: <span className="font-semibold text-slate-900">{getCurrency().symbol} {notif.meta.total.toFixed(0)}</span></span>
                                     <span className="text-gray-300">|</span>
-                                    <span>Paid: <span className="font-semibold text-green-600">Rs {(notif.meta.total - notif.meta.pending).toFixed(0)}</span></span>
+                                    <span>Paid: <span className="font-semibold text-green-600">{getCurrency().symbol} {(notif.meta.total - notif.meta.pending).toFixed(0)}</span></span>
                                   </div>
                                 </div>
                               </div>
@@ -1805,7 +1999,7 @@ await directPrintReceipt({
                 <button
                   onClick={() => setShowBuzzerModal((prev) => !prev)}
                   className="relative flex items-center gap-1.5 h-10 px-2.5 bg-white text-black rounded-lg font-semibold text-xs border border-gray-200 shadow-sm transition-all duration-200 hover:bg-gray-50 hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 active:shadow-sm">
-                  <BellRing className={`w-4 h-4 ${buzzerNotifications.length > 0 ? 'text-red-600 animate-pulse' : 'text-black'}`} />
+                  <img src="/icons/live-orders.png" alt="" aria-hidden="true" className={`w-4 h-4 mix-blend-multiply ${buzzerNotifications.length > 0 ? 'animate-pulse' : ''}`} />
                   Live Orders
                   {buzzerNotifications.length > 0 && (
                     <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 flex items-center justify-center rounded-full bg-red-500 text-white text-[10px] font-bold">
@@ -1872,14 +2066,12 @@ await directPrintReceipt({
                     {/* Drawer Content */}
                     {buzzerNotifications.length === 0 ? (
                       <div className="flex-1 px-8 pt-2 pb-4 flex flex-col items-center justify-center text-center h-full">
-                        <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-red-100 to-red-200 flex items-center justify-center mb-1">
-                          <BellRing className="w-7 h-7 text-red-500" />
+                        <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-3 mt-2">
+                          <img src="/icons/hand-cloche.png" alt="" aria-hidden="true" className="w-6 h-6" />
                         </div>
-                        <h3 className="text-[16px] font-bold text-slate-900 mb-1">No Live Order Alerts</h3>
-                        <p className="text-[13px] text-slate-600 leading-relaxed">
+                        <h3 className="text-[16px] font-bold text-slate-900 mb-2">No Live Order Alerts</h3>
+                        <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
                           Orders that run over the time limit will buzz and appear here.
-                          <br />
-                          Nothing to show yet.
                         </p>
                       </div>
                     ) : (
@@ -2221,7 +2413,7 @@ await directPrintReceipt({
                     {/* Sub-div: price speech bubble */}
                     <div className="relative">
                       <div className="rounded-[3px] bg-white px-2 py-[3px] text-[10px] font-bold tracking-tight text-neutral-900 whitespace-nowrap shadow-[0_2px_8px_rgba(0,0,0,0.45)]">
-                        Rs {product.price}
+                        {getCurrency().symbol} {product.price}
                       </div>
                       <div
                         aria-hidden="true"
@@ -2249,26 +2441,65 @@ await directPrintReceipt({
         <div className="w-full shrink-0 lg:w-[335px] lg:h-full bg-white rounded-lg border border-gray-200 flex flex-col overflow-hidden">
         {/* Order Type Selection */}
         <div className="p-3 flex gap-2">
-          {(['dine-in', 'takeaway', 'delivery'] as const).map((type) => (
+          {visibleOrderTypes.map((type) => {
+            const label = orderTypeLabel(type);
+            // Reservation view owns the row: while it is on, no ticket type is
+            // highlighted even though the ticket itself keeps its type.
+            const selected = !showReservationPanel && unifiedOrder.orderType === type;
+            return (
             <button
               key={type}
+              title={label}
+              aria-label={label}
               onClick={() => {
                 updateOrder({ orderType: type });
                 updatePreference(type);
+                setShowReservationPanel(false);
               }}
               style={{ fontSize: '11.7px' }}
-              className={`flex-1 px-3 py-2 font-semibold transition-colors flex items-center justify-center rounded-lg ${
-                unifiedOrder.orderType === type
+              className={`flex-1 px-3 py-1.5 font-semibold transition-colors flex items-center justify-center rounded-lg ${
+                selected
                   ? 'bg-black text-white hover:bg-gray-900'
                   : 'text-gray-700 bg-white border border-gray-300 hover:border-gray-400 hover:bg-gray-50'
               }`}
             >
-              {type === 'dine-in' ? 'Dine In' : type === 'takeaway' ? 'Takeaway' : 'Delivery'}
+              {orderTypesAsIcons ? (
+                <img
+                  src={orderTypeIconSrc(type)}
+                  alt=""
+                  className={`h-6 w-6 ${selected ? 'invert' : 'mix-blend-multiply'}`}
+                />
+              ) : (
+                label
+              )}
             </button>
-          ))}
+            );
+          })}
+          {reservationVisible && (
+          <button
+            onClick={() => setShowReservationPanel((v) => !v)}
+            title="Reservation"
+            aria-label="Reservation"
+            aria-pressed={showReservationPanel}
+            style={{ fontSize: '11.7px' }}
+            className={`flex-1 px-3 py-1.5 font-semibold transition-colors flex items-center justify-center rounded-lg ${
+              showReservationPanel
+                ? 'bg-black text-white hover:bg-gray-900'
+                : 'text-gray-700 bg-white border border-gray-300 hover:border-gray-400 hover:bg-gray-50'
+            }`}
+          >
+            {orderTypesAsIcons ? (
+              <img src="/icons/reservation.png" alt="" className={`h-6 w-6 ${showReservationPanel ? 'invert' : 'mix-blend-multiply'}`} />
+            ) : (
+              'Reservation'
+            )}
+          </button>
+          )}
         </div>
 
-        {/* Customer Name & Delivery Fee / Waiter Name */}
+        {/* Customer Name & Delivery Fee / Waiter Name — parked while the row is on
+            Reservation, so the panel shows the booking form and nothing else. */}
+        {!showReservationPanel && (
         <div className="space-y-2 p-3 -mt-1 mb-[18px] h-[130px]">
           {/* Dine-In Controls */}
           {unifiedOrder.orderType === 'dine-in' && (
@@ -2341,7 +2572,10 @@ await directPrintReceipt({
               </div>
 
               <div>
-                <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">Table Number</label>
+                <label className="font-semibold text-gray-600 block mb-1.5 uppercase text-[10px]">
+                  Table Number
+                  {dineInHoldNote && <span className="normal-case text-red-600"> ({dineInHoldNote})</span>}
+                </label>
                 <FloatingSelect
                   value={unifiedOrder.tableNumber || ''}
                   placeholder="Choose table"
@@ -2350,16 +2584,7 @@ await directPrintReceipt({
                   hideChevron
                   weightless
                   emptyMessage="No tables configured. Add tables in Admin → Tables."
-                  options={dineInTables.map((table) => {
-                    const isOccupied = heldOrders.some(order => order.tableNumber === table.name);
-                    return {
-                      value: table.name,
-                      label: table.name,
-                      meta: `${table.area} · ${table.seats} seats`,
-                      disabled: isOccupied,
-                      tag: isOccupied ? 'On Hold' : undefined,
-                    };
-                  })}
+                  options={tablePickerOptions(dineInTables, tableIsHeld, holdsToday, tablesOnLiveHold)}
                   onChange={(val) => updateOrder({ tableNumber: val })}
                 />
               </div>
@@ -2528,7 +2753,22 @@ await directPrintReceipt({
             </div>
           )}
         </div>
+        )}
 
+        {/* Reservation — the row's fourth view: only the booking form shows. */}
+        {showReservationPanel && (
+          <ReservationPanel
+            tables={dineInTables}
+            held={tableIsHeld}
+            holdsToday={holdsToday}
+            onClose={() => setShowReservationPanel(false)}
+          />
+        )}
+
+        {/* The ticket column — cart, totals and Proceed to Payment — is parked in
+            reservation view: a booking has no items and nothing to pay. */}
+        {!showReservationPanel && (
+        <>
         {/* Current Order */}
         <div className="flex-1 flex flex-col overflow-y-auto">
           <div className="flex items-center justify-between mb-3 border-t-2 border-b-2 border-black px-4 py-2 w-full">
@@ -2595,6 +2835,11 @@ await directPrintReceipt({
                       );
                       liveDraftRef.current = null;
                     }
+                    // A parked DINE-IN ticket must stay visible to the kitchen, so
+                    // mirror it onto the shared order list. Runs after the draft
+                    // cleanup above, making this the last write so the mirror
+                    // survives it. No-op for takeaway and delivery.
+                    upsertHeldDineInMirror(newHeldOrder);
                     // Reset entire order state after holding
                     resetOrder();
                   }
@@ -2612,6 +2857,11 @@ await directPrintReceipt({
     const clearedCount = unifiedOrder.orderItems.length;
     // Clear items but PRESERVE discount and delivery fee - they're sticky properties
     updateOrder({ orderItems: [] });
+    // Wiping a cart that had been held also wipes its kitchen mirror, so the
+    // pass is never left cooking a ticket the cashier voided.
+    if (liveDraftRef.current) {
+      removeHeldDineInMirror(liveDraftRef.current.orderNumber);
+    }
     // Reset live draft identity so next order gets a fresh invoice/token
     liveDraftRef.current = null;
     if (clearedCount > 0) {
@@ -2655,7 +2905,7 @@ await directPrintReceipt({
   {item.category && (
   <p className="text-gray-500 capitalize" style={{ fontSize: '9px' }}>{item.category}</p>
   )}
-  <p className="font-semibold text-black" style={{ fontSize: '10px' }}>Rs {item.price}</p>
+  <p className="font-semibold text-black" style={{ fontSize: '10px' }}>{getCurrency().symbol} {item.price}</p>
   </div>
 
                     <div className="absolute top-2 right-2 flex items-center gap-1">
@@ -2719,23 +2969,23 @@ await directPrintReceipt({
             <div className="space-y-0.5">
               <div className="flex justify-between text-gray-600 font-semibold" style={{ fontSize: '10px' }}>
                 <span>Subtotal</span>
-                <span>Rs {subtotal.toFixed(2)}</span>
+                <span>{getCurrency().symbol} {subtotal.toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-gray-600 font-semibold" style={{ fontSize: '10px' }}>
                 <span>GST (0%)</span>
-                <span>Rs 0</span>
+                <span>{getCurrency().symbol} 0</span>
               </div>
               {unifiedOrder.discount && (
                 <div className="flex justify-between text-green-600 font-semibold" style={{ fontSize: '10px' }}>
                   <span>Discount {unifiedOrder.discount.type === 'percentage' ? `(${unifiedOrder.discount.value}%)` : ''}</span>
-                  <span>- Rs {discountAmount.toFixed(2)}</span>
+                  <span>- {getCurrency().symbol} {discountAmount.toFixed(2)}</span>
                 </div>
               )}
             </div>
             <div className="border-t border-black" style={{ borderTopWidth: '0.5px', marginLeft: '-6px', marginRight: '-6px', paddingLeft: '6px', paddingRight: '6px' }}>
               <div className="flex justify-between font-black text-black uppercase p-1.5 w-full" style={{ fontSize: '11px' }}>
                 <span>Total</span>
-                <span>Rs {total}</span>
+                <span>{getCurrency().symbol} {total}</span>
               </div>
             </div>
 
@@ -2807,6 +3057,8 @@ await directPrintReceipt({
             </div>
           </div>
         </div>
+        </>
+        )}
       </div>
 
       {/* RIGHT SECTION - Receipt/Invoice */}
@@ -2822,331 +3074,75 @@ await directPrintReceipt({
         )}
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto scrollbar-hide" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
-          {/* Store Branding */}
-        <div className="p-2 text-center border-b-2 border-black mx-2 mt-2 px-2">
-          <div className="mb-1">
-            <Image
-              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/bro%20food-lpfl4fSz3d69nbbkHys7noMoXxbSvE.png"
-              alt="Logo"
-              width={40}
-              height={40}
-              className="mx-auto"
-            />
+          {/* Print Slip copies this wrapper and nothing else. The token stack and the
+              print-only ticket nodes are siblings now: while they lived inside
+              `receiptPrintRef`, printing the customer receipt printed the kitchen
+              tickets with it. */}
+          <div>
+          <div ref={receiptPrintRef}>
+          <ReceiptSlip
+            mode={displayOrder ? 'completed' : 'draft'}
+            invoiceNumber={displayOrder ? displayOrder.orderNumber : previewIdentity.orderNumber}
+            dateLabel={new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+            timeLabel={new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })}
+            statusLabel={displayOrder ? displayOrder.status : unifiedOrder.orderItems.length > 0 ? 'UNPAID' : 'IDLE'}
+            tokenNumber={displayOrder ? displayOrder.tokenNumber : previewIdentity.tokenNumber}
+            orderType={displayOrder ? displayOrder.orderType : unifiedOrder.orderType}
+            tableNumber={displayOrder ? displayOrder.tableNumber : unifiedOrder.tableNumber}
+            riderName={displayOrder ? displayOrder.riderName : unifiedOrder.riderName}
+            waiterName={displayOrder ? displayOrder.waiterName : undefined}
+            customerLabel={displayOrder
+              ? displayOrder.dineInPhone
+                ? `...${displayOrder.dineInPhone.slice(-4)}`
+                : displayOrder.customerName || undefined
+              : unifiedOrder.takeawayPhone
+                ? (unifiedOrder.takeawayPhone.length >= 4
+                    ? `...${unifiedOrder.takeawayPhone.slice(-4)}`
+                    : unifiedOrder.takeawayPhone)
+                : undefined}
+            deliveryAddress={displayOrder ? displayOrder.deliveryAddress : unifiedOrder.deliveryAddress}
+            deliveryPhone={displayOrder ? displayOrder.deliveryPhone : unifiedOrder.deliveryPhone}
+            takeawayPhone={displayOrder ? undefined : unifiedOrder.takeawayPhone}
+            takeawayAddress={displayOrder ? undefined : unifiedOrder.takeawayAddress}
+            items={displayOrder
+              ? (displayOrder.items ?? []).map((i: any) => ({
+                  id: i.id, name: i.name, quantity: i.quantity, price: i.price, total: i.total,
+                }))
+              : unifiedOrder.orderItems.map((i) => ({
+                  id: i.id, name: i.name, quantity: i.quantity, price: i.price, total: i.total,
+                  notes: itemNotes[i.id],
+                }))}
+            subtotal={displayOrder ? displayOrder.subtotal : subtotal}
+            tax={displayOrder
+              ? (displayOrder as { tax?: { rate: number; amount: number } }).tax ?? { rate: 0, amount: 0 }
+              : { rate: orderTax.rate, amount: orderTax.amount }}
+            deliveryFee={displayOrder ? displayOrder.deliveryFee : unifiedOrder.deliveryFee}
+            discount={displayOrder
+              ? displayOrder.discount
+              : unifiedOrder.discount
+                ? { ...unifiedOrder.discount, amount: discountAmount }
+                : undefined}
+            grandTotal={displayOrder ? displayOrder.total : total}
+            paymentOrder={displayOrder ?? null}
+          />
           </div>
-          <h2 className="font-bold text-[10px]">BROTHERS FOOD</h2>
-          <p className="text-[10px] text-black">&quot;Halal Affordable Quality&quot;</p>
-        </div>
 
-        {/* Invoice Header Section - Shows the displayed order (history or just-completed) OR the live order being built */}
-        {displayOrder ? (
-          // Show displayed order details
-          <div className="p-2 border-b-2 border-black mb-0.5 mt-1 mx-2">
-            <div className="text-[11px] space-y-1 font-semibold">
-              <div className="flex justify-between">
-                <span>Invoice #</span>
-                <span className="font-semibold tabular-nums">
-                  {`BP-${String(displayOrder.orderNumber).padStart(5, '0')}`}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Date</span>
-                <span className="font-semibold tabular-nums">
-                  {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Time</span>
-                <span className="font-semibold tabular-nums">
-                  {new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Status</span>
-                <span className="font-semibold tabular-nums">
-                  {displayOrder.status}
-                </span>
-              </div>
-            </div>
-          </div>
-        ) : (
-          // Show current order being built details
-          <div className="p-2 border-b-2 border-black mb-0.5 mt-1 mx-2">
-            <div className="text-[11px] space-y-1 font-semibold">
-              <div className="flex justify-between">
-                <span>Invoice #</span>
-                <span className="font-semibold tabular-nums">
-                  {`BP-${String(previewIdentity.orderNumber).padStart(5, '0')}`}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Date</span>
-                <span className="font-semibold tabular-nums">
-                  {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Time</span>
-                <span className="font-semibold tabular-nums">
-                  {new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Status</span>
-                <span className="font-semibold tabular-nums">
-                  {unifiedOrder.orderItems.length > 0 ? 'UNPAID' : 'IDLE'}
-                </span>
-              </div>
-            </div>
-          </div>
-        )}
+          {/* The stack the cashier sees — every category, exactly as before routing. */}
+          <div>{renderTokenStack(tokenData?.categories ?? [])}</div>
 
-        {/* Token Number - Shows current order token or history order token if selected */}
-        <div className="border-b-2 border-black mb-0.5 mx-2">
-          <div className="p-1 text-center pb-1 pt-1">
-            <p className="text-[11px] text-black font-semibold mb-0">TOKEN NUMBER</p>
-            <p className="text-[11px] font-bold">
-              {String(displayOrder ? displayOrder.tokenNumber : previewIdentity.tokenNumber).padStart(2, '0')}
-            </p>
-          </div>
-        </div>
-        {/* Order Type & Customer Info - Shows the displayed order or the live order being built */}
-        {displayOrder ? (
-          <div className="p-2 mx-2 space-y-1 border-b-2 border-black">
-            <div className="flex justify-between text-[11px] text-black font-semibold">
-              <span>Type: {displayOrder.orderType === 'dine-in' ? 'Dine In' : displayOrder.orderType === 'takeaway' ? 'Takeaway' : 'Delivery'}</span>
-              {displayOrder.orderType === 'delivery' && (
-                <span>Rider: {displayOrder.riderName || '-'}</span>
-              )}
-              {displayOrder.orderType === 'dine-in' && (
-                <span>Table # {displayOrder.tableNumber ? String(displayOrder.tableNumber.replace(/\D/g, '')).padStart(2, '0') : '-'}</span>
-              )}
-            </div>
-            {displayOrder.orderType === 'dine-in' && (
-              <div className="flex justify-between text-[11px] text-black font-semibold">
-                <span>Waiter: {displayOrder.waiterName || '-'}</span>
-                {(displayOrder.customerName || displayOrder.dineInPhone) && (
-                  <span>Customer: {displayOrder.dineInPhone ? `...${displayOrder.dineInPhone.slice(-4)}` : displayOrder.customerName}</span>
-                )}
-              </div>
-            )}
-            {displayOrder.orderType === 'delivery' && (
-              <div className="flex justify-between text-[11px] text-black font-semibold">
-                <span>Address: {displayOrder.deliveryAddress || '-'}</span>
-                <span>Ph No: {displayOrder.deliveryPhone || '-'}</span>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="p-2 mx-2 space-y-1 border-b-2 border-black">
-            <div className="flex justify-between text-[11px] text-black font-semibold">
-              <span>Type: {unifiedOrder.orderType === 'dine-in' ? 'Dine In' : unifiedOrder.orderType === 'takeaway' ? 'Takeaway' : 'Delivery'}</span>
-              <span>{unifiedOrder.orderType === 'delivery' ? `Rider : ${unifiedOrder.riderName}` : unifiedOrder.orderType === 'dine-in' ? `Table # ${unifiedOrder.tableNumber ? String(unifiedOrder.tableNumber.replace(/\D/g, '')).padStart(2, '0') : '-'}` : `Customer: ${unifiedOrder.takeawayPhone ? (unifiedOrder.takeawayPhone.length >= 4 ? `...${unifiedOrder.takeawayPhone.slice(-4)}` : unifiedOrder.takeawayPhone) : '-'}`}</span>
-            </div>
-            {unifiedOrder.orderType === 'delivery' && (
-              <div className="flex justify-between text-[11px] text-black font-semibold">
-                <span>Address: {unifiedOrder.deliveryAddress || '-'}</span>
-                <span>Ph No: {unifiedOrder.deliveryPhone || '-'}</span>
-              </div>
-            )}
-            {unifiedOrder.orderType === 'takeaway' && unifiedOrder.takeawayPhone && (
-              <div className="flex justify-between text-[11px] text-black font-semibold">
-                <span>Ph No: {unifiedOrder.takeawayPhone}</span>
-                {unifiedOrder.takeawayAddress && <span>Address: {unifiedOrder.takeawayAddress}</span>}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Product Header */}
-        <div className="p-2 border-b-2 border-black mx-2">
-          <div className="text-[11px] font-semibold text-black grid gap-1" style={{ gridTemplateColumns: '2fr 0.5fr 0.75fr 0.75fr' }}>
-            <span>PRODUCT</span>
-            <span className="text-center">QTY</span>
-            <span className="text-center">RATE</span>
-            <span className="text-right">TOTAL</span>
-          </div>
-        </div>
-
-        {/* Product Items - Show ONLY the displayed order OR the live order being built, never both */}
-        {displayOrder ? (
-          // Show displayed order items
-          displayOrder.items && displayOrder.items.length > 0 ? (
-            <div className="border-b-2 border-black flex-1 overflow-y-auto mx-2">
-              {displayOrder.items.map((item, index) => (
-                <div key={item.id}>
-                  <div className={`py-1 px-2 ${index < displayOrder.items.length - 1 ? 'border-b-2 border-black' : ''}`}>
-                    <div className="text-[11px] font-semibold grid gap-1" style={{ gridTemplateColumns: '2fr 0.5fr 0.75fr 0.75fr' }}>
-                      <span className="font-semibold">{item.name}</span>
-                      <span className="text-center font-semibold">{item.quantity}</span>
-                      <span className="text-center font-semibold">Rs{item.price}</span>
-                      <span className="text-right font-semibold">Rs{item.total}</span>
-                    </div>
+          {/* Print-only: one node per printer PER CATEGORY, so each category is its own
+              fed-and-cut ticket instead of one long strip carrying several. */}
+          <div hidden>
+            {tokenBatches.map((b) => (
+              <div key={b.printer.id}>
+                {b.categories.map((cat) => (
+                  <div key={cat} ref={(el) => { tokenCardRefs.current[`${b.printer.id}|${cat}`] = el; }}>
+                    {renderTokenCard(cat)}
                   </div>
-                </div>
-              ))}
-            </div>
-          ) : null
-        ) : (
-          // Show current order items
-          unifiedOrder.orderItems.length > 0 ? (
-            <div className="space-y-0 mb-2 mx-2">
-              {unifiedOrder.orderItems.map((item, index) => (
-                <div key={item.id}>
-                  <div className={`py-1 px-2 ${index < unifiedOrder.orderItems.length - 1 ? 'border-b-2 border-black' : ''}`}>
-                    <div className="text-[11px] font-semibold grid gap-1" style={{ gridTemplateColumns: '2fr 0.5fr 0.75fr 0.75fr' }}>
-                      <span className="font-semibold">{item.name}</span>
-                      <span className="text-center font-semibold">{item.quantity}</span>
-                      <span className="text-center font-semibold">Rs{item.price}</span>
-                      <span className="text-right font-semibold">Rs{item.total}</span>
-                    </div>
-                    {itemNotes[item.id] && (
-                      <div className="text-[11px] text-gray-600 mt-0.5">
-                        Notes({itemNotes[item.id]})
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : null
-        )}
-
-        {/* Subtotal - Show ONLY for the displayed order or the live order being built */}
-        {displayOrder && displayOrder.items && displayOrder.items.length > 0 ? (
-          <div className="py-0.5 px-2 mx-2 space-y-1">
-            <div className="text-[11px] font-semibold flex justify-between">
-              <span>Subtotal</span>
-              <span>Rs {Math.floor(displayOrder.subtotal)}</span>
-            </div>
-          </div>
-        ) : isBuildingOrder && unifiedOrder.orderItems.length > 0 ? (
-          <div className="py-0.5 px-2 mx-2 border-t-2 border-black">
-            <div className="text-[11px] font-semibold flex justify-between">
-              <span>Subtotal</span>
-              <span>Rs {Math.floor(subtotal)}</span>
-            </div>
-          </div>
-        ) : null}
-
-        {/* GST */}
-        <div className="py-0.5 px-2 mx-2">
-          <div className="text-[11px] font-semibold flex justify-between">
-            <span>GST (0%)</span>
-            <span>Rs 0</span>
-          </div>
-        </div>
-
-        {/* Delivery Fee - Show ONLY for the displayed order or the live order being built */}
-        {displayOrder && displayOrder.deliveryFee && displayOrder.deliveryFee > 0 ? (
-          <div className="py-0.5 px-2 mx-2">
-            <div className="text-[11px] font-semibold flex justify-between">
-              <span>Delivery Fee</span>
-              <span>Rs {displayOrder.deliveryFee}</span>
-            </div>
-          </div>
-        ) : isBuildingOrder && unifiedOrder.deliveryFee && parseFloat(unifiedOrder.deliveryFee) > 0 ? (
-          <div className="py-0.5 px-2 mx-2">
-            <div className="text-[11px] font-semibold flex justify-between">
-              <span>Delivery Fee</span>
-              <span>Rs {unifiedOrder.deliveryFee}</span>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Discount - Show ONLY for the displayed order or the live order being built */}
-        {displayOrder && displayOrder.discount ? (
-          <div className="py-0.5 px-2 mx-2">
-            <div className="text-[11px] font-semibold flex justify-between text-black">
-              <span>Discount {displayOrder.discount.type === 'percentage' ? `(${displayOrder.discount.value}%)` : ''}</span>
-              <span>- Rs {Math.floor(displayOrder.discount.amount)}</span>
-            </div>
-          </div>
-        ) : isBuildingOrder && unifiedOrder.discount ? (
-          <div className="py-0.5 px-2 mx-2">
-            <div className="text-[11px] font-semibold flex justify-between text-black">
-              <span>Discount {unifiedOrder.discount.type === 'percentage' ? `(${unifiedOrder.discount.value}%)` : ''}</span>
-              <span>- Rs {Math.floor(discountAmount)}</span>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Grand Total - Show ONLY for the displayed order or the live order being built */}
-        {(displayOrder && displayOrder.items && displayOrder.items.length > 0) || (isBuildingOrder && unifiedOrder.orderItems.length > 0) ? (
-          <div className="p-2 border-t-2 border-b-2 border-black mx-2">
-            <div className="text-[11px] font-semibold flex justify-between">
-              <span>Grand Total</span>
-              <span>Rs {Math.floor(displayOrder ? displayOrder.total : total)}</span>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Payment Method - Unified Receipt Display Component (shown for the displayed order) */}
-        {displayOrder && <ReceiptPaymentDisplay order={displayOrder} />}
-
-        {/* Footer Message */}
-        <div className="px-2 py-0.5 text-[10px] space-y-1 flex flex-col justify-center">
-          <p className="font-semibold mt-0.5 text-center">Thank you for choosing Brother Food!</p>
-          <p className="text-gray-600 text-[10px] mt-0.5 text-center">Powered by <span className="text-black font-semibold">dev2desk</span></p>
-          <div className="flex gap-8 items-center justify-center py-1">
-            <Image
-              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/FBR-WCHjbTsMc0rZz30ntwRzrcstACibPX.png"
-              alt="FBR Logo"
-              width={90}
-              height={90}
-            />
-            <Image
-              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/QR%20SCAN-BVxVyNTiL42DSz5nW6yoeICQoODhdH.png"
-              alt="QR Code"
-              width={110}
-              height={110}
-            />
-          </div>
-          {/* Category Tokens - show one token per category in printed-slip style */}
-          {displayOrder && (() => {
-            const orderItems = displayOrder.items as Array<{ name: string; quantity: number; price: number; total: number; notes?: string; category?: string; dealItems?: string[]; dealComponents?: { productName?: string; name: string; variant?: string; quantity: number }[] }>;
-            // Itemize every DEAL line into its components so deals also get
-            // category-wise tokens, matching the printed slips.
-            const tokenItems = expandCategoryTokenItems(orderItems);
-            const categoryGroups = new Map<string, typeof tokenItems>();
-            for (const it of tokenItems) {
-              const cat = it.category || 'General';
-              if (!categoryGroups.has(cat)) categoryGroups.set(cat, []);
-              categoryGroups.get(cat)!.push(it);
-            }
-            const categories = [...categoryGroups.keys()];
-            const orderBP = `BP-${String(displayOrder.orderNumber).padStart(5, '0')}`;
-            return (
-              <div className="mt-2 pt-2 border-t-2 border-dashed border-gray-400 mx-3">
-                <p className="text-[11px] font-bold text-center mb-1">CATEGORY TOKENS</p>
-                {categories.map((cat, idx) => {
-                  const items = categoryGroups.get(cat)!;
-                  return (
-                    <div key={cat}>
-                      {idx > 0 && (
-                        <div className="border-t-2 border-dashed border-gray-400 mx-3"></div>
-                      )}
-                      <div className="rounded p-3 mt-3 mb-3 bg-gray-50">
-                        <p className="text-center font-bold text-[13px] text-black">BROTHERS FOOD</p>
-                        <p className="text-center text-[10px] font-bold text-red-600">PICKUP TOKEN</p>
-                        <p className="text-center font-bold text-[13px] text-black">{orderBP}-{cat.toUpperCase()}</p>
-                        <div className="border border-gray-500 rounded px-2 py-0.5 mt-1 text-center">
-                          <p className="text-[10px] font-bold">{cat.toUpperCase()}</p>
-                        </div>
-                        <div className="flex justify-between mt-1 text-[11px] font-semibold border-b border-gray-400 pb-0.5">
-                          <span>ITEM</span><span>QTY</span>
-                        </div>
-                        {items.map((it, i) => (
-                          <div key={i} className="flex justify-between text-[11px] font-semibold">
-                            <span>{it.name}</span><span>{it.quantity}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
+                ))}
               </div>
-            );
-          })()}
+            ))}
+          </div>
         </div>
         </div>
 
@@ -3174,7 +3170,7 @@ await directPrintReceipt({
           <div className="p-2 bg-pink-100">
             <p className="font-semibold text-red-600 text-[10px] text-center">AWAITING PAYMENT</p>
             <p className="text-red-600 text-[10px] text-center">{unifiedOrder.orderItems.length} items in order</p>
-            <p className="text-red-600 text-[10px] text-center">Due: Rs {Math.floor(total)}</p>
+            <p className="text-red-600 text-[10px] text-center">Due: {getCurrency().symbol} {Math.floor(total)}</p>
           </div>
         )}
       </div>
@@ -3374,7 +3370,7 @@ await directPrintReceipt({
                 </div>
                 <div className="bg-white rounded-lg px-2 py-1.5 text-center border border-gray-100">
                   <p className="text-[9px] text-gray-400 uppercase tracking-wide">Spent</p>
-                  <p className="font-bold text-[13px] text-gray-900">Rs {Math.floor(targetCust.totalSpent)}</p>
+                  <p className="font-bold text-[13px] text-gray-900">{getCurrency().symbol} {Math.floor(targetCust.totalSpent)}</p>
                 </div>
                 <div className={`rounded-lg px-2 py-1.5 text-center border ${
                   targetCust.creditBalance < 0 ? 'bg-red-100 border-red-200' :
@@ -3385,7 +3381,7 @@ await directPrintReceipt({
                     targetCust.creditBalance < 0 ? 'text-red-600' :
                     targetCust.creditBalance > 0 ? 'text-emerald-600' : 'text-gray-500'
                   }`}>
-                    {targetCust.creditBalance < 0 ? '−' : '+'} Rs {Math.abs(targetCust.creditBalance).toFixed(0)}
+                    {targetCust.creditBalance < 0 ? '−' : '+'} {getCurrency().symbol} {Math.abs(targetCust.creditBalance).toFixed(0)}
                   </p>
                 </div>
               </div>
@@ -3422,7 +3418,7 @@ await directPrintReceipt({
                       type="number"
                       value={drawerBillAmount}
                       onChange={(e) => setDrawerBillAmount(e.target.value)}
-                      placeholder={`Total owed: Rs ${totalOwed.toFixed(0)}`}
+                      placeholder={`Total owed: ${getCurrency().symbol} ${totalOwed.toFixed(0)}`}
                       className="flex-1 rounded-lg border-2 border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 outline-none transition-all focus:border-black"
                     />
                     <button
@@ -3434,7 +3430,7 @@ await directPrintReceipt({
                   </div>
                   <p className="mt-1.5 text-[10px] text-gray-500">
                     Oldest orders clear first; a short payment leaves the newest order partial.
-                    Leave empty to pay the full Rs {totalOwed.toFixed(0)}.
+                    Leave empty to pay the full {getCurrency().symbol} {totalOwed.toFixed(0)}.
                   </p>
                 </div>
               );
@@ -3475,7 +3471,7 @@ await directPrintReceipt({
                             </div>
                             <div className="flex items-center gap-1.5">
                               <span className={`text-[9px] font-bold rounded px-1.5 py-0.5 border ${statusCls}`}>{statusLabel}</span>
-                              <span className="font-bold text-[11px] text-gray-900">Rs {Math.floor(o.total)}</span>
+                              <span className="font-bold text-[11px] text-gray-900">{getCurrency().symbol} {Math.floor(o.total)}</span>
                             </div>
                           </div>
                           {o.items && o.items.length > 0 && (
@@ -3507,9 +3503,9 @@ await directPrintReceipt({
                         </div>
                         <div className="text-right shrink-0 ml-2">
                           <p className={`text-[11px] font-bold ${txn.amount < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
-                            {txn.amount < 0 ? '−' : '+'} Rs {Math.abs(txn.amount).toFixed(0)}
+                            {txn.amount < 0 ? '−' : '+'} {getCurrency().symbol} {Math.abs(txn.amount).toFixed(0)}
                           </p>
-                          <p className="text-[10px] text-gray-400">Bal Rs {txn.balanceAfter.toFixed(0)}</p>
+                          <p className="text-[10px] text-gray-400">Bal {getCurrency().symbol} {txn.balanceAfter.toFixed(0)}</p>
                         </div>
                       </div>
                     ))}
@@ -3543,7 +3539,7 @@ await directPrintReceipt({
             {/* Bill Summary */}
             <div className="bg-white rounded-lg py-2 px-5 text-black text-center mb-2 -mt-2">
               <p className="text-gray-600 text-[11px] font-semibold tracking-widest mb-1">TOTAL AMOUNT</p>
-              <p className="text-xl font-bold">Rs {total.toFixed(2)}</p>
+              <p className="text-xl font-bold">{getCurrency().symbol} {total.toFixed(2)}</p>
             </div>
 
             {/* Payment Method Tabs — styled like the customer drawer's tab pills */}
@@ -3572,19 +3568,19 @@ await directPrintReceipt({
                   onClick={() => setCashReceived(total.toFixed(2))}
                   className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                 >
-                  Rs {total.toFixed(2)}
+                  {getCurrency().symbol} {total.toFixed(2)}
                 </button>
                 <button 
                   onClick={() => setCashReceived('500')}
                   className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                 >
-                  Rs 500.00
+                  {getCurrency().symbol} 500.00
                 </button>
                 <button 
                   onClick={() => setCashReceived('1000')}
                   className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                 >
-                  Rs 1,000.00
+                  {getCurrency().symbol} 1,000.00
                 </button>
               </div>
               </div>
@@ -3598,9 +3594,9 @@ await directPrintReceipt({
                   {cashReceived && (
                     <span className={parseFloat(cashReceived) > total ? 'text-green-600' : parseFloat(cashReceived) < total ? 'text-red-600' : 'text-gray-600'}>
                       {parseFloat(cashReceived) > total 
-                        ? `(Change: Rs ${(parseFloat(cashReceived) - total).toFixed(2)})` 
+                        ? `(Change: ${getCurrency().symbol} ${(parseFloat(cashReceived) - total).toFixed(2)})` 
                         : parseFloat(cashReceived) < total 
-                        ? `(Remaining: Rs ${(total - parseFloat(cashReceived)).toFixed(2)})` 
+                        ? `(Remaining: ${getCurrency().symbol} ${(total - parseFloat(cashReceived)).toFixed(2)})` 
                         : ''}
                     </span>
                   )}
@@ -3649,11 +3645,11 @@ await directPrintReceipt({
                     <div className={`p-[11px] rounded-lg border-2 ${remaining > 0 ? 'bg-orange-50 border-orange-200' : 'bg-green-50 border-green-200'}`}>
                       <div className="text-[11px] flex justify-between mb-[7px] text-gray-700">
                         <span className="font-medium">Total Paid</span>
-                        <span className="font-semibold">Rs {paid.toFixed(2)}</span>
+                        <span className="font-semibold">{getCurrency().symbol} {paid.toFixed(2)}</span>
                       </div>
                       <div className={`text-[11px] flex justify-between font-bold ${remaining > 0 ? 'text-orange-700' : 'text-green-700'}`}>
                         <span>{remaining > 0 ? 'Remaining' : 'Excess'}</span>
-                        <span>Rs {Math.abs(remaining).toFixed(2)}</span>
+                        <span>{getCurrency().symbol} {Math.abs(remaining).toFixed(2)}</span>
                       </div>
                     </div>
                   );
@@ -3671,19 +3667,19 @@ await directPrintReceipt({
                       onClick={() => setCashReceived(total.toFixed(2))}
                       className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                     >
-                      Rs {total.toFixed(2)}
+                      {getCurrency().symbol} {total.toFixed(2)}
                     </button>
                     <button 
                       onClick={() => setCashReceived('500')}
                       className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                     >
-                      Rs 500.00
+                      {getCurrency().symbol} 500.00
                     </button>
                     <button 
                       onClick={() => setCashReceived('1000')}
                       className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                     >
-                      Rs 1,000.00
+                      {getCurrency().symbol} 1,000.00
                     </button>
                   </div>
                 </div>
@@ -3693,9 +3689,9 @@ await directPrintReceipt({
                     {cashReceived && (
                       <span className={parseFloat(cashReceived) > total ? 'text-green-600' : parseFloat(cashReceived) < total ? 'text-red-600' : 'text-gray-600'}>
                         {parseFloat(cashReceived) > total 
-                          ? `(Refund: Rs ${(parseFloat(cashReceived) - total).toFixed(2)})` 
+                          ? `(Refund: ${getCurrency().symbol} ${(parseFloat(cashReceived) - total).toFixed(2)})` 
                           : parseFloat(cashReceived) < total 
-                          ? `(Pending: Rs ${(total - parseFloat(cashReceived)).toFixed(2)})` 
+                          ? `(Pending: ${getCurrency().symbol} ${(total - parseFloat(cashReceived)).toFixed(2)})` 
                           : ''}
                       </span>
                     )}
@@ -3721,19 +3717,19 @@ await directPrintReceipt({
                       onClick={() => setCashReceived(total.toFixed(2))}
                       className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                     >
-                      Rs {total.toFixed(2)}
+                      {getCurrency().symbol} {total.toFixed(2)}
                     </button>
                     <button 
                       onClick={() => setCashReceived('500')}
                       className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                     >
-                      Rs 500.00
+                      {getCurrency().symbol} 500.00
                     </button>
                     <button 
                       onClick={() => setCashReceived('1000')}
                       className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                     >
-                      Rs 1,000.00
+                      {getCurrency().symbol} 1,000.00
                     </button>
                   </div>
                 </div>
@@ -3743,9 +3739,9 @@ await directPrintReceipt({
                     {cashReceived && (
                       <span className={parseFloat(cashReceived) > total ? 'text-green-600' : parseFloat(cashReceived) < total ? 'text-red-600' : 'text-gray-600'}>
                         {parseFloat(cashReceived) > total 
-                          ? `(Refund: Rs ${(parseFloat(cashReceived) - total).toFixed(2)})` 
+                          ? `(Refund: ${getCurrency().symbol} ${(parseFloat(cashReceived) - total).toFixed(2)})` 
                           : parseFloat(cashReceived) < total 
-                          ? `(Pending: Rs ${(total - parseFloat(cashReceived)).toFixed(2)})` 
+                          ? `(Pending: ${getCurrency().symbol} ${(total - parseFloat(cashReceived)).toFixed(2)})` 
                           : ''}
                       </span>
                     )}
@@ -3794,6 +3790,24 @@ await directPrintReceipt({
                 if (asCredit && !activePhone) {
                   alert('Customer phone is required for a credit sale — the Credit Ledger tracks dues per customer.');
                   return;
+                }
+
+                // A credit sale puts the whole remaining total on account, so the
+                // limit is checked here — before any order number is allocated.
+                if (asCredit && total > 0) {
+                  const creditCust = findCustomerByPhone(activePhone);
+                  const owedNow = creditCust ? Math.max(0, -creditCust.creditBalance) : 0;
+                  const limit = creditCust ? creditCust.creditLimit : DEFAULT_CREDIT_LIMIT;
+                  if (limit > 0 && owedNow + total > limit) {
+                    const rs = (n: number) => `${getCurrency().symbol} ${Math.round(n).toLocaleString('en-US')}`;
+                    alert(
+                      `Credit limit exceeded for ${creditCust?.name ?? 'this customer'}.\n\n` +
+                      `Outstanding: ${rs(owedNow)}\nThis bill: ${rs(total)}\n` +
+                      `Credit limit: ${rs(limit)}\n\n` +
+                      `Available for credit: ${rs(Math.max(0, limit - owedNow))}`
+                    );
+                    return;
+                  }
                 }
 
                 // Resolve the identity to SETTLE, reusing an existing number
@@ -3904,6 +3918,9 @@ await directPrintReceipt({
                     amount: discountAmount
                   } : undefined,
                   discountId: unifiedOrder.discount?.id,
+                  // Stamped even at 0%: the tax report reads an explicit zero as
+                  // "taxed at zero", which is not the same claim as a missing field.
+                  tax: orderTax,
                   cash: cashAmount,
                   online: onlineAmount,
                   card: cardAmount,
@@ -4021,6 +4038,21 @@ await directPrintReceipt({
                 });
                 setPendingLiveKey(null);
                 liveDraftRef.current = null;
+                // Generating the bill ends every booking holding this table right
+                // now — paid, part-paid or walked out on account alike — so the
+                // reservation detail under Table Number empties with it. A bill
+                // taken from Live Orders carries no id, so the store matches those
+                // by the table and the moment the bill was rung.
+                if (unifiedOrder.orderType === 'dine-in') {
+                  try {
+                    closeReservationsOnBill({
+                      reservationId: unifiedOrder.reservationId,
+                      tableNumber: unifiedOrder.tableNumber,
+                    });
+                  } catch (err) {
+                    console.error('[reservations] close on bill failed:', err);
+                  }
+                }
                 {
                   const typeLabel = unifiedOrder.orderType === 'dine-in' ? 'Dine In' : unifiedOrder.orderType === 'takeaway' ? 'Takeaway' : 'Delivery';
                   const isCreditSale = completedSnapshot.status === 'UNPAID' && completedSnapshot.credit > 0;
@@ -4028,13 +4060,13 @@ await directPrintReceipt({
                   const methodLabel = isCreditSale ? 'Credit' : paymentMethod.charAt(0).toUpperCase() + paymentMethod.slice(1);
                   const itemCount = unifiedOrder.orderItems.length;
                   let extra = '';
-                  if (changeAmount > 0) extra = ` • Refund Rs ${changeAmount.toFixed(0)}`;
+                  if (changeAmount > 0) extra = ` • Refund ${getCurrency().symbol} ${changeAmount.toFixed(0)}`;
                   const notifType = completedSnapshot.status === 'PAID' ? 'paid' : completedSnapshot.status === 'UNPAID' ? 'unpaid' : 'partial';
                   const pendingForMeta = completedSnapshot.status === 'PAID' ? 0 : Math.max(0, remaining);
                   addNotification(
                     notifType,
                     `${typeLabel} Order • ${statusLabel}`,
-                    `Order BP-${String(finalOrderNumber).padStart(5, '0')} • ${itemCount} item${itemCount === 1 ? '' : 's'} • Rs ${total.toFixed(0)} • ${methodLabel}${extra}`,
+                    `Order BP-${String(finalOrderNumber).padStart(5, '0')} • ${itemCount} item${itemCount === 1 ? '' : 's'} • ${getCurrency().symbol} ${total.toFixed(0)} • ${methodLabel}${extra}`,
                     {
                       orderTypeLabel: `${typeLabel} Order`,
                       orderNoLabel: `BP-${String(finalOrderNumber).padStart(5, '0')}`,
@@ -4316,15 +4348,13 @@ await directPrintReceipt({
 
         {/* Modal Content */}
         {heldOrders.length === 0 ? (
-          <div className="px-8 py-16 flex flex-1 flex-col items-center justify-center text-center">
+          <div className="flex-1 px-8 pt-2 pb-4 flex flex-col items-center justify-center text-center h-full">
             <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-3 mt-2">
-              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/pause-AsrvknlqZE406W5Gxur0JEzKJTYaaF.png" alt="Pause" className="w-6 h-[24px]" />
+              <Pause className="w-6 h-6 fill-gray-900 text-gray-900" aria-hidden />
             </div>
             <h3 className="text-[16px] font-bold text-slate-900 mb-2">No held orders yet</h3>
             <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
               Pause table orders and save them as active sessions.
-              <br />
-              Resume anytime to continue billing.
             </p>
           </div>
         ) : (
@@ -4344,15 +4374,9 @@ await directPrintReceipt({
                           <span>{order.tableNumber}</span>
                         </>
                       )}
-                      {order.customerName && (
-                        <>
-                          <span>•</span>
-                          <span className="truncate">{order.customerName}</span>
-                        </>
-                      )}
                     </div>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex gap-1.5">
                     <button
                   onClick={() => {
                   // Atomically restore the ENTIRE unified order state exactly as it was held
@@ -4361,8 +4385,7 @@ await directPrintReceipt({
                   // CRITICAL: re-attach the held ticket's ORIGINAL identity to the
                   // live draft so recall → edit → pay reuses the same invoice
                   // number and token instead of minting a fresh one (which would
-                  // orphan the held number and leave a permanent gap). The
-                  // live-mirror effect re-inserts the board row from this draft.
+                  // orphan the held number and leave a permanent gap).
                   const recalledOrderNumber = invoiceNumberOf(invoiceLabel);
                   if (recalledOrderNumber > 0) {
                     liveDraftRef.current = {
@@ -4378,22 +4401,38 @@ await directPrintReceipt({
                           : computeBusinessDate(Date.now()),
                     };
                   }
+                  // Point Pay at the kitchen's mirrored card. Without this the
+                  // settle handler falls through to inserting a second row and
+                  // strands the mirror as a phantom UNPAID ticket.
+                  const recalledMirror = completedOrders.find(
+                    (o) => o.onHold === true && o.orderNumber === recalledOrderNumber,
+                  );
+                  setPendingLiveKey(
+                    recalledMirror ? `${recalledMirror.orderNumber}-${recalledMirror.createdAt}` : null,
+                  );
                   setHeldOrders(heldOrders.filter(o => o.id !== order.id));
                   setShowHeldOrdersModal(false);
                   addNotification('recall', 'Order Recalled', `${order.type} order with ${order.orderItems.length} ${order.orderItems.length === 1 ? 'item' : 'items'} restored from hold.`, undefined, invoiceLabelWithTable(invoiceLabel, order.orderType, order.tableNumber));
                   }}
-                      className="px-3 py-1.5 bg-black text-white text-[11px] font-semibold rounded-lg hover:bg-gray-800 transition-colors"
+                      aria-label={`Edit ${order.invoiceLabel}`}
+                      title="Edit"
+                      className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"
                     >
-                      Edit
+                      <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                     </button>
                     <button
                       onClick={() => {
                         setHeldOrders(heldOrders.filter(o => o.id !== order.id));
+                        // The ticket is gone, so its kitchen mirror must go with
+                        // it — otherwise the pass keeps a ticket nobody will pay.
+                        removeHeldDineInMirror(invoiceNumberOf(order.invoiceLabel));
                         addNotification('delete-hold', 'Held Order Deleted', `${order.type} order with ${order.orderItems.length} ${order.orderItems.length === 1 ? 'item' : 'items'} was discarded.`);
                       }}
-                      className="px-3 py-1.5 bg-gray-300 text-gray-700 text-[11px] font-semibold rounded-lg hover:bg-gray-400 transition-colors"
+                      aria-label={`Delete ${order.invoiceLabel}`}
+                      title="Delete"
+                      className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50"
                     >
-                      Delete
+                      <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                     </button>
                   </div>
                 </div>
@@ -4628,7 +4667,7 @@ await directPrintReceipt({
                             const leftToPay = owedOnOrder(order);
                             return (
                               <p className="text-[10px] font-bold text-orange-600 whitespace-nowrap">
-                                (Left: Rs {leftToPay.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                                (Left: {getCurrency().symbol} {leftToPay.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
                               </p>
                             );
                           })()}
@@ -4809,7 +4848,7 @@ await directPrintReceipt({
                                     addNotification(
                                       'reversed',
                                       `${extentLabel} Reversal`,
-                                      `Rs ${amt} returned before settlement.`,
+                                      `${getCurrency().symbol} ${amt} returned before settlement.`,
                                       undefined,
                                       invoiceLabelWithTable(
                                         `BP-${String(ru.orderNumber ?? order.orderNumber).padStart(5, '0')}`,
@@ -4901,7 +4940,7 @@ await directPrintReceipt({
                                     addNotification(
                                       'refunded',
                                       `${extentLabel} Refund`,
-                                      `Rs ${amt} returned to the customer.`,
+                                      `${getCurrency().symbol} ${amt} returned to the customer.`,
                                       undefined,
                                       invoiceLabelWithTable(
                                         `BP-${String(ru.orderNumber ?? order.orderNumber).padStart(5, '0')}`,
@@ -4932,7 +4971,7 @@ await directPrintReceipt({
                             </button>
                           </TooltipTrigger>
                           <TooltipContent>
-                            <p>Refund Order (Rs {order.total.toFixed(2)})</p>
+                            <p>Refund Order ({getCurrency().symbol} {order.total.toFixed(2)})</p>
                           </TooltipContent>
                         </Tooltip>
                       )}
@@ -4970,7 +5009,7 @@ await directPrintReceipt({
               {/* Bill Summary */}
               <div className="bg-white rounded-lg py-2 px-5 text-black text-center mb-4 -mt-2">
                 <p className="text-gray-600 text-[11px] font-semibold tracking-widest mb-1">PENDING AMOUNT</p>
-                <p className="text-xl font-bold">Rs {paymentHistoryOrder.pending.toFixed(2)}</p>
+                <p className="text-xl font-bold">{getCurrency().symbol} {paymentHistoryOrder.pending.toFixed(2)}</p>
               </div>
 
 
@@ -5000,19 +5039,19 @@ await directPrintReceipt({
                       onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.pending.toFixed(2))}
                       className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                     >
-                      Rs {paymentHistoryOrder.pending.toFixed(2)}
+                      {getCurrency().symbol} {paymentHistoryOrder.pending.toFixed(2)}
                     </button>
                     <button 
                       onClick={() => setHistoryPaymentAmount('500')}
                       className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                     >
-                      Rs 500.00
+                      {getCurrency().symbol} 500.00
                     </button>
                     <button 
                       onClick={() => setHistoryPaymentAmount('1000')}
                       className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                     >
-                      Rs 1,000.00
+                      {getCurrency().symbol} 1,000.00
                     </button>
                   </div>
                 </div>
@@ -5026,9 +5065,9 @@ await directPrintReceipt({
                     {historyPaymentAmount && (
                       <span className={parseFloat(historyPaymentAmount) > paymentHistoryOrder.pending ? 'text-green-600' : parseFloat(historyPaymentAmount) < paymentHistoryOrder.pending ? 'text-red-600' : 'text-gray-600'}>
                         {parseFloat(historyPaymentAmount) > paymentHistoryOrder.pending 
-                          ? `(Excess: Rs ${(parseFloat(historyPaymentAmount) - paymentHistoryOrder.pending).toFixed(2)})` 
+                          ? `(Excess: ${getCurrency().symbol} ${(parseFloat(historyPaymentAmount) - paymentHistoryOrder.pending).toFixed(2)})` 
                           : parseFloat(historyPaymentAmount) < paymentHistoryOrder.pending 
-                          ? `(Remaining: Rs ${(paymentHistoryOrder.pending - parseFloat(historyPaymentAmount)).toFixed(2)})` 
+                          ? `(Remaining: ${getCurrency().symbol} ${(paymentHistoryOrder.pending - parseFloat(historyPaymentAmount)).toFixed(2)})` 
                           : ''}
                       </span>
                     )}
@@ -5053,19 +5092,19 @@ await directPrintReceipt({
                         onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.pending.toFixed(2))}
                         className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                       >
-                        Rs {paymentHistoryOrder.pending.toFixed(2)}
+                        {getCurrency().symbol} {paymentHistoryOrder.pending.toFixed(2)}
                       </button>
                       <button 
                         onClick={() => setHistoryPaymentAmount('500')}
                         className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                       >
-                        Rs 500.00
+                        {getCurrency().symbol} 500.00
                       </button>
                       <button 
                         onClick={() => setHistoryPaymentAmount('1000')}
                         className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                       >
-                        Rs 1,000.00
+                        {getCurrency().symbol} 1,000.00
                       </button>
                     </div>
                   </div>
@@ -5092,19 +5131,19 @@ await directPrintReceipt({
                         onClick={() => setHistoryPaymentAmount(paymentHistoryOrder.pending.toFixed(2))}
                         className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                       >
-                        Rs {paymentHistoryOrder.pending.toFixed(2)}
+                        {getCurrency().symbol} {paymentHistoryOrder.pending.toFixed(2)}
                       </button>
                       <button 
                         onClick={() => setHistoryPaymentAmount('500')}
                         className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                       >
-                        Rs 500.00
+                        {getCurrency().symbol} 500.00
                       </button>
                       <button 
                         onClick={() => setHistoryPaymentAmount('1000')}
                         className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
                       >
-                        Rs 1,000.00
+                        {getCurrency().symbol} 1,000.00
                       </button>
                     </div>
                   </div>
@@ -5155,11 +5194,11 @@ await directPrintReceipt({
                       <div className={`p-[11px] rounded-lg border-2 ${remaining > 0 ? 'bg-orange-50 border-orange-200' : 'bg-green-50 border-green-200'}`}>
                         <div className="text-[11px] flex justify-between mb-[7px] text-gray-700">
                           <span className="font-medium">Total Paid</span>
-                          <span className="font-semibold">Rs {paid.toFixed(2)}</span>
+                          <span className="font-semibold">{getCurrency().symbol} {paid.toFixed(2)}</span>
                         </div>
                         <div className={`text-[11px] flex justify-between font-bold ${remaining > 0 ? 'text-orange-700' : 'text-green-700'}`}>
                           <span>{remaining > 0 ? 'Remaining' : 'Excess'}</span>
-                          <span>Rs {Math.abs(remaining).toFixed(2)}</span>
+                          <span>{getCurrency().symbol} {Math.abs(remaining).toFixed(2)}</span>
                         </div>
                       </div>
                     );
@@ -5348,7 +5387,7 @@ await directPrintReceipt({
               >
                 <span className="text-sm font-semibold text-gray-900">{variant.label}</span>
                 <span className="rounded-full bg-black px-3 py-1 text-xs font-bold text-white">
-                  Rs {variant.price}
+                  {getCurrency().symbol} {variant.price}
                 </span>
               </button>
             ))}
@@ -5503,7 +5542,7 @@ await directPrintReceipt({
                 disabled={!allSelected}
                 className="flex w-full items-center justify-center rounded-lg bg-black px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300"
               >
-                Add to order · Rs {dealProduct.price}
+                Add to order · {getCurrency().symbol} {dealProduct.price}
               </button>
             </div>
           </div>
@@ -5511,5 +5550,439 @@ await directPrintReceipt({
       );
     })()}
   </div>
+  );
+}
+
+function isoToDate(iso: string): Date | undefined {
+  if (!iso) return undefined;
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || !m || !d) return undefined;
+  return new Date(y, m - 1, d);
+}
+
+/** Format a local Date back to a yyyy-mm-dd string. */
+function dateToISO(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Calendar-backed date field exchanging plain yyyy-mm-dd strings — the same widget
+ * the Stock Levels restock dialog uses for its expiry date, copied here rather
+ * than imported across screens, as this repo does for DateField.
+ */
+function DateField({
+  value,
+  onChange,
+  placeholder = 'Pick a date',
+}: {
+  value: string;
+  onChange: (iso: string) => void;
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = isoToDate(value);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className={`flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-[12px] transition-colors hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-black/10 ${selected ? 'text-gray-900' : 'text-gray-400'}`}
+        >
+          <span className="tabular-nums">
+            {selected ? selected.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' }) : placeholder}
+          </span>
+          <CalendarDays className="h-4 w-4 shrink-0 text-gray-400" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="z-[120] w-auto overflow-hidden rounded-3xl border-black bg-black p-0 shadow-2xl" align="end" side="bottom">
+        <Calendar
+          mode="single"
+                      className="rounded-3xl border !border-black !bg-black p-4 pr-[calc(1rem+10px)] pl-[calc(1rem+10px)] text-white [--cell-size:--spacing(7)] [&_.rdp-caption_label]:font-normal [&_.rdp-caption_label]:text-white [&_.rdp-day_button]:text-white [&_.rdp-day_button:hover]:!bg-white/10 [&_.rdp-weekday]:text-white/40 [&_thead]:hidden [&_.rdp-weekdays]:!hidden [&_.rdp-month]:gap-2 [&_.rdp-month_grid]:-mt-2 [&_button]:text-white [&_[data-selected-single=true]]:!bg-white [&_[data-selected-single=true]]:!text-black [&_[data-today=true]]:!bg-white/10 [&_[data-today=true]]:!text-white"
+          selected={selected}
+          defaultMonth={selected}
+          onSelect={(date) => {
+            onChange(date ? dateToISO(date) : '');
+            setOpen(false);
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/**
+ * Hour : Minute with up/down steppers + an AM/PM pill — the same widget the Staff
+ * module uses for shift and clock times, copied here rather than imported across
+ * screens. Reads and writes a 24-hour "HH:MM", which is what the reservation
+ * store keeps, so the overlap rule is untouched. A native <input type="time">
+ * only paints its carets on the focused segment, which is why this exists.
+ */
+function TimePicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [rawH, rawM] = (value || '00:00').split(':');
+  const h24 = Number.parseInt(rawH, 10) || 0;
+  const minute = Number.parseInt(rawM, 10) || 0;
+  const period: 'AM' | 'PM' = h24 >= 12 ? 'PM' : 'AM';
+  const hour12 = h24 % 12 === 0 ? 12 : h24 % 12;
+
+  const pad = (n: number) => n.toString().padStart(2, '0');
+
+  const emit = (h12: number, m: number, p: 'AM' | 'PM') => {
+    const h = p === 'PM' ? (h12 % 12) + 12 : h12 % 12;
+    onChange(`${pad(h)}:${pad(m)}`);
+  };
+
+  const stepHour = (dir: 1 | -1) => {
+    const next = ((hour12 - 1 + dir + 12) % 12) + 1; // wrap 1..12
+    emit(next, minute, period);
+  };
+  const stepMinute = (dir: 1 | -1) => {
+    const next = (minute + dir * 5 + 60) % 60; // wrap in 5-min steps
+    emit(hour12, next, period);
+  };
+
+  const Stepper = ({
+    label,
+    display,
+    onUp,
+    onDown,
+  }: {
+    label: string;
+    display: string;
+    onUp: () => void;
+    onDown: () => void;
+  }) => (
+    <div className="flex flex-1 items-center justify-center gap-0.5">
+      <span className="text-sm font-semibold tabular-nums leading-none text-black" aria-label={label}>
+        {display}
+      </span>
+      {/* The two carets are stacked flush at their own box height, so the only way
+          to close the gap without shrinking them is to overlap the boxes. */}
+      <div className="flex flex-col -space-y-1">
+        <button
+          type="button"
+          aria-label={`Increase ${label}`}
+          onClick={onUp}
+          className="flex h-3 w-4 items-center justify-center rounded-[3px] text-gray-400 transition-colors hover:bg-gray-100 hover:text-black"
+        >
+          <ChevronUp className="h-3 w-3" />
+        </button>
+        <button
+          type="button"
+          aria-label={`Decrease ${label}`}
+          onClick={onDown}
+          className="flex h-3 w-4 items-center justify-center rounded-[3px] text-gray-400 transition-colors hover:bg-gray-100 hover:text-black"
+        >
+          <ChevronDown className="h-3 w-3" />
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex h-[38px] items-center gap-1 rounded-sm border border-gray-300 bg-white px-2 shadow-sm transition-colors focus-within:border-black/40">
+      <Stepper label="hour" display={pad(hour12)} onUp={() => stepHour(1)} onDown={() => stepHour(-1)} />
+      <span className="text-sm font-bold text-gray-300">:</span>
+      <Stepper label="minute" display={pad(minute)} onUp={() => stepMinute(1)} onDown={() => stepMinute(-1)} />
+      <div className="ml-0.5 flex shrink-0 overflow-hidden rounded-[5px] bg-gray-100 p-0.5">
+        {(['AM', 'PM'] as const).map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => emit(hour12, minute, p)}
+            className={`rounded-sm px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+              period === p ? 'bg-black text-white shadow-sm' : 'text-gray-500 hover:text-black'
+            }`}
+          >
+            {p}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One row shape for both table pickers — Dine In's and the booking form's — so a
+ * held or reserved table reads the same way in either. A blocked table stays on
+ * the list and simply cannot be picked: `blocked` maps it to the booking that
+ * owns it, Dine In passing the holds that cover RIGHT NOW and the booking form
+ * the ones covering the window being typed, which is what still leaves a second
+ * window on the same table bookable.
+ */
+function tablePickerOptions(
+  tables: { name: string; seats: number; area: string }[],
+  held: (name: string) => boolean,
+  holdsToday: Map<string, Reservation[]>,
+  blocked?: Map<string, Reservation>,
+) {
+  return tables.map((table) => {
+    const isOccupied = held(table.name);
+    const holds = holdsToday.get(table.name);
+    const blocker = blocked?.get(table.name);
+    // Not `holds?.find(holdIsLive)` — Array#find passes (value, index, array) and
+    // holdIsLive takes a second `now` argument the index would silently become.
+    const shown = blocker ?? holds?.find((r) => holdIsLive(r)) ?? holds?.find((r) => r.status === 'Booked');
+    return {
+      value: table.name,
+      label: table.name,
+      meta: `${table.area} · ${table.seats} seats`,
+      disabled: isOccupied || !!blocker,
+      tag: isOccupied ? 'On Hold' : shown ? `Reserved ${shown.startTime}` : undefined,
+    };
+  });
+}
+
+/** What the Table Number field says about a booking that holds that table now. */
+function tableHoldNote(r: Reservation | undefined): string {
+  return r ? `Reserved ${r.startTime}–${r.endTime} · ${r.guestName}` : '';
+}
+
+/**
+ * Table booking, opened by the fourth cell of the order-type row. It writes only
+ * to `pos:reservations` — never to the order — so a booking cannot reach the
+ * kitchen, start an over-time clock or print a receipt. Renders inline in the
+ * till's detail area, wearing the same label + input styling as its neighbours.
+ */
+function ReservationPanel({ tables, held, holdsToday, onClose }: {
+  tables: { name: string; seats: number; area: string }[];
+  held: (name: string) => boolean;
+  holdsToday: Map<string, Reservation[]>;
+  onClose: () => void;
+}) {
+  const blank = () => ({
+    guestName: '', phone: '', date: todayKey(), startTime: '19:00', endTime: '21:00', partySize: '2',
+    tableNumber: tables[0]?.name ?? '', note: '',
+  });
+  const [form, setForm] = useState(blank);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  // Which half of today's bookings the list shows. Resets with the view, because
+  // this panel unmounts when the fourth cell is toggled off.
+  const [bookingTab, setBookingTab] = useState<'pending' | 'completed'>('pending');
+  const [error, setError] = useState('');
+  const set = (key: keyof ReturnType<typeof blank>, value: string) => setForm((f) => ({ ...f, [key]: value }));
+  const bookings = useReservations();
+  const todays = bookings.filter((r) => r.date === todayKey());
+  // Two groups in the one list: what still has to be seated or billed, and what
+  // is already the record of a table having been held.
+  const pending = todays.filter((r) => !isHoldClosed(r));
+  const finished = todays.filter((r) => isHoldClosed(r));
+  const shown = bookingTab === 'pending' ? pending : finished;
+  // The store owns what a complete booking is — including the double-booking rule,
+  // which must ignore the row being edited or every edit clashes with itself.
+  const others = bookings.filter((r) => r.id !== editingId);
+  const problem = validateReservation(form, others);
+  const ready = problem === null;
+  // A disabled button needs its reason, but only once a name is typed: an empty
+  // form should not complain about a table the user has not chosen yet.
+  const clashReason = form.guestName.trim() && findTableConflict(form, others) ? problem : null;
+  // Tables another open booking already covers across the window being typed.
+  // They stay on the list, greyed and tagged with their own start time, so the
+  // cashier can see who holds a table rather than watch it go missing.
+  const blocked = tablesBookedInWindow(bookings, form, editingId);
+
+  const startEdit = (r: Reservation) => {
+    setEditingId(r.id);
+    setError('');
+    setForm({
+      guestName: r.guestName, phone: r.phone, date: r.date, startTime: r.startTime, endTime: r.endTime,
+      partySize: String(r.partySize), tableNumber: r.tableNumber, note: r.note,
+    });
+  };
+
+  const save = () => {
+    const isNew = editingId === null;
+    const result = isNew ? addReservation(form) : updateReservation(editingId, form);
+    if (!result.ok) { setError(result.error); return; }
+    const r = result.reservation;
+    sileo.success({
+      title: isNew ? 'Reservation booked' : 'Booking updated',
+      description: `${r.guestName} · ${r.date} ${r.startTime}-${r.endTime} · ${r.partySize} guests${r.tableNumber ? ` · ${r.tableNumber}` : ''}`,
+    });
+    // A new booking closes the view as it always has; an edit stays open so the
+    // list below can be checked.
+    if (isNew) { onClose(); return; }
+    setEditingId(null);
+    setForm(blank());
+  };
+
+  // The same label + input classes the dine-in / delivery detail block uses.
+  const label = 'block font-semibold text-gray-600 mb-1.5 uppercase text-[10px]';
+  const fieldBase = 'w-full px-3 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors';
+  const field = `${fieldBase} h-10`;
+
+  // One row, used by both tabs. The top-right corner carries the actions on an
+  // open booking and the status on a closed one — which has none — and the time
+  // sits in the detail line either way.
+  const bookingRow = (r: Reservation) => (
+    <div key={r.id} className="rounded-lg border border-gray-200 px-2.5 py-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-[13px] font-semibold text-gray-900">{r.guestName}</span>
+        {isHoldClosed(r) ? (
+          <span className={`shrink-0 text-[11px] ${r.status === 'Completed' ? 'text-green-600' : 'text-gray-500'}`}>{r.status}</span>
+        ) : (
+          <div className="flex shrink-0 gap-1">
+            {r.status === 'Booked' && (
+              <button
+                onClick={() => seatAndHandOff(r.id)}
+                title="Open"
+                aria-label={`Open ${r.guestName}`}
+                className="rounded-md bg-white px-1 py-1 text-gray-900 transition-colors hover:bg-gray-50"
+              >
+                <img src="/icons/dine-in.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] mix-blend-multiply" />
+              </button>
+            )}
+            <button
+              onClick={() => setReservationStatus(r.id, 'Completed')}
+              title="Complete"
+              aria-label={`Complete ${r.guestName}`}
+              className="rounded-md bg-white px-1 py-1 text-green-600 transition-colors hover:bg-blue-50"
+            >
+              <Check className="h-[15px] w-[15px]" aria-hidden="true" />
+            </button>
+            <button
+              onClick={() => startEdit(r)}
+              title="Edit"
+              aria-label={`Edit ${r.guestName}`}
+              className="rounded-md bg-white px-1 py-1 text-gray-700 transition-colors hover:bg-gray-50"
+            >
+              <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+            </button>
+            <button
+              onClick={() => deleteReservation(r.id)}
+              title="Delete"
+              aria-label={`Delete ${r.guestName}`}
+              className="rounded-md bg-white px-1 py-1 text-red-600 transition-colors hover:bg-red-50"
+            >
+              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="mt-2 flex items-baseline justify-between gap-2">
+        <p className="min-w-0 truncate text-[11px] text-gray-500">
+          {[`${r.partySize} guests`, r.tableNumber || 'No table', ...(isHoldClosed(r) ? [] : [r.status])].join(' · ')}
+        </p>
+        <span className="shrink-0 text-[11px] tabular-nums text-gray-500">{r.startTime}–{r.endTime}</span>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-3 pt-3 -mt-1">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div className="flex shrink-0 flex-col gap-2.5">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={label}>Guest name</label>
+              <input className={field} value={form.guestName} onChange={(e) => set('guestName', e.target.value)} placeholder="Name on the booking" />
+            </div>
+            <div>
+              <label className={label}>Phone</label>
+              <input className={field} value={form.phone} onChange={(e) => set('phone', e.target.value)} placeholder="Optional" />
+            </div>
+          </div>
+          <div>
+            <label className={label}>Table Number</label>
+            <FloatingSelect
+              value={form.tableNumber}
+              placeholder="Choose table"
+              clearLabel="Not held to a table"
+              hideCheck
+              hideChevron
+              weightless
+              emptyMessage="No tables configured. Add tables in Admin → Tables."
+              options={tablePickerOptions(tables, held, holdsToday, blocked)}
+              onChange={(val) => set('tableNumber', val)}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={label}>Party size</label>
+              <input className={field} type="number" min={1} value={form.partySize} onChange={(e) => set('partySize', e.target.value)} />
+            </div>
+            <div>
+              <label className={label}>Date</label>
+              <DateField value={form.date} onChange={(v) => set('date', v)} placeholder="Pick a date" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={label}>Start time</label>
+              <TimePicker value={form.startTime} onChange={(v) => set('startTime', v)} />
+            </div>
+            <div>
+              <label className={label}>End time</label>
+              <TimePicker value={form.endTime} onChange={(v) => set('endTime', v)} />
+            </div>
+          </div>
+          {clashReason && <p className="text-[12px] font-semibold text-red-600">{clashReason}</p>}
+          {error && <p className="text-[12px] font-semibold text-red-600">{error}</p>}
+      </div>
+
+      {/* Today's bookings, live in the same view behind a Pending / Completed tab.
+          Open seats the party: the booking becomes a normal Dine In ticket. */}
+      <div className="mt-4 flex flex-1 flex-col gap-2">
+        {/* The field-label recipe, but black and centred. Spelled out rather than
+            appended to `label`: without tailwind-merge, two colour utilities in one
+            class list are settled by CSS order, not by which came last. */}
+        <span className="block font-semibold text-black mb-1.5 uppercase text-[10px] text-center">Today&apos;s Bookings</span>
+        {todays.length === 0 ? (
+          <p className="text-[12px] text-gray-400">Nothing booked for today yet.</p>
+        ) : (
+          <>
+            <div className="flex gap-1.5">
+              {([['pending', 'Pending', pending], ['completed', 'Completed', finished]] as const).map(
+                ([id, text, list]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={bookingTab === id}
+                    onClick={() => setBookingTab(id)}
+                    className={`flex-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      bookingTab === id
+                        ? 'bg-black text-white'
+                        : 'border border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    {text} · {list.length}
+                  </button>
+                ),
+              )}
+            </div>
+            {shown.length === 0 ? (
+              <div className="flex flex-1 items-center justify-center">
+                <p className="text-[12px] text-gray-400">
+                  {bookingTab === 'pending' ? 'Nothing pending right now.' : 'Nothing completed yet.'}
+                </p>
+              </div>
+            ) : (
+              shown.map(bookingRow)
+            )}
+          </>
+        )}
+      </div>
+      </div>
+
+      {/* Same box as the Proceed to Payment block: full-bleed 0.5px hairline, 5.4px
+          of side and bottom padding, ~11px above the button, and the identical
+          button classes — including its gray-400 "not ready" state. */}
+      <div className="mt-auto -mx-3 border-t border-gray-200" style={{ borderTopWidth: '0.5px' }}>
+        <div className="flex gap-2 px-1.5 pb-1.5 pt-3">
+          <button
+            onClick={save}
+            disabled={!ready}
+            className={`flex-1 rounded-lg py-2 font-semibold transition-colors ${
+              ready ? 'bg-black text-white hover:bg-gray-900' : 'bg-gray-400 text-gray-600 cursor-not-allowed'
+            }`}
+            style={{ fontSize: '13px' }}
+          >
+            {editingId === null ? 'Book table' : 'Update booking'}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

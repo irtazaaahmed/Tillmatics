@@ -2,6 +2,7 @@ import React from 'react';
 import { CompletedOrder } from '@/types/cashier';
 import { getPaymentSummary, formatCurrency, PaymentSummary } from '@/lib/payment-logic';
 import { findCustomerByPhone } from '@/lib/crm-store';
+import { getCurrency } from '@/lib/pos-store';
 
 interface ReceiptPaymentDisplayProps {
   order: CompletedOrder | null;
@@ -108,7 +109,7 @@ export const ReceiptPaymentDisplay: React.FC<ReceiptPaymentDisplayProps> = ({ or
           formatCurrency(summary.amountReceived)
         )}
         {isSettled ? (
-          rowItem('Order Credit', 'Rs 0.00 (Fully Settled)', 'text-emerald-600')
+          rowItem('Order Credit', `${getCurrency().symbol} 0.00 (Fully Settled)`, 'text-emerald-600')
         ) : (
           rowItem(
             summary.amountReceived > 0 ? 'Credited Remaining' : 'Credited Amount',
@@ -120,7 +121,7 @@ export const ReceiptPaymentDisplay: React.FC<ReceiptPaymentDisplayProps> = ({ or
           <div className="flex justify-between text-[11px] font-semibold">
             <span className="text-gray-500">Customer Credit Left</span>
             <span className={cust.creditBalance < 0 ? 'text-red-600 font-bold' : 'text-emerald-600 font-bold'}>
-              {cust.creditBalance < 0 ? `− Rs ${Math.abs(cust.creditBalance).toFixed(2)}` : 'Rs 0.00 (All Clear)'}
+              {cust.creditBalance < 0 ? `− ${getCurrency().symbol} ${Math.abs(cust.creditBalance).toFixed(2)}` : `${getCurrency().symbol} 0.00 (All Clear)`}
             </span>
           </div>
         )}

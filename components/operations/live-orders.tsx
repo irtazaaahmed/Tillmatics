@@ -1,10 +1,10 @@
 'use client';
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { registerExportProvider } from '@/lib/csv-export';
 import {
   Search,
   ChevronDown,
-  ScrollText,
   Clock,
   Activity,
   AlarmClock,
@@ -14,12 +14,15 @@ import {
   Bike,
   PackageCheck,
   HandPlatter,
+  X,
 } from 'lucide-react';
 import { currency } from '@/components/reports/report-ui';
 import {
   usePosOrders,
   usePosCounters,
   completionLabelFor,
+  lastActionAt,
+  markOrderComplete,
   orderOvertimeMinutes,
   orderOvertimeMs,
   CANCELLED_LINGER_MS,
@@ -50,12 +53,11 @@ import {
 const FALLBACK_TERMINALS = ['Counter 1', 'Counter 2', 'Counter 3', 'Bar Terminal', 'Drive-Thru'];
 
 /**
- * Per-type SLA shown in the board's copy: dine-in & takeaway tickets get a
- * 20-minute window, delivery 30 minutes (shared store constant, so this board
- * and the cashier's over-time watcher can never disagree).
+ * Per-type SLA shown in the board's copy. Read per call rather than captured at
+ * module load: the owner edits these in Settings ▸ Order buzzer, and a frozen
+ * copy here would quietly disagree with the buzzer after a change.
  */
-const SLA_DINE_TAKEAWAY = orderOvertimeMinutes('dine-in');
-const SLA_DELIVERY = orderOvertimeMinutes('delivery');
+const slaFor = (type: 'dine-in' | 'takeaway' | 'delivery') => orderOvertimeMinutes(type);
 
 type TypeFilter = 'all' | PosOrder['orderType'];
 
@@ -267,27 +269,185 @@ function MetricCard({
 
 /* ------------------------------ Empty state ------------------------------- */
 
-function LiveEmptyState({ filtered }: { filtered: boolean }) {
+/**
+ * The empty board: a spanning row inside the table body, so the column headers
+ * stay mounted. Shared with Order History, which imports this component and
+ * overrides only the WORDS — the skin is one source, never a copy.
+ */
+export function LiveEmptyState({
+  filtered,
+  title = 'No live orders yet',
+  filteredTitle = 'No matching orders',
+  body = 'Orders punched on the Cashier screen appear here in real time.',
+  filteredBody = (
+    <>
+      No live orders match the selected type, register or search.
+      <br />
+      Try clearing the filters.
+    </>
+  ),
+  bodyClassName = 'max-w-md',
+  glyphSrc = '/icons/hand-cloche.png',
+  glyph,
+}: {
+  filtered: boolean;
+  title?: string;
+  filteredTitle?: string;
+  body?: React.ReactNode;
+  filteredBody?: React.ReactNode;
+  /** Opt-in width override for callers whose copy is a single long line; the
+   *  default keeps Live Orders exactly as it renders today. */
+  bodyClassName?: string;
+  /** Opt-in plate artwork — Order History carries the till's own history glyph. */
+  glyphSrc?: string;
+  /** Full replacement for the plate's inner artwork, for callers whose subject is
+   *  not an order at all (the Inventory tabs pass their own icon). The plate box
+   *  itself is unchanged, so the block still measures the same. */
+  glyph?: React.ReactNode;
+}) {
   return (
     <div className="flex h-full w-full flex-col items-center justify-center py-16 text-center">
-      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-100">
-        <ScrollText className="h-5 w-5 text-gray-900" aria-hidden />
+      <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-3 mt-2">
+        {glyph ?? <img src={glyphSrc} alt="" aria-hidden="true" className="w-6 h-6" />}
       </div>
-      <h3 className="mt-3 text-base font-bold text-gray-900">
-        {filtered ? 'No matching orders' : 'No live orders yet'}
+      <h3 className="text-[16px] font-bold text-slate-900 mb-2">
+        {filtered ? filteredTitle : title}
       </h3>
-      <div className="mt-2 max-w-[26rem] text-center text-sm leading-relaxed text-slate-400">
-        {filtered ? (
-          <>
-            <span className="block">No live orders match the selected type, register or search.</span>
-            <span className="block">Try clearing the filters.</span>
-          </>
-        ) : (
-          <>
-            <span className="block">Orders punched on the Cashier screen appear here in real time.</span>
-            <span className="block">{`Each ticket has a ${SLA_DINE_TAKEAWAY}-minute SLA (dine-in & takeaway) and a ${SLA_DELIVERY}-minute SLA (delivery) to complete.`}</span>
-          </>
-        )}
+      {(() => {
+        const copy = filtered ? filteredBody : body;
+        // A caller that passes an empty string gets the plate and heading only —
+        // the inventory tables carry no second line, and an empty <p> would add a
+        // phantom line box under the heading.
+        return copy ? <p className={`text-[13px] text-slate-600 leading-relaxed ${bodyClassName}`}>{copy}</p> : null;
+      })()}
+    </div>
+  );
+}
+
+/* ------------------------------- Drawer ---------------------------------- */
+
+/**
+ * The ticket drawer. The board has never carried an action on a row — this is where a
+ * cashier marks the order Served / Delivered / Picked Up, which is what clears it from
+ * the queue, freezes its timer and stops its over-time buzz. Geometry follows the
+ * customer drawer: it hangs below the black page banner instead of covering it.
+ */
+function LiveOrderDrawer({
+  order,
+  counters,
+  counterNames,
+  now,
+  onClose,
+}: {
+  order: PosOrder;
+  counters: PosCounter[];
+  counterNames: string[];
+  now: number;
+  onClose: () => void;
+}) {
+  const chip = statusChip(order);
+  const done = Boolean(order.completedAt);
+  const cancelled =
+    order.status === 'CANCELLED' || order.status === 'REVERSED' || order.status === 'REFUNDED';
+  const cancelledLabel =
+    order.status === 'REVERSED' ? 'reversed' : order.status === 'REFUNDED' ? 'refunded' : 'cancelled';
+  const action = completionLabelFor(order.orderType);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${orderLabel(order.orderNumber)} details`}
+      className="fixed inset-0 z-40"
+    >
+      <button type="button" aria-label="Close" onClick={onClose} className="absolute inset-0 bg-black/30" />
+      <div className="absolute right-4 top-[89px] flex max-h-[calc(100vh-89px-1rem)] w-[420px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-xl">
+        <div className="flex shrink-0 items-start justify-between gap-2 bg-black px-4 py-[15px]">
+          <div className="flex flex-col gap-0.5">
+            <p className="text-[14px] font-bold text-white">{orderLabel(order.orderNumber)}</p>
+            <p className="text-xs text-gray-300">
+              Token {order.tokenNumber} · {order.orderType}
+              {order.orderType === 'dine-in' && order.tableNumber ? ` · Table ${order.tableNumber}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="text-white transition-colors hover:text-gray-300"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="grid grid-cols-2 gap-3 text-[12px]">
+            <div>
+              <p className="text-gray-500">Stage</p>
+              <p className="font-semibold text-gray-900">{chip.label}</p>
+            </div>
+            <div>
+              <p className="text-gray-500">Elapsed</p>
+              <p className={`font-semibold tabular-nums ${elapsedClass(order, now)}`}>
+                {mmss(order.createdAt, elapsedEnd(order, now))}
+              </p>
+            </div>
+            <div>
+              <p className="text-gray-500">Cashier</p>
+              <p className="font-semibold text-gray-900">
+                {assignedCashierOf(order, counters, counterNames)}
+              </p>
+            </div>
+            <div>
+              <p className="text-gray-500">Total</p>
+              <p className="font-semibold tabular-nums text-gray-900">{currency(order.total)}</p>
+            </div>
+          </div>
+
+          <p className="mb-2 mt-4 text-[11px] font-bold uppercase tracking-wider text-gray-500">
+            Order Items
+          </p>
+          {order.items.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-gray-200 bg-white px-3 py-4 text-center text-sm text-gray-500">
+              No items on this order.
+            </p>
+          ) : (
+            <ul className="divide-y divide-gray-100 overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+              {order.items.map((it, idx) => (
+                <li key={it.id || idx} className="flex items-start gap-3 px-3 py-2.5">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium text-gray-900">
+                      <span className="mr-1.5 font-bold tabular-nums text-red-600">
+                        ({String(it.quantity).padStart(2, '0')})
+                      </span>
+                      {it.name}
+                    </span>
+                    {it.notes && <span className="mt-0.5 block text-xs text-gray-500">{it.notes}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="shrink-0 border-t border-gray-100 p-4">
+          {cancelled ? (
+            <p className="text-center text-[12px] text-gray-500">This ticket was {cancelledLabel}.</p>
+          ) : done ? (
+            <p className="text-center text-[12px] text-gray-500">Marked {action}.</p>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                markOrderComplete(order.orderNumber, order.createdAt);
+                onClose();
+              }}
+              className="w-full rounded-md bg-black px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-black"
+            >
+              Mark {action}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -308,10 +468,7 @@ export default function LiveOrders() {
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [terminalFilter, setTerminalFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
-  // Sort by elapsed time: 'longest' floats the oldest (most at-risk) tickets to
-  // the top, 'newest' shows the freshest first.
-  // Fixed ordering: oldest (most at-risk) tickets float to the top.
-  const sortBy: 'longest' | 'newest' = 'longest';
+  // Ordering is by last ACTION, not by age — see `lastActionAt` and the `live` memo.
 
   // Detached dropdown open-state.
   const [typeOpen, setTypeOpen] = useState(false);
@@ -321,6 +478,9 @@ export default function LiveOrders() {
 
   // Row expansion state: clicking a live order row expands it downwards to show its items.
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  // The drawer is opened from a row's invoice number and carries the one action the
+  // board has no room for — marking the ticket Served / Delivered / Picked Up.
+  const [drawerKey, setDrawerKey] = useState<string | null>(null);
 
   // Live clock: ticks every second so mm:ss timers + metrics stay accurate.
   const [now, setNow] = useState(() => Date.now());
@@ -360,12 +520,11 @@ export default function LiveOrders() {
   const live = useMemo(() => {
     return orders
       .filter((o) => isLiveOrder(o, now))
-      // Sort by elapsed time. Older createdAt == more elapsed, so 'longest'
-      // elapsed first means ascending createdAt.
-      .sort((a, b) =>
-        sortBy === 'longest' ? a.createdAt - b.createdAt : b.createdAt - a.createdAt,
-      );
-  }, [orders, sortBy, now]);
+      // The ticket somebody last touched is on top: punched, given a KDS stage, or
+      // marked complete. A long-waiting order is the OLDEST action, so it no longer
+      // floats here — the over-time colour and the buzzer are what surface it.
+      .sort((a, b) => lastActionAt(b) - lastActionAt(a));
+  }, [orders, now]);
 
   // Live oversight metrics, recomputed on every 1s tick so wait-based figures
   // stay accurate. Based on the WHOLE live floor (not the filtered view) so the
@@ -398,6 +557,37 @@ export default function LiveOrders() {
     });
   }, [live, typeFilter, terminalFilter, search, counterNames]);
 
+  /* The banner's Export writes the tickets on the board with the same type /
+     register / search filters applied. Wait is the ELAPSED MINUTES the mm:ss clock
+     measures (sortable, unlike the label), and Total is the raw number that
+     `currency()` compacts to K/M on screen. Live Orders is deliberately not in the
+     Period whitelist: its own 12-hour board window is already its date bound. */
+  useEffect(
+    () =>
+      registerExportProvider('live-orders', () => ({
+        filename: 'live-orders',
+        headers: ['Order', 'Date', 'Time', 'Table / Register', 'Type', 'Stage', 'Over time', 'Wait (min)', 'Items', 'Total', 'Cashier'],
+        rows: filtered.map((o) => {
+          const d = new Date(o.createdAt);
+          const pad = (n: number) => String(n).padStart(2, '0');
+          return [
+            orderLabel(o.orderNumber),
+            `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+            `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+            tableOrTerminal(o, counterNames),
+            ORDER_TYPE_LABEL[o.orderType] ?? o.orderType,
+            effectiveKitchenStatus(o),
+            isOverTime(o, now) ? 'Yes' : 'No',
+            +(((elapsedEnd(o, now) - o.createdAt) / 60000).toFixed(1)),
+            o.items.reduce((n, it) => n + it.quantity, 0),
+            o.total ?? 0,
+            assignedCashierOf(o, counters, counterNames),
+          ];
+        }),
+      })),
+    [filtered, counters, counterNames, now],
+  );
+
   const TYPE_OPTIONS: { value: TypeFilter; label: string }[] = [
     { value: 'all', label: 'All Types' },
     { value: 'dine-in', label: 'Dine-in' },
@@ -410,6 +600,25 @@ export default function LiveOrders() {
     const s = Math.round((mins - m) * 60);
     return `${m}:${String(s).padStart(2, '0')}`;
   };
+
+  // Read from `live`, not the filtered view: a ticket already open in the drawer stays
+  // open if the cashier changes a filter behind it, and closes on its own once the
+  // ticket leaves the board (settled, or its linger window expired).
+  const drawerOrder = drawerKey ? live.find((o) => orderKey(o) === drawerKey) ?? null : null;
+
+  // A ticket that was not on the board a moment ago is a fresh punch, so the drawer
+  // opens for it. The first pass only records what is already there — navigating to
+  // this screen must not pop a drawer for a ticket punched five minutes ago. If two
+  // land in the same tick, the one with the newest action wins, matching the sort.
+  const seenKeysRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const keys = new Set(live.map(orderKey));
+    const previous = seenKeysRef.current;
+    seenKeysRef.current = keys;
+    if (!previous) return;
+    const newest = live.find((o) => !previous.has(orderKey(o)));
+    if (newest) setDrawerKey(orderKey(newest));
+  }, [live]);
 
   return (
     <div className="flex h-full flex-col gap-4">
@@ -429,7 +638,7 @@ export default function LiveOrders() {
         />
         <MetricCard
           icon={AlertTriangle}
-          label={`Over Time >${SLA_DINE_TAKEAWAY}/${SLA_DELIVERY}m`}
+          label={`Over Time >${slaFor('dine-in')}/${slaFor('takeaway')}/${slaFor('delivery')}m`}
           value={String(metrics.overdue)}
           hint={metrics.overdue > 0 ? 'Needs attention' : 'All on time'}
           emphasize={metrics.overdue > 0}
@@ -489,7 +698,7 @@ export default function LiveOrders() {
             onClick={() => setTypeOpen((v) => !v)}
             aria-haspopup="listbox"
             aria-expanded={typeOpen}
-            className="flex w-36 items-center justify-between rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-2.5 text-left text-[13px] font-semibold text-gray-900 transition-colors hover:border-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900/10"
+            className="flex w-36 items-center justify-between rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-2.5 text-left text-[13px] text-gray-900 transition-colors hover:border-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900/10"
           >
             {TYPE_OPTIONS.find((o) => o.value === typeFilter)?.label}
             <ChevronDown className={`h-4 w-4 text-gray-500 transition-transform ${typeOpen ? 'rotate-180' : ''}`} />
@@ -524,7 +733,7 @@ export default function LiveOrders() {
             onClick={() => setTerminalOpen((v) => !v)}
             aria-haspopup="listbox"
             aria-expanded={terminalOpen}
-            className="flex w-40 items-center justify-between rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-2.5 text-left text-[13px] font-semibold text-gray-900 transition-colors hover:border-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900/10"
+            className="flex w-40 items-center justify-between rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-2.5 text-left text-[13px] text-gray-900 transition-colors hover:border-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900/10"
           >
             <span className="truncate">{terminalFilter === 'all' ? 'All Registers' : terminalFilter}</span>
             <ChevronDown className={`ml-1 h-4 w-4 shrink-0 text-gray-500 transition-transform ${terminalOpen ? 'rotate-180' : ''}`} />
@@ -565,7 +774,7 @@ export default function LiveOrders() {
           {/* Desktop table */}
           <div className="hidden min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm md:flex">
             <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-            <table className="w-full min-w-[760px] border-collapse text-center text-[12px]">
+            <table className={`w-full min-w-[760px] border-collapse text-center text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}>
               <thead className="sticky top-0 z-10">
                 <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-white/90 shadow-sm">
                   <th className="px-3 py-3 text-[12px] font-normal">Order #</th>
@@ -581,7 +790,7 @@ export default function LiveOrders() {
               <tbody className="divide-y divide-gray-100">
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="px-3 py-0">
+                    <td colSpan={8} className="px-3 py-0 align-middle">
                       <LiveEmptyState filtered={live.length > 0} />
                     </td>
                   </tr>
@@ -590,6 +799,7 @@ export default function LiveOrders() {
                   const key = orderKey(o);
                   const isExpanded = expandedKey === key;
                   const chip = statusChip(o);
+                  const held = o.onHold === true;
                   const itemCount = o.items.reduce((n, it) => n + it.quantity, 0);
                   const overTime = isOverTime(o, now);
                   const done = Boolean(o.completedAt);
@@ -616,7 +826,13 @@ export default function LiveOrders() {
                             cancelled ? 'line-through' : ''
                           }`}
                         >
-                          {orderLabel(o.orderNumber)}
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); setDrawerKey(key); }}
+                            className="underline-offset-2 transition-colors hover:text-gray-900 hover:underline"
+                          >
+                            {orderLabel(o.orderNumber)}
+                          </button>
                         </td>
                         <td className="px-3 py-3 text-[12px] text-gray-700">
                           <div className="font-medium text-gray-900">{tableOrTerminal(o, counterNames)}</div>
@@ -630,6 +846,10 @@ export default function LiveOrders() {
                           ) : done ? (
                             <span className="inline-flex items-center justify-center rounded-md bg-gray-100 px-2.5 py-1 text-[12px] font-normal text-gray-500">
                               {completionLabelFor(o.orderType)}
+                            </span>
+                          ) : held ? (
+                            <span className="inline-flex items-center justify-center rounded-md bg-black px-2.5 py-1 text-[12px] font-normal text-white">
+                              On Hold
                             </span>
                           ) : overTime ? (
                             <span className="inline-flex items-center justify-center rounded-md bg-red-600 px-2.5 py-1 text-[12px] font-normal text-white">
@@ -730,6 +950,7 @@ export default function LiveOrders() {
               const chip = statusChip(o);
               const itemCount = o.items.reduce((n, it) => n + it.quantity, 0);
               const TypeIcon = TYPE_ICON[o.orderType];
+              const held = o.onHold === true;
               const overTime = isOverTime(o, now);
               const done = Boolean(o.completedAt);
               const cancelled = o.status === 'CANCELLED' || o.status === 'REVERSED' || o.status === 'REFUNDED';
@@ -750,11 +971,13 @@ export default function LiveOrders() {
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span
-                      className={`font-semibold tabular-nums text-gray-900 ${cancelled ? 'line-through' : ''}`}
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); setDrawerKey(key); }}
+                      className={`font-semibold tabular-nums text-gray-900 underline-offset-2 transition-colors hover:underline ${cancelled ? 'line-through' : ''}`}
                     >
                       {orderLabel(o.orderNumber)}
-                    </span>
+                    </button>
                     {cancelled ? (
                       <span className="rounded-full bg-gray-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
                         {cancelledLabel}
@@ -762,6 +985,10 @@ export default function LiveOrders() {
                     ) : done ? (
                       <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-[11px] font-semibold text-gray-500">
                         {completionLabelFor(o.orderType)}
+                      </span>
+                    ) : held ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-black px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                        On Hold
                       </span>
                     ) : overTime ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
@@ -833,6 +1060,16 @@ export default function LiveOrders() {
               );
             })}
           </div>
+
+      {drawerOrder && (
+        <LiveOrderDrawer
+          order={drawerOrder}
+          counters={counters}
+          counterNames={counterNames}
+          now={now}
+          onClose={() => setDrawerKey(null)}
+        />
+      )}
       </>
     </div>
   );

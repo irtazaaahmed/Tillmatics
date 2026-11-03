@@ -1,178 +1,221 @@
 'use client';
 
-import { useMemo } from 'react';
-import { Banknote, Coins, PiggyBank, Receipt, TrendingUp, Wallet } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import {
-  AXIS_LINE,
-  AXIS_TICK,
-  CHART_INK,
-  CHART_LIGHT,
-  CHART_MID,
-  ChartTooltip,
-  GRID_STROKE,
-  TOOLTIP_CURSOR,
-  renderLegend,
-} from '@/components/reports/chart-ui';
+/**
+ * FINANCE — Financials.
+ *
+ * Every figure is read off the live stores: settled sales from `pos:orders`, money
+ * out from the expenses ledger, vendor cash from the supplier ledger. The screen used
+ * to plot a hardcoded `BASE_MONTHS` array scaled by the period length; nothing here
+ * is scaled from a baseline anymore.
+ *
+ * All arithmetic lives in `lib/finance-rollup.ts`, which has its own runnable check
+ * (`__tests__/finance-rollup.check.mjs`) — this file only decides what to print.
+ */
+
+import { useMemo, useState } from 'react';
+import { businessDateOf, usePosOrders } from '@/lib/pos-store';
+import { useExpenses, useSupplierPayments } from '@/lib/inventory-store';
+import { PAYROLL_EXPENSE_PREFIX } from '@/lib/staff-store';
+import { givenBackOf, rollupByDay, sumRows, windowDays } from '@/lib/finance-rollup';
+import { cn } from '@/lib/utils';
 import {
   currency,
-  PERIOD_FACTOR,
   Panel,
+  PERIODS,
+  ReportControls,
   StatCard,
   type PeriodId,
 } from '@/components/reports/report-ui';
 
-const BASE_MONTHS = [
-  { period: 'Wk 1', revenue: 1180000, cogs: 472000, expenses: 318000 },
-  { period: 'Wk 2', revenue: 1042000, cogs: 416800, expenses: 296000 },
-  { period: 'Wk 3', revenue: 1315000, cogs: 526000, expenses: 341000 },
-  { period: 'Wk 4', revenue: 1428000, cogs: 571200, expenses: 358000 },
-];
+/** Column widths are JS constants because the table is `table-fixed`: under auto
+ *  layout a width is only a suggestion, so this is the only place a column's real
+ *  width can live. Same reason `MusterRoll` and the Employees table keep theirs. */
+const DATE_COL_W = 128;
+const TICKETS_COL_W = 84;
+const MONEY_COL_W = 124;
+const TABLE_MIN_W = DATE_COL_W + TICKETS_COL_W + MONEY_COL_W * 7;
 
-type ExpenseRow = { label: string; amount: number };
-const BASE_EXPENSES: ExpenseRow[] = [
-  { label: 'Cost of Goods Sold', amount: 1986000 },
-  { label: 'Salaries & Wages', amount: 642000 },
-  { label: 'Rent', amount: 280000 },
-  { label: 'Utilities', amount: 164000 },
-  { label: 'Marketing', amount: 96000 },
-  { label: 'Maintenance & Other', amount: 131000 },
-];
+function dayLabel(iso: string): string {
+  return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' });
+}
+
+const money = (n: number) => (n ? currency(n) : <span className="text-gray-300">—</span>);
 
 export default function FinancialReport({ period = '7d' }: { period?: PeriodId }) {
-  const factor = PERIOD_FACTOR[period];
+  // The admin shell hands down an opening period; the control is the screen's own,
+  // so switching to 30 days re-reads the stores instead of scaling a series.
+  const [range, setRange] = useState<PeriodId>(period);
+  const orders = usePosOrders();
+  const expenses = useExpenses();
+  const payments = useSupplierPayments();
 
-  const trend = useMemo(
-    () =>
-      BASE_MONTHS.map((m) => {
-        const revenue = Math.round(m.revenue * factor);
-        const cogs = Math.round(m.cogs * factor);
-        const expenses = Math.round(m.expenses * factor);
-        return { ...m, revenue, cogs, expenses, profit: revenue - cogs - expenses };
-      }),
-    [factor],
-  );
+  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
+  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
+  const inWindow = useMemo(() => new Set(days), [days]);
 
-  const expenses = useMemo(
-    () => BASE_EXPENSES.map((e) => ({ ...e, amount: Math.round(e.amount * factor) })),
-    [factor],
-  );
+  // Cancelled tickets are dropped exactly as `lib/pos-analytics` drops them, so the
+  // two screens never disagree about what a sale was worth.
+  const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
 
-  const totals = useMemo(() => {
-    const revenue = trend.reduce((s, m) => s + m.revenue, 0);
-    const cogs = trend.reduce((s, m) => s + m.cogs, 0);
-    const opex = trend.reduce((s, m) => s + m.expenses, 0);
-    const grossProfit = revenue - cogs;
-    const netProfit = grossProfit - opex;
-    const netMargin = revenue > 0 ? Math.round((netProfit / revenue) * 100) : 0;
-    return { revenue, cogs, opex, grossProfit, netProfit, netMargin };
-  }, [trend]);
+  const rows = useMemo(() => rollupByDay(days, live, expenses, PAYROLL_EXPENSE_PREFIX), [days, live, expenses]);
+  const totals = useMemo(() => sumRows(rows), [rows]);
+
+  // The equally-long window sitting immediately before this one, so every delta on
+  // the cards is a real comparison instead of a decoration.
+  const previous = useMemo(() => {
+    const span = days.length;
+    return sumRows(rollupByDay(windowDays(opt.startOffset + span, opt.endOffset + span), live, expenses, PAYROLL_EXPENSE_PREFIX));
+  }, [days.length, live, expenses, opt.startOffset, opt.endOffset]);
+
+  const windowOrders = useMemo(() => live.filter((o) => inWindow.has(businessDateOf(o.createdAt))), [live, inWindow]);
+  const windowExpenses = useMemo(() => expenses.filter((e) => inWindow.has(e.date)), [expenses, inWindow]);
+  const unpaidExpenses = windowExpenses.reduce((s, e) => (e.status === 'Paid' ? s : s + e.amount), 0);
+  const giveBacks = windowOrders.reduce((s, o) => s + givenBackOf(o), 0);
+  const openTickets = windowOrders.filter((o) => o.status === 'UNPAID' || o.status === 'PARTIAL').length;
+  const windowPayments = payments.filter((p) => inWindow.has(p.date));
+  const vendorCash = windowPayments.reduce((s, p) => s + p.amount, 0);
+
+  const change = (cur: number, prev: number) => {
+    if (!prev) return { delta: cur ? 'new' : 'flat', positive: cur >= prev };
+    const pct = Math.round(((cur - prev) / prev) * 100);
+    return { delta: `${pct > 0 ? '+' : ''}${pct}%`, positive: pct >= 0 };
+  };
+
+  const collectedChange = change(totals.collected, previous.collected);
+  const expensesChange = change(totals.expenses, previous.expenses);
+  const netChange = change(totals.net, previous.net);
+  const creditChange = change(totals.onAccount, previous.onAccount);
 
   const kpis = [
-    { label: 'Revenue', value: currency(totals.revenue), delta: '+11.3%', positive: true, hint: 'Total revenue', icon: TrendingUp },
-    { label: 'Gross Profit', value: currency(totals.grossProfit), delta: '+9.4%', positive: true, hint: 'Revenue minus COGS', icon: Coins },
-    { label: 'Net Profit', value: currency(totals.netProfit), delta: '+7.1%', positive: true, hint: 'After all expenses', icon: PiggyBank },
-    { label: 'Net Margin', value: `${totals.netMargin}%`, delta: '+1.2%', positive: true, hint: 'Net profit / revenue', icon: Wallet },
-    { label: 'COGS', value: currency(totals.cogs), delta: '+4.0%', positive: false, hint: 'Cost of goods sold', icon: Banknote },
-    { label: 'Operating Exp.', value: currency(totals.opex), delta: '+2.6%', positive: false, hint: 'Non-COGS expenses', icon: Receipt },
+    {
+      label: 'Collected',
+      value: currency(totals.collected),
+      delta: collectedChange.delta,
+      positive: collectedChange.positive,
+      hint: `${totals.tickets} tickets · cash, card & online`,
+    },
+    {
+      label: 'Money out',
+      value: currency(totals.expenses),
+      delta: expensesChange.delta,
+      // Rising spend is not a win.
+      positive: !expensesChange.positive,
+      hint: `${currency(unpaidExpenses)} still unpaid · ${currency(totals.payroll)} payroll`,
+    },
+    {
+      label: 'Net position',
+      value: currency(totals.net),
+      delta: netChange.delta,
+      positive: netChange.positive,
+      hint: 'Collected less every expense logged in the window',
+    },
+    {
+      label: 'On account',
+      value: currency(totals.onAccount),
+      delta: creditChange.delta,
+      // More credit handed out is not an improvement either.
+      positive: !creditChange.positive,
+      hint: `${openTickets} ticket${openTickets === 1 ? '' : 's'} unpaid or part-paid`,
+    },
+    {
+      label: 'Discounts given',
+      value: currency(totals.discounts),
+      delta: `${totals.gross ? Math.round((totals.discounts / totals.gross) * 1000) / 10 : 0}% of gross`,
+      positive: totals.discounts <= totals.gross * 0.1,
+      hint: `${currency(giveBacks)} refunded or reversed`,
+    },
+    {
+      label: 'Vendor cash',
+      value: currency(vendorCash),
+      delta: `${windowPayments.length} payments`,
+      positive: true,
+      hint: 'Settling bills already counted in money out — not added again',
+    },
   ];
+
+  const empty = totals.tickets === 0 && totals.expenses === 0;
 
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-      <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        {kpis.map((c) => (
-          <StatCard key={c.label} {...c} />
-        ))}
-      </div>
-      </div>
-
-      <Panel title="Revenue vs Cost & Expenses" subtitle="Profit contribution across the period">
-        <div className="h-[300px] w-full">
-          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-            <BarChart data={trend} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
-              <XAxis dataKey="period" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
-              <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} width={52} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
-              <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} nameMap={{ revenue: 'Revenue', cogs: 'COGS', expenses: 'Expenses' }} valueMap={{ revenue: currency, cogs: currency, expenses: currency }} />} />
-              <Legend verticalAlign="bottom" height={28} iconType="circle" iconSize={8} formatter={renderLegend({ revenue: 'Revenue', cogs: 'COGS', expenses: 'Expenses' })} />
-              <Bar dataKey="revenue" fill={CHART_INK} radius={[4, 4, 0, 0]} maxBarSize={26} />
-              <Bar dataKey="cogs" fill={CHART_MID} radius={[4, 4, 0, 0]} maxBarSize={26} />
-              <Bar dataKey="expenses" fill={CHART_LIGHT} radius={[4, 4, 0, 0]} maxBarSize={26} />
-            </BarChart>
-          </ResponsiveContainer>
+        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          {kpis.map((c) => (
+            <StatCard key={c.label} {...c} />
+          ))}
         </div>
-      </Panel>
+      </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Panel title="Profit & Loss" subtitle="Summary for the selected period">
-          <div className="flex flex-col divide-y divide-gray-100 text-sm">
-            <PLRow label="Revenue" value={currency(totals.revenue)} />
-            <PLRow label="Cost of Goods Sold" value={`-${currency(totals.cogs)}`} muted />
-            <PLRow label="Gross Profit" value={currency(totals.grossProfit)} bold />
-            <PLRow label="Operating Expenses" value={`-${currency(totals.opex)}`} muted />
-            <PLRow label="Net Profit" value={currency(totals.netProfit)} bold accent />
-          </div>
-        </Panel>
+      <ReportControls
+        description="Money in, money out and the day-by-day gap between them, read from the live order and expense ledgers for the window you pick."
+        period={range}
+        onPeriodChange={setRange}
+      />
 
-        <Panel title="Expense Breakdown" subtitle="Where the money goes">
-          <div className="-mx-1 overflow-x-auto">
-            <table className="w-full border-collapse text-sm [&_td]:text-center [&_th]:text-center">
-              <thead>
-                <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
-                  <th className="px-3 py-2.5">Category</th>
-                  <th className="px-3 py-2.5 text-right">Amount</th>
-                  <th className="px-3 py-2.5 text-right">Share</th>
+      <Panel
+        title="Day by day"
+        subtitle={`${opt.label} · business-day buckets · payroll is a slice of expenses, never extra`}
+      >
+        {empty ? (
+          <p className="py-10 text-center text-sm text-gray-400">
+            No sales and no expenses recorded in this window.
+          </p>
+        ) : (
+          <div className="min-h-0 overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
+            <table className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: TABLE_MIN_W }}>
+              <colgroup>
+                <col style={{ width: DATE_COL_W }} />
+                <col style={{ width: TICKETS_COL_W }} />
+                {Array.from({ length: 7 }, (_, i) => <col key={i} style={{ width: MONEY_COL_W }} />)}
+              </colgroup>
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                  <th className="px-3 py-3 text-left font-normal">Day</th>
+                  <th className="px-3 py-3 text-center font-normal">Tickets</th>
+                  <th className="px-3 py-3 text-right font-normal">Gross</th>
+                  <th className="px-3 py-3 text-right font-normal">Discounts</th>
+                  <th className="px-3 py-3 text-right font-normal">Collected</th>
+                  <th className="px-3 py-3 text-right font-normal">On account</th>
+                  <th className="px-3 py-3 text-right font-normal">Expenses</th>
+                  <th className="px-3 py-3 text-right font-normal">of which payroll</th>
+                  <th className="px-3 py-3 text-right font-normal">Net</th>
                 </tr>
               </thead>
-              <tbody>
-                {(() => {
-                  const total = expenses.reduce((s, e) => s + e.amount, 0);
-                  return expenses.map((e) => (
-                    <tr key={e.label} className="border-b border-gray-100 hover:bg-gray-50">
-                      <td className="px-3 py-2.5 font-semibold text-gray-900">{e.label}</td>
-                      <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{currency(e.amount)}</td>
-                      <td className="px-3 py-2.5 text-right tabular-nums text-gray-500">{Math.round((e.amount / total) * 100)}%</td>
-                    </tr>
-                  ));
-                })()}
+              <tbody className="divide-y divide-gray-100">
+                {rows.map((r) => (
+                  <tr key={r.day} className="group transition-colors hover:bg-gray-100">
+                    <td className="px-3 py-3 text-left text-gray-900">{dayLabel(r.day)}</td>
+                    <td className="px-3 py-3 text-center tabular-nums text-gray-700">{r.tickets || <span className="text-gray-300">—</span>}</td>
+                    <td className="px-3 py-3 text-right tabular-nums text-gray-700">{money(r.gross)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums text-amber-700">{money(r.discounts)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums text-gray-900">{money(r.collected)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums text-gray-500">{money(r.onAccount)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums text-gray-700">{money(r.expenses)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums text-gray-400">{money(r.payroll)}</td>
+                    <td className={cn('px-3 py-3 text-right font-semibold tabular-nums', r.net < 0 ? 'text-red-600' : 'text-emerald-700')}>
+                      {currency(r.net)}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-gray-300 bg-gray-50">
+                  <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">Total</td>
+                  <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">{totals.tickets}</td>
+                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.gross)}</td>
+                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.discounts)}</td>
+                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.collected)}</td>
+                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.onAccount)}</td>
+                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.expenses)}</td>
+                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-600">{currency(totals.payroll)}</td>
+                  <td className={cn('px-3 py-3 text-right text-[12px] font-bold tabular-nums', totals.net < 0 ? 'text-red-600' : 'text-emerald-700')}>
+                    {currency(totals.net)}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
-        </Panel>
-      </div>
-    </div>
-  );
-}
-
-function PLRow({
-  label,
-  value,
-  bold,
-  muted,
-  accent,
-}: {
-  label: string;
-  value: string;
-  bold?: boolean;
-  muted?: boolean;
-  accent?: boolean;
-}) {
-  return (
-    <div className={`flex items-center justify-between py-3 ${accent ? 'bg-gray-50 -mx-5 px-5' : ''}`}>
-      <span className={`${bold ? 'font-bold text-gray-900' : 'text-gray-600'}`}>{label}</span>
-      <span className={`tabular-nums ${bold ? 'font-bold text-gray-900' : muted ? 'text-gray-500' : 'text-gray-700'}`}>
-        {value}
-      </span>
+        )}
+      </Panel>
     </div>
   );
 }

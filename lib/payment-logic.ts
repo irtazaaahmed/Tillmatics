@@ -1,4 +1,5 @@
-import { CompletedOrder } from '@/types/cashier';
+import type { CompletedOrder } from '@/types/cashier';
+import { getCurrency } from '@/lib/pos-store';
 
 /**
  * ============================================================================
@@ -261,7 +262,7 @@ export function getPaymentSummary(order: CompletedOrder): PaymentSummary {
 
 /** Format a monetary amount as "Rs X,XXX.00" (2 decimals, thousands separator) */
 export function formatCurrency(amount: number): string {
-  return `Rs ${Math.abs(amount).toLocaleString('en-US', {
+  return `${getCurrency().symbol} ${Math.abs(amount).toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;

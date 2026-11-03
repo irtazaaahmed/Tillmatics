@@ -1,9 +1,11 @@
 'use client';
 
-import { Fragment, useMemo, useState } from 'react';
-import { History, ShoppingBag, CheckCircle2, Clock, Wallet, X } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import { getListWindow, type RangeId } from '@/lib/dashboard-filters';
+import { registerExportProvider } from '@/lib/csv-export';
+import { ShoppingBag, CheckCircle2, Clock, Wallet, X } from 'lucide-react';
 import { currency, StatCard } from '@/components/reports/report-ui';
-import { usePosOrdersState, type PosOrder } from '@/lib/pos-store';
+import { getCurrency, usePosOrdersState, type PosOrder } from '@/lib/pos-store';
 import {
   reverseOrder,
   refundOrder,
@@ -25,9 +27,9 @@ import {
   orderLabel,
   dateLabel,
   timeLabel,
-  EmptyState,
   SearchInput,
 } from '@/components/operations/operations-ui';
+import { LiveEmptyState } from '@/components/operations/live-orders';
 import { FloatingSelect } from '@/components/cashier/floating-select';
 import { actorName } from '@/lib/session-store';
 
@@ -142,7 +144,7 @@ const STATUS_OPTIONS = [
 /** Stable identity for a completed order across the sorted/filtered rows. */
 const keyOf = (o: PosOrder) => `${o.orderNumber}-${o.createdAt}`;
 
-export default function OrderHistory() {
+export default function OrderHistory({ range }: { range?: RangeId }) {
   // Live, shared source of truth — the exact collection the cashier writes to.
   // We take the writable tuple so an admin can settle an open ticket here and
   // have it flow straight back to the cashier's own history (two-way).
@@ -421,8 +423,21 @@ export default function OrderHistory() {
     }
   };
 
+  // The header's day window, applied once here so the KPI strip and the table
+  // below it always describe the same set of tickets. Falls back to the
+  // human-readable timestamp for a row whose epoch is missing, the same way
+  // lib/pos-analytics.ts reads an order's time.
+  const scoped = useMemo(() => {
+    const period = getListWindow(range);
+    if (!period) return orders;
+    return orders.filter((o) => {
+      const t = o.createdAt || Date.parse(o.timestamp) || 0;
+      return t >= period.start && t <= period.end;
+    });
+  }, [orders, range]);
+
   const rows = useMemo(() => {
-    return [...orders]
+    return [...scoped]
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
       .filter((o) => {
         if (typeFilter !== 'ALL' && o.orderType !== typeFilter) return false;
@@ -440,18 +455,50 @@ export default function OrderHistory() {
         }
         return true;
       });
-  }, [orders, typeFilter, statusFilter, search]);
+  }, [scoped, typeFilter, statusFilter, search]);
+
+  // The banner's Export writes the rows the Period window and the type / status /
+  // search filters leave on screen — the same set the KPI strip above counts. Money
+  // is raw, and the screen's `—` placeholders become empty cells.
+  useEffect(
+    () =>
+      registerExportProvider('order-history', () => ({
+        filename: 'order-history',
+        headers: ['Order', 'Date', 'Time', 'Type', 'Items', 'Payment', 'Total', 'Outstanding', 'Status'],
+        rows: rows.map((o) => {
+          const status = statusOf(o);
+          const showPayment = status !== 'REVERSED' && status !== 'REFUNDED';
+          const owed = status === 'UNPAID' || status === 'PARTIAL' ? leftToPay(o) : 0;
+          const d = new Date(o.createdAt);
+          const pad = (n: number) => String(n).padStart(2, '0');
+          return [
+            orderLabel(o.orderNumber),
+            `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+            `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+            typeText(o),
+            (o.items || []).length,
+            showPayment ? PAYMENT_TEXT[o.paymentMethod] ?? o.paymentMethod : '',
+            o.total ?? 0,
+            owed,
+            isCreditedOrder(o) && status === 'UNPAID'
+              ? 'Credited'
+              : `${status.charAt(0)}${status.slice(1).toLowerCase()}`,
+          ];
+        }),
+      })),
+    [rows],
+  );
 
   // KPI figures — derived from the same shared orders store the table reads, so
   // the summary above always matches the rows below. Sales/outstanding exclude
   // reversed and refunded tickets, mirroring how the cashier reports them.
   const stats = useMemo(() => {
-    const total = orders.length;
+    const total = scoped.length;
     let paid = 0;
     let outstanding = 0;
     let owed = 0;
     let sales = 0;
-    for (const o of orders) {
+    for (const o of scoped) {
       const s = statusOf(o);
       if (s === 'PAID') paid += 1;
       if (s === 'UNPAID' || s === 'PARTIAL') {
@@ -463,7 +510,7 @@ export default function OrderHistory() {
       }
     }
     return { total, paid, outstanding, owed, sales };
-  }, [orders]);
+  }, [scoped]);
 
   const kpis = [
     { label: 'Total Orders', value: String(stats.total), delta: '', positive: true, hint: 'All recorded tickets', icon: ShoppingBag },
@@ -500,6 +547,7 @@ export default function OrderHistory() {
             options={TYPE_OPTIONS}
             hideCheck
             hideSelectedHighlight
+            filterTrigger
           />
         </div>
         <div className="w-40">
@@ -511,26 +559,21 @@ export default function OrderHistory() {
           options={STATUS_OPTIONS}
           hideCheck
           hideSelectedHighlight
+          filterTrigger
         />
         </div>
       </div>
 
-      {orders.length === 0 ? (
-          <EmptyState
-            icon={History}
-            title="No Order History Yet"
-            message="Your completed orders and transactions will appear here as the cashier finalizes them."
-          />
-        ) : rows.length === 0 ? (
-          <EmptyState
-            icon={History}
-            title="No matching orders"
-            message="No orders match the current filters. Try clearing the search or changing the filters."
-          />
-        ) : (
+      {/*
+        The table stays mounted whether or not there are rows, exactly as the Live
+        Orders board does it: when nothing is there, the message renders as a
+        spanning row inside the scrollable body — centred vertically in the table —
+        instead of replacing the whole table with a standalone empty card.
+      */}
+      <>
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 shadow-sm">
             <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-            <table className="w-full min-w-[760px] border-collapse text-[12px]">
+            <table className={`w-full min-w-[760px] border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`}>
               <thead className="sticky top-0 z-10">
                 <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-white/90 shadow-sm">
                   <th className="px-3 py-3 text-[12px] font-normal">Order #</th>
@@ -545,6 +588,21 @@ export default function OrderHistory() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="px-3 py-0 align-middle">
+                      <LiveEmptyState
+                        filtered={orders.length > 0}
+                        glyphSrc="/history.png"
+                        title="No Order History Yet"
+                        filteredTitle="No matching orders"
+                        body="Your completed orders and transactions will appear here as the cashier finalizes them."
+                        filteredBody="No orders match the current filters."
+                        bodyClassName="max-w-2xl"
+                      />
+                    </td>
+                  </tr>
+                )}
                 {rows.map((o) => {
                   const key = `${o.orderNumber}-${o.createdAt}`;
                   const status = statusOf(o);
@@ -587,7 +645,7 @@ export default function OrderHistory() {
                           {currency(o.total ?? 0)}
                           {owed > 0 && (
                             <p className="text-[10px] font-bold text-orange-600">
-                              Left: Rs {owed.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              Left: {getCurrency().symbol} {owed.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </p>
                           )}
                         </td>
@@ -677,7 +735,7 @@ export default function OrderHistory() {
                                         </button>
                                       </TooltipTrigger>
                                       <TooltipContent>
-                                        <p>Refund Order (Rs {o.total.toFixed(2)})</p>
+                                        <p>Refund Order ({getCurrency().symbol} {o.total.toFixed(2)})</p>
                                       </TooltipContent>
                                     </Tooltip>
                                   )}
@@ -732,7 +790,7 @@ export default function OrderHistory() {
             </table>
             </div>
           </div>
-        )}
+      </>
 
       {/* Payment Modal — same UI/flow as the cashier's Pay Now history modal. */}
       {payOrder && (
@@ -765,7 +823,7 @@ export default function OrderHistory() {
                 <p className="mb-1 text-[11px] font-semibold tracking-widest text-gray-600">
                   PENDING AMOUNT
                 </p>
-                <p className="text-xl font-bold">Rs {pending.toFixed(2)}</p>
+                <p className="text-xl font-bold">{getCurrency().symbol} {pending.toFixed(2)}</p>
               </div>
 
 
@@ -806,7 +864,7 @@ export default function OrderHistory() {
                           onClick={() => setPayAmount(amt)}
                           className="rounded-lg border-2 border-gray-200 px-3.5 py-2.5 text-xs font-semibold transition-all duration-150 hover:border-gray-400 hover:bg-gray-50 hover:shadow-md"
                         >
-                          Rs {Number(amt).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          {getCurrency().symbol} {Number(amt).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </button>
                       ))}
                     </div>
@@ -825,9 +883,9 @@ export default function OrderHistory() {
                           }
                         >
                           {parseFloat(payAmount) > pending
-                            ? `(Excess: Rs ${(parseFloat(payAmount) - pending).toFixed(2)})`
+                            ? `(Excess: ${getCurrency().symbol} ${(parseFloat(payAmount) - pending).toFixed(2)})`
                             : parseFloat(payAmount) < pending
-                              ? `(Remaining: Rs ${(pending - parseFloat(payAmount)).toFixed(2)})`
+                              ? `(Remaining: ${getCurrency().symbol} ${(pending - parseFloat(payAmount)).toFixed(2)})`
                               : ''}
                         </span>
                       )}
@@ -887,7 +945,7 @@ export default function OrderHistory() {
                       >
                         <div className="mb-[7px] flex justify-between text-[11px] text-gray-700">
                           <span className="font-medium">Total Paid</span>
-                          <span className="font-semibold">Rs {paid.toFixed(2)}</span>
+                          <span className="font-semibold">{getCurrency().symbol} {paid.toFixed(2)}</span>
                         </div>
                         <div
                           className={`flex justify-between text-[11px] font-bold ${
@@ -895,7 +953,7 @@ export default function OrderHistory() {
                           }`}
                         >
                           <span>{remaining > 0 ? 'Pending' : 'Excess'}</span>
-                          <span>Rs {Math.abs(remaining).toFixed(2)}</span>
+                          <span>{getCurrency().symbol} {Math.abs(remaining).toFixed(2)}</span>
                         </div>
                       </div>
                     );
@@ -1116,7 +1174,7 @@ export default function OrderHistory() {
                     <div className="rounded-lg border border-gray-100 bg-white px-2 py-1.5 text-center">
                       <p className="text-[9px] uppercase tracking-wide text-gray-400">Total Spent</p>
                       <p className="text-sm font-bold text-gray-900">
-                        Rs {Math.floor(targetCust.totalSpent)}
+                        {getCurrency().symbol} {Math.floor(targetCust.totalSpent)}
                       </p>
                     </div>
                     <div
@@ -1165,7 +1223,7 @@ export default function OrderHistory() {
                           type="number"
                           value={billPayAmount}
                           onChange={(e) => setBillPayAmount(e.target.value)}
-                          placeholder={`Total owed: Rs ${totalOwed.toFixed(0)}`}
+                          placeholder={`Total owed: ${getCurrency().symbol} ${totalOwed.toFixed(0)}`}
                           className="flex-1 rounded-lg border-2 border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 outline-none transition-all focus:border-black"
                         />
                         <button
@@ -1177,7 +1235,7 @@ export default function OrderHistory() {
                       </div>
                       <p className="mt-1.5 text-[10px] text-gray-500">
                         Oldest orders clear first; a short payment leaves the newest order partial.
-                        Leave empty to pay the full Rs {totalOwed.toFixed(0)}.
+                        Leave empty to pay the full {getCurrency().symbol} {totalOwed.toFixed(0)}.
                       </p>
                     </div>
                   );
@@ -1236,7 +1294,7 @@ export default function OrderHistory() {
                                     );
                                   })()}
                                   <span className="text-xs font-bold text-gray-900">
-                                    Rs {Math.floor(o.total || 0)}
+                                    {getCurrency().symbol} {Math.floor(o.total || 0)}
                                   </span>
                                 </div>
                               </div>
@@ -1248,7 +1306,7 @@ export default function OrderHistory() {
                               )}
                               {oCredit > 0 && (
                                 <p className="mt-1 text-[10px] font-bold text-red-500">
-                                  Udhaar (Credited): Rs {oCredit.toFixed(2)}
+                                  Udhaar (Credited): {getCurrency().symbol} {oCredit.toFixed(2)}
                                 </p>
                               )}
                               <p className="mt-0.5 text-[9px] text-gray-400">
@@ -1289,10 +1347,10 @@ export default function OrderHistory() {
                                   txn.amount < 0 ? 'text-red-600' : 'text-emerald-600'
                                 }`}
                               >
-                                {txn.amount < 0 ? '−' : '+'} Rs {Math.abs(txn.amount).toFixed(0)}
+                                {txn.amount < 0 ? '−' : '+'} {getCurrency().symbol} {Math.abs(txn.amount).toFixed(0)}
                               </p>
                               <p className="text-[10px] text-gray-400">
-                                Bal Rs {txn.balanceAfter.toFixed(0)}
+                                Bal {getCurrency().symbol} {txn.balanceAfter.toFixed(0)}
                               </p>
                             </div>
                           </div>

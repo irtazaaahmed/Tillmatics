@@ -1,11 +1,16 @@
 'use client';
 
 import { useState, useMemo, useEffect, useRef } from 'react';
+import { isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
+import { registerExportProvider } from '@/lib/csv-export';
+import { LiveEmptyState } from '@/components/operations/live-orders';
+import { getCurrency } from '@/lib/pos-store';
 import {
   ClipboardList, Search, AlertTriangle, ChevronDown, Trash2, Archive, X, CalendarDays, Lock, PackageX, History, Minus, Plus, Package,
   CheckCircle2, FileText, Printer, ArrowDownLeft, ShieldCheck, DollarSign, Undo2, Receipt, Send,
 } from 'lucide-react';
 import { ReceiveInboxIcon } from '@/components/inventory/receive-inbox-icon';
+import { useBrand } from '@/lib/brand-store';
 import { ReceiptIcon } from '@/components/inventory/receipt-icon';
 import { WalletIcon } from '@/components/inventory/wallet-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -42,7 +47,6 @@ import {
   Badge,
   Button,
   Card,
-  EmptyPanel,
   FieldLabel,
   IconButton,
   Input,
@@ -244,7 +248,7 @@ interface PoRow {
   replacementPending: number;
 }
 
-export default function Procurement() {
+export default function Procurement({ range }: { range?: RangeId }) {
   const pos = usePurchaseOrders();
   const suppliers = useSuppliers();
   const items = useInventoryItems();
@@ -282,15 +286,16 @@ export default function Procurement() {
       pos.filter((p) => {
         const matchesStatus = status === 'All' || p.status === status;
         const matchesSupplier = supplierId === 'All' || p.supplierId === Number(supplierId);
+        const matchesPeriod = isDayInListWindow(p.createdAt, range);
         const q = query.trim().toLowerCase();
         const matchesQuery =
           !q ||
           p.poNumber.toLowerCase().includes(q) ||
           supplierName(p.supplierId).toLowerCase().includes(q);
-        return matchesStatus && matchesSupplier && matchesQuery;
+        return matchesStatus && matchesSupplier && matchesQuery && matchesPeriod;
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pos, status, supplierId, query, suppliers],
+    [pos, status, supplierId, query, suppliers, range],
   );
 
   // One row per received lot. Each purchase line resolves to its OWN inventory
@@ -685,6 +690,7 @@ export default function Procurement() {
       .filter((r) => r.poId === null)
       .filter((r) => supplierId === 'All' || r.supplierId === Number(supplierId))
       .filter((r) => status === 'All' || status === 'Received')
+      .filter((r) => isDayInListWindow(r.dateReceived, range))
       .filter((r) => !q || r.receiptNumber.toLowerCase().includes(q) || supplierName(r.supplierId).toLowerCase().includes(q))
       .flatMap((r) =>
         r.items.map((l) => {
@@ -741,7 +747,42 @@ export default function Procurement() {
         : a.poNumber < b.poNumber ? 1 : -1,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filtered, pos, receipts, transactions, batches, suppliers, payments, items, returns, query, status, supplierId]);
+  }, [filtered, pos, receipts, transactions, batches, suppliers, payments, items, returns, query, status, supplierId, range]);
+
+  // The banner's Export writes the received-lot rows the Period window and the
+  // status / supplier / search filters leave on screen. The table's "PO No" column
+  // actually prints the BATCH number, so the file carries both, and money is raw.
+  useEffect(
+    () =>
+      registerExportProvider('purchase-orders', () => ({
+        filename: 'procurement',
+        headers: ['PO No', 'Batch', 'Item', 'SKU', 'Supplier', 'Status', 'Variance', 'Qty Ordered', 'Qty Received', 'Total', 'Billed', 'Paid', 'Due', 'Date'],
+        rows: rows.map((row) => [
+          row.poNumber,
+          row.batchNo ?? (row.batchNos.length ? row.batchNos.join('; ') : ''),
+          row.itemName,
+          items.find((i) => i.id === row.itemId)?.sku ?? '',
+          row.supplier,
+          row.delivery === 'pending'
+            ? 'Pending'
+            : row.fullyReturned
+              ? 'Returned'
+              : row.delivery === 'short'
+                ? 'Partial'
+                : 'Received',
+          row.delivery === 'short' ? -row.variance : row.variance,
+          row.qtyOrdered,
+          row.qtyReceived,
+          row.total,
+          row.billed,
+          row.paid,
+          row.balance,
+          row.date,
+        ]),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rows, items],
+  );
 
   const summary = useMemo(() => {
     // Pending Delivery: sent and awaiting (or partially) received — not drafts, not done.
@@ -800,7 +841,7 @@ export default function Procurement() {
             <button
               type="button"
               aria-label="Filter by status"
-              className="relative w-auto min-w-[9rem] rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+              className="relative w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
             >
               {status === 'All' ? 'All Statuses' : status}
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
@@ -824,7 +865,7 @@ export default function Procurement() {
             <button
               type="button"
               aria-label="Filter by supplier"
-              className="relative w-auto min-w-[9rem] rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+              className="relative w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
             >
               {supplierId === 'All' ? 'All Suppliers' : (suppliers.find((s) => String(s.id) === String(supplierId))?.name ?? 'All Suppliers')}
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
@@ -873,9 +914,16 @@ export default function Procurement() {
           </table>
           {/* Scrollable body — vertical scrollbar starts here, below the header */}
           <div className="inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto" style={{ minWidth: PO_TABLE_MIN_WIDTH }}>
-            <table className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: PO_TABLE_MIN_WIDTH }}>
+            <table className={`w-full table-fixed border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`} style={{ minWidth: PO_TABLE_MIN_WIDTH }}>
               <PoColGroup />
               <tbody>
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="px-3 py-0 align-middle">
+                      <LiveEmptyState filtered={false} title="No purchase orders found" body="Purchase orders created with New PO appear here." glyph={<img src="/icons/procurement-basket.png" alt="" aria-hidden="true" className="w-7 h-7" />} />
+                    </td>
+                  </tr>
+                )}
                 {rows.map((row) => (
                   <tr key={row.key} className="group border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50">
                     <td className="text-[12px] font-normal px-3 py-3">
@@ -929,21 +977,21 @@ export default function Procurement() {
                           const retained = Math.max(0, row.qtyReceived);
                           if (row.delivery === 'pending') {
                             return (
-                              <span className="inline-flex w-24 items-center justify-center rounded-md bg-amber-500 px-2.5 py-1 text-[12px] font-normal text-white ring-1 ring-amber-500" title={`Not yet received — ordered ${row.qtyOrdered}`}>Pending</span>
+                              <span className="inline-flex w-24 items-center justify-center rounded-sm bg-amber-500 px-2.5 py-1 text-[12px] font-normal text-white ring-1 ring-amber-500" title={`Not yet received — ordered ${row.qtyOrdered}`}>Pending</span>
                             );
                           }
                           if (fullyReturned) {
                             return (
-                              <span className="inline-flex w-24 items-center justify-center rounded-md bg-red-600 px-2.5 py-1 text-[12px] font-normal text-white ring-1 ring-red-600" title={`${row.returnedQty} accepted unit(s) sent back to supplier — nothing kept`}>Returned</span>
+                              <span className="inline-flex w-24 items-center justify-center rounded-sm bg-red-600 px-2.5 py-1 text-[12px] font-normal text-white ring-1 ring-red-600" title={`${row.returnedQty} accepted unit(s) sent back to supplier — nothing kept`}>Returned</span>
                             );
                           }
                           if (row.delivery === 'short') {
                             return (
-                              <span className="inline-flex w-24 items-center justify-center rounded-md bg-indigo-600 px-2.5 py-1 text-[12px] font-normal text-white ring-1 ring-indigo-600" title={`Received ${retained} of ${row.qtyOrdered} ordered · ${row.pending} pending${row.returnedQty > 0 ? ` · ${row.returnedQty} returned` : ''}`}>Partial</span>
+                              <span className="inline-flex w-24 items-center justify-center rounded-sm bg-indigo-600 px-2.5 py-1 text-[12px] font-normal text-white ring-1 ring-indigo-600" title={`Received ${retained} of ${row.qtyOrdered} ordered · ${row.pending} pending${row.returnedQty > 0 ? ` · ${row.returnedQty} returned` : ''}`}>Partial</span>
                             );
                           }
                           return (
-                            <span className="inline-flex w-24 items-center justify-center rounded-md bg-emerald-600 px-2.5 py-1 text-[12px] font-normal text-white ring-1 ring-emerald-600" title={`Received ${retained} of ${row.qtyOrdered} ordered${row.returnedQty > 0 ? ` · ${row.returnedQty} returned` : ''}`}>Received</span>
+                            <span className="inline-flex w-24 items-center justify-center rounded-sm bg-emerald-600 px-2.5 py-1 text-[12px] font-normal text-white ring-1 ring-emerald-600" title={`Received ${retained} of ${row.qtyOrdered} ordered${row.returnedQty > 0 ? ` · ${row.returnedQty} returned` : ''}`}>Received</span>
                           );
                         })()}
                         {row.returnedQty > 0 && row.delivery !== 'pending' && (
@@ -1113,7 +1161,6 @@ export default function Procurement() {
             </table>
           </div>
         </div>
-        {rows.length === 0 && <EmptyPanel icon={ClipboardList} title="No purchase orders found" />}
       </Card>
 
       {create && <CreatePOModal onClose={() => setCreate(false)} />}
@@ -1182,6 +1229,7 @@ function ReceiptView({
   highlightId?: number | null;
 }) {
   const items = useInventoryItems();
+  const brand = useBrand();
   const unit = items.find((i) => i.id === row.itemId)?.unit ?? '';
   const paid = +installments.reduce((sum, p) => sum + p.amount, 0).toFixed(2);
   const balance = +Math.max(0, total - paid).toFixed(2);
@@ -1217,8 +1265,8 @@ function ReceiptView({
             height={44}
             className="mx-auto drop-shadow-sm mb-1"
           />
-          <h2 className="font-extrabold text-sm tracking-wide text-slate-900">BROTHERS FAST FOOD</h2>
-          <p className="text-[10px] text-amber-600 font-medium tracking-wide uppercase">Halal · Affordable · Quality</p>
+          <h2 className="font-extrabold text-sm tracking-wide text-slate-900">{brand.name.toUpperCase()}</h2>
+          <p className="text-[10px] text-amber-600 font-medium tracking-wide uppercase">{brand.tagline}</p>
           <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 text-[10px] font-semibold text-slate-700 uppercase tracking-wider">
             <Receipt className="w-3 h-3 text-slate-500" />
             Procurement Voucher / Invoice
@@ -1341,7 +1389,7 @@ function ReceiptView({
             </div>
             <p className={`text-base font-extrabold tabular-nums ${isRefundDue ? 'text-indigo-400' : isReturnedUnpaid ? 'text-purple-400' : balance <= 0 ? 'text-emerald-400' : 'text-rose-400'
               }`}>
-              {isRefundDue ? money(row.returnCredit) : isReturnedUnpaid ? 'CREDITED' : balance <= 0 ? 'Rs 0 · SETTLED' : money(balance)}
+              {isRefundDue ? money(row.returnCredit) : isReturnedUnpaid ? 'CREDITED' : balance <= 0 ? `${getCurrency().symbol} 0 · SETTLED` : money(balance)}
             </p>
           </div>
         </div>
@@ -1376,7 +1424,7 @@ function ReceiptView({
               <div key={i} className={`h-4 bg-slate-900 ${i % 3 === 0 ? 'w-1' : i % 2 === 0 ? 'w-0.5' : 'w-1.5'}`} />
             ))}
           </div>
-          <p className="text-[10px] font-bold text-slate-800">Thank you for choosing Brother Food!</p>
+          <p className="text-[10px] font-bold text-slate-800">Thank you for choosing {brand.name}!</p>
           <p className="text-[9px] text-slate-400">Powered by <span className="font-semibold text-slate-600">dev2desk ERP</span></p>
         </div>
       </div>
@@ -1890,7 +1938,7 @@ function ReceiptDetailModal({ row, onClose }: { row: PoRow; onClose: () => void 
               {amount !== '' && !valid && (
                 <p className="flex items-center gap-1.5 text-[10px] font-medium text-black">
                   <Minus className="h-3 w-3 shrink-0" />
-                  Amount must be between Rs 0.01 and {money(row.balance)}.
+                  Amount must be between {getCurrency().symbol} 0.01 and {money(row.balance)}.
                 </p>
               )}
 
@@ -2205,7 +2253,7 @@ export function ReceivePOModal({ po, focusItemId, onClose }: { po: PurchaseOrder
     onClose();
   };
 
-  const cell = 'whitespace-nowrap px-2.5 py-2 text-center text-[13px] font-normal tabular-nums';
+  const cell = 'whitespace-nowrap px-2.5 py-2 text-center text-[12px] font-normal tabular-nums';
   const qtyInput = 'w-14 rounded-md border border-gray-200 px-1.5 py-1 text-center text-[13px] tabular-nums outline-none focus:border-gray-400';
 
   return (
@@ -2239,7 +2287,7 @@ export function ReceivePOModal({ po, focusItemId, onClose }: { po: PurchaseOrder
             </div>
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1">
-            <Badge className={PO_BADGE[po.status]}>{po.status}</Badge>
+            <Badge className={`${PO_BADGE[po.status]} w-28 justify-center !px-1 !py-1 text-[12px]`}>{po.status}</Badge>
             <span className="font-mono text-[13px] text-gray-500">{po.poNumber}</span>
           </div>
         </div>
@@ -2248,9 +2296,9 @@ export function ReceivePOModal({ po, focusItemId, onClose }: { po: PurchaseOrder
         <div className="inv-no-scrollbar overflow-x-auto rounded-xl border border-gray-200">
           <table className="w-full border-collapse text-[13px]">
             <thead>
-              <tr className="bg-black text-[13px] font-normal text-white">
+              <tr className="bg-black text-[12px] font-normal text-white">
                 {RECV_COLS.map((h) => (
-                  <th key={h} className={`text-[11px] font-normal whitespace-nowrap px-2.5 py-2.5 ${h === 'Item' ? 'text-left' : 'text-center'}`}>{h}</th>
+                  <th key={h} className={`text-[12px] font-normal whitespace-nowrap px-2.5 py-2.5 ${h === 'Item' ? 'text-left' : 'text-center'}`}>{h}</th>
                 ))}
               </tr>
             </thead>

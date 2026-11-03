@@ -11,6 +11,8 @@
 // across browser tabs (e.g. a cashier tab and an admin tab).
 
 import { useSyncExternalStore } from 'react';
+import { DEFAULT_PRINTERS, type PrinterStation } from '@/lib/print-routing';
+import { logActivity } from '@/lib/audit-store';
 
 /* ---------------------------------- Types --------------------------------- */
 
@@ -23,6 +25,12 @@ export interface PosOrderItem {
   total: number;
   notes?: string;
   dealItems?: string[];
+  /**
+   * Set on a line that arrived on an already-mirrored held ticket — new product
+   * or a quantity bump — so the kitchen can see what came in late. Cleared when
+   * the kitchen ticks that line.
+   */
+  isNewItem?: boolean;
 }
 
 /**
@@ -48,10 +56,20 @@ export interface PosOrder {
   /** Id of the managed discount *rule* applied at checkout, if any. Links an
    *  order back to the `discounts` list so the admin Usage tab can filter by it. */
   discountId?: string;
+  /**
+   * GST stamped at checkout, off the discounted item subtotal. Declared rather
+   * than left to the index signature below, so a typo cannot silently create a
+   * second tax field. Absent on every order written before the owner set a rate,
+   * which the tax rollup reads as zero — not as missing data.
+   */
+  tax?: { name: string; rate: number; amount: number };
   cash: number;
   online: number;
   card: number;
   credit: number;
+  /** Portion of `credit` since paid off by a bill settlement. Written by the CRM
+   *  FIFO engine (`allocatePaymentToFifo`); absent on a bill never credited. */
+  paidCredit?: number;
   change: number;
   /** Human-readable timestamp shown on receipts. */
   timestamp: string;
@@ -72,6 +90,13 @@ export interface PosOrder {
   refundedBy?: string;
   /** Reason captured when a held order is cancelled from the Held Orders screen. */
   cancelReason?: string;
+  /**
+   * This row mirrors a ticket the till has parked on hold, so the kitchen keeps
+   * working it. Written only by `upsertHeldDineInMirror` / removed by
+   * `removeHeldDineInMirror`; it is cleared implicitly when the ticket is
+   * settled, because the settle overwrites the row without this flag.
+   */
+  onHold?: boolean;
   /** Epoch ms when the order was cancelled (present only on cancelled records). */
   cancelledAt?: number;
   /**
@@ -88,6 +113,13 @@ export interface PosOrder {
    * default when it is absent.
    */
   kitchenStatus?: KitchenStatus;
+  /**
+   * Epoch ms of the last `kitchenStatus` change. Absent on a ticket that has never
+   * moved stage, which is not a missing value — it has been in its current stage
+   * since it was created, so readers fall back to `createdAt` rather than sorting it
+   * as unknown.
+   */
+  kitchenStatusChangedAt?: number;
   /**
    * Epoch ms when the order was marked fulfilled (Served / Delivered / Picked
    * Up) from the Live Orders board or the cashier's overdue alert. Freezes the
@@ -127,8 +159,11 @@ export interface PosOrder {
  * "Over Time", the buzzer sounds and the cashier is alerted. Single source of
  * truth so the admin board and the cashier over-time watcher use the exact
  * same thresholds and can never disagree.
+ *
+ * These are only the defaults: the live numbers are the owner's, saved in
+ * `pos:business-settings` and edited in Settings ▸ Order buzzer.
  */
-export const ORDER_OVERTIME_MINUTES_BY_TYPE: Record<
+export const DEFAULT_ORDER_OVERTIME_MINUTES: Record<
   'dine-in' | 'takeaway' | 'delivery',
   number
 > = {
@@ -139,10 +174,19 @@ export const ORDER_OVERTIME_MINUTES_BY_TYPE: Record<
 
 /** Over-time SLA in minutes for an order type (falls back to dine-in/takeaway). */
 export function orderOvertimeMinutes(orderType: string): number {
-  return (
-    ORDER_OVERTIME_MINUTES_BY_TYPE[orderType as keyof typeof ORDER_OVERTIME_MINUTES_BY_TYPE] ??
-    ORDER_OVERTIME_MINUTES_BY_TYPE['dine-in']
-  );
+  const s = getBusinessSettings();
+  const saved = {
+    'dine-in': s.overtimeDineInMin,
+    takeaway: s.overtimeTakeawayMin,
+    delivery: s.overtimeDeliveryMin,
+  } as Record<string, number>;
+  const key = saved[orderType] !== undefined ? orderType : 'dine-in';
+  const minutes = Math.round(saved[key]);
+  // A blank or nonsensical entry must not silence the buzzer, so anything
+  // outside 1–1440 falls back to the built-in SLA for that type.
+  return Number.isFinite(minutes) && minutes >= 1 && minutes <= 1440
+    ? minutes
+    : DEFAULT_ORDER_OVERTIME_MINUTES[key as keyof typeof DEFAULT_ORDER_OVERTIME_MINUTES];
 }
 
 /** Over-time SLA in milliseconds for an order type. */
@@ -150,12 +194,45 @@ export function orderOvertimeMs(orderType: string): number {
   return orderOvertimeMinutes(orderType) * 60 * 1000;
 }
 
+/** The four buttons in the cashier screen's order-type row. */
+export type TillButtonType = 'dine-in' | 'takeaway' | 'delivery' | 'reservation';
+
 /**
- * Legacy flat thresholds (now the dine-in/takeaway SLA). Kept exported for
- * backwards compatibility — prefer the per-type helpers above.
+ * Whether one of those buttons is switched on in Settings ▸ Order types.
+ * Compared against `false` rather than truthiness so a settings blob saved
+ * before these fields existed leaves every button visible — hiding a till
+ * feature the owner never asked to hide is the worse failure.
  */
-export const ORDER_OVERTIME_MINUTES = ORDER_OVERTIME_MINUTES_BY_TYPE['dine-in'];
-export const ORDER_OVERTIME_MS = ORDER_OVERTIME_MINUTES * 60 * 1000;
+export function tillButtonTypeEnabled(type: TillButtonType): boolean {
+  const s = getBusinessSettings();
+  const on = {
+    'dine-in': s.tillDineInEnabled,
+    takeaway: s.tillTakeawayEnabled,
+    delivery: s.tillDeliveryEnabled,
+    reservation: s.tillReservationEnabled,
+  }[type];
+  return on !== false;
+}
+
+/** The three buttons that start a ticket — Reservation only books, it never sells. */
+const ORDER_START_TYPES = ['dine-in', 'takeaway', 'delivery'] as const;
+
+/**
+ * True when switching this type off would leave the till with no order-type
+ * button at all, which is a till that cannot take an order. The last one on
+ * refuses rather than going dark, so the switch tells the owner why.
+ */
+export function isLastVisibleOrderType(
+  type: 'dine-in' | 'takeaway' | 'delivery',
+): boolean {
+  const visible = ORDER_START_TYPES.filter((t) => tillButtonTypeEnabled(t));
+  return visible.length === 1 && visible[0] === type;
+}
+
+/** The first order type still switched on, for re-homing a stranded ticket. */
+export function firstVisibleOrderType(): 'dine-in' | 'takeaway' | 'delivery' | null {
+  return ORDER_START_TYPES.find((t) => tillButtonTypeEnabled(t)) ?? null;
+}
 
 
 /**
@@ -178,6 +255,31 @@ export function completionLabelFor(orderType: PosOrder['orderType']): string {
     : orderType === 'dine-in'
       ? 'Served'
       : 'Picked Up';
+}
+
+/**
+ * The moment a ticket last moved: punched, given a KDS stage, or marked complete.
+ *
+ * Live Orders sorts on this rather than on `createdAt` alone, so the ticket somebody
+ * has just acted on sits on top. A ticket that has merely been waiting is the OLDEST
+ * action, not the newest, which is why sorting on `createdAt` buries the thing a
+ * cashier or the kitchen last touched.
+ */
+export function lastActionAt(o: {
+  createdAt: number;
+  kitchenStatusChangedAt?: number;
+  completedAt?: number;
+}): number {
+  return Math.max(o.createdAt, o.kitchenStatusChangedAt ?? 0, o.completedAt ?? 0);
+}
+
+/** The order-type artwork under `public/icons/` — one map for every screen that shows it. */
+export function orderTypeIconSrc(orderType: PosOrder['orderType']): string {
+  return orderType === 'delivery'
+    ? '/icons/delivery.png'
+    : orderType === 'takeaway'
+      ? '/icons/takeaway.png'
+      : '/icons/dine-in.png';
 }
 
 export interface PosNotificationMeta {
@@ -247,6 +349,10 @@ export interface PosHeldOrder {
   tokenNumber?: number;
   /** Trading day the ticket belongs to, kept so its token stays day-scoped. */
   businessDate?: string;
+  /** Epoch ms when the ticket was parked on hold. */
+  heldAt?: number;
+  /** Staff member who pressed Hold, shown on the Held Orders screen. */
+  heldBy?: string;
   // The cashier spreads its full unified order in, so keep this open.
   [key: string]: unknown;
 }
@@ -623,6 +729,97 @@ export interface BusinessSettings {
   dayCutoffMin: number;
   /** IANA timezone string, e.g. "America/New_York". */
   timezone: string;
+  /**
+   * GST percentage applied at checkout to the discounted item subtotal. Default
+   * 0 keeps every total exactly as it was before tax existed — the till only
+   * starts adding money once the owner sets a rate here.
+   */
+  taxRatePct: number;
+  /** NTN printed on the receipt and the tax report. Free text, no validation. */
+  taxNumber: string;
+  /** Provincial sales-tax registration number. Free text, no validation. */
+  strn: string;
+  /** An ISO code from `CURRENCIES`. Prefixes every amount the shared formatter prints. */
+  currency: string;
+  /**
+   * Per-type over-time SLA in minutes — how long an open ticket runs before the
+   * Live Orders board flags it "Over Time" and the buzzer sounds. Measured from
+   * `createdAt`, and it stops accruing the moment the ticket is completed, so
+   * these are deadlines, not durations of work.
+   */
+  overtimeDineInMin: number;
+  overtimeTakeawayMin: number;
+  overtimeDeliveryMin: number;
+  /**
+   * Master switch for the over-time buzzer. Off silences the tone and stops new
+   * over-time alerts being raised; it does NOT change the minutes above, and it
+   * does not hide the Live Orders board's own Over-Time count — that tile is a
+   * display metric, not the alarm.
+   */
+  buzzerEnabled: boolean;
+  /**
+   * Which of the till's four order-type buttons the owner actually uses. Off
+   * drops that button out of the cashier screen's type row entirely.
+   */
+  tillDineInEnabled: boolean;
+  tillTakeawayEnabled: boolean;
+  tillDeliveryEnabled: boolean;
+  tillReservationEnabled: boolean;
+  /**
+   * Kitchen printers attached to this till and which menu categories each one owns.
+   * One printer claiming nothing — the default — reproduces the single token job this
+   * screen has always printed; the split rules live in `routeTokensToPrinters`.
+   */
+  printers: PrinterStation[];
+}
+
+/**
+ * The currencies on offer in Settings ▸ Taxes. `locale` drives digit grouping,
+ * because `Rs 1,00,000` and `$100,000` are not the same format — tying the
+ * grouping to the currency is what stops a switch producing half-localised
+ * numbers. This changes the SYMBOL only: stored amounts are never converted, so
+ * historical totals stay the figures they were rung up as.
+ */
+export interface CurrencyOption {
+  code: string;
+  symbol: string;
+  locale: string;
+  label: string;
+}
+
+export const CURRENCIES: CurrencyOption[] = [
+  { code: 'PKR', symbol: 'Rs', locale: 'en-PK', label: 'PKR — Pakistani rupee' },
+  { code: 'INR', symbol: '₹', locale: 'en-IN', label: 'INR — Indian rupee' },
+  { code: 'BDT', symbol: '৳', locale: 'en-BD', label: 'BDT — Bangladeshi taka' },
+  { code: 'USD', symbol: '$', locale: 'en-US', label: 'USD — US dollar' },
+  // Every locale here is an English one on purpose: it keeps ASCII digits and a
+  // dot decimal separator, so a European currency cannot print "1.234,50" on a
+  // receipt. Only en-IN changes grouping (lakh), which is what rupees expect.
+  { code: 'EUR', symbol: '€', locale: 'en-IE', label: 'EUR — euro' },
+  { code: 'GBP', symbol: '£', locale: 'en-GB', label: 'GBP — pound sterling' },
+  { code: 'AED', symbol: 'AED', locale: 'en-AE', label: 'AED — UAE dirham' },
+  { code: 'SAR', symbol: 'SAR', locale: 'en-SA', label: 'SAR — Saudi riyal' },
+];
+
+/** The live currency, falling back to PKR if the stored code is unknown. */
+export function getCurrency(): CurrencyOption {
+  const code = getBusinessSettings().currency;
+  return CURRENCIES.find((c) => c.code === code) ?? CURRENCIES[0];
+}
+
+/**
+ * The one money formatter. Symbol AND digit grouping come from the live
+ * currency, so switching to USD cannot leave a half-localised `$1,00,000`.
+ * Lives here rather than in the UI module so it is testable without a JSX
+ * loader, next to the other display helpers (`formatTableLabel`).
+ */
+export function formatMoney(n: number, exact = false): string {
+  const { symbol, locale } = getCurrency();
+  const value = (exact ? n : Math.round(n)).toLocaleString(
+    locale,
+    exact ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : undefined,
+  );
+  return `${symbol} ${value}`;
 }
 
 /** System timezone, resolved once; falls back to UTC where Intl is unavailable. */
@@ -635,6 +832,19 @@ const SYSTEM_TIMEZONE =
 const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   dayCutoffMin: 240,
   timezone: SYSTEM_TIMEZONE,
+  taxRatePct: 0,
+  taxNumber: '',
+  strn: '',
+  currency: 'PKR',
+  overtimeDineInMin: 20,
+  overtimeTakeawayMin: 20,
+  overtimeDeliveryMin: 30,
+  buzzerEnabled: true,
+  tillDineInEnabled: true,
+  tillTakeawayEnabled: true,
+  tillDeliveryEnabled: true,
+  tillReservationEnabled: true,
+  printers: DEFAULT_PRINTERS,
 };
 
 /**
@@ -807,6 +1017,8 @@ const DISCOUNTS_KEY = 'pos:discounts';
 const SHIFT_ENABLED_KEY = 'pos:shift-enablement';
 const TERMINALS_KEY = 'pos:terminals';
 const BUSINESS_SETTINGS_KEY = 'pos:business-settings';
+/** One-shot: this profile has already been cleared of the deleted demo seeder's tickets. */
+const LEGACY_SEED_PURGE_KEY = 'pos:orders-purged-legacy-seed-v1';
 
 const DAY_MS = 86_400_000;
 const isoDate = (offsetDays = 0) =>
@@ -902,16 +1114,6 @@ const DEFAULT_TABLES: PosTable[] = Array.from({ length: 10 }, (_, i) => {
   };
 });
 
-const HR = 3_600_000;
-const MIN = 60_000;
-
-/**
- * Seed order history used the first time the app runs on a device.
- * Set to empty array to start from BP-00001.
- */
-const ORDERS_NOW = Date.now();
-const DEFAULT_ORDERS: PosOrder[] = [];
-
 let orders: PosOrder[] = [];
 let notifications: PosNotification[] = [];
 let heldOrders: PosHeldOrder[] = [];
@@ -930,17 +1132,46 @@ let hydrated = false;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
+/**
+ * A ticket left behind by the deleted demo seeder (`DEFAULT_ORDERS` /
+ * `seedDemoOrders`), which no amount of deleting the seeder can un-write: a device
+ * that ran it still carries the fakes, so the kitchen keeps cooking tickets nobody
+ * punched.
+ *
+ * The till writes `timestamp` with `toLocaleString()`, which always carries a date,
+ * so a bare "04:29 PM" is not a sale. The one live writer of that shape is
+ * `upsertHeldDineInMirror`, and it always stamps `onHold: true` — a parked dine-in
+ * is a real ticket, so it is excluded here rather than purged.
+ */
+export function isLegacySeedOrder(o: PosOrder): boolean {
+  return (
+    /^\d{1,2}:\d{2}(:\d{2})?\s?[AP]M$/i.test(String(o.timestamp ?? '').trim()) &&
+    o.onHold !== true &&
+    o.originalCredit === undefined
+  );
+}
+
 function hydrate() {
   if (hydrated || typeof window === 'undefined') return;
   hydrated = true;
   try {
     const o = window.localStorage.getItem(ORDERS_KEY);
     if (o) {
-      orders = JSON.parse(o);
-    } else {
-      // First run: no orders in localStorage, start fresh (empty array)
-      orders = DEFAULT_ORDERS;
-      window.localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
+      const parsed = JSON.parse(o);
+      orders = Array.isArray(parsed) ? parsed : [];
+    }
+    // One-shot, per device, like the staff purge in `staff-store.ts`: drop the
+    // seeder's leftovers and remember that this profile has been cleaned. Kept in its
+    // own try so a quota refusal here cannot abort the rest of hydration.
+    try {
+      if (window.localStorage.getItem(LEGACY_SEED_PURGE_KEY) !== 'done') {
+        const before = orders.length;
+        orders = orders.filter((ord) => !isLegacySeedOrder(ord));
+        if (orders.length !== before) persistOrders();
+        window.localStorage.setItem(LEGACY_SEED_PURGE_KEY, 'done');
+      }
+    } catch {
+      /* private mode / quota — the fakes stay, nothing else is affected */
     }
     const n = window.localStorage.getItem(NOTIFS_KEY);
     if (n) notifications = JSON.parse(n);
@@ -1256,10 +1487,149 @@ export function setOrderKitchenStatus(
   setOrders((prev) =>
     prev.map((o) =>
       o.orderNumber === orderNumber && o.createdAt === createdAt
-        ? { ...o, kitchenStatus }
+        ? {
+            ...o,
+            kitchenStatus,
+            // Only a real move refreshes the clock. A no-op write that re-stamped the
+            // same stage would silently reset how late a ticket reads.
+            kitchenStatusChangedAt:
+              o.kitchenStatus === kitchenStatus ? o.kitchenStatusChangedAt : Date.now(),
+          }
         : o,
     ),
   );
+}
+
+/**
+ * What the kitchen mirror reads off a held record. Written out field-by-field
+ * rather than `Omit`ing from `PosHeldOrder`: that interface carries an index
+ * signature, and `Omit` collapses every named property into `unknown`.
+ * `orderType` is nullable because the till's own cart type allows null until a
+ * type is picked — the guard below handles it, so the call site needs no cast.
+ */
+export interface HeldMirrorInput {
+  orderType?: PosOrder['orderType'] | null;
+  invoiceLabel: string;
+  /**
+   * The till's cart line: `PosOrderItem` minus `total`, which the cart never
+   * stores — the mirror derives it so the row it writes is a complete
+   * `PosOrderItem` rather than one with a hole in it.
+   */
+  orderItems: Array<Omit<PosOrderItem, 'total'> & { total?: number }>;
+  total: number;
+  subtotal: number;
+  createdAt: number;
+  tokenNumber?: number;
+  tableNumber?: string;
+  waiterName?: string;
+  customerName?: string;
+  heldBy?: string;
+}
+
+/**
+ * Mirror a held DINE-IN ticket onto the shared order list so the kitchen keeps
+ * working it while the till has it parked. Takeaway and delivery are never
+ * mirrored — those settle at the counter, so a held one is genuinely not on the
+ * pass yet and putting it there would fire tickets nobody has paid for.
+ *
+ * Keyed on the invoice number, which Hold → Recall → Pay already preserves, so
+ * re-holding the same ticket updates one card instead of stacking another. The
+ * original `createdAt` is carried across for the same reason: the KDS keys its
+ * per-item ticks on `orderNumber-createdAt`, and a re-hold must not reset the
+ * cook's progress or orphan the stage the ticket already reached.
+ *
+ * A line is stamped `isNewItem` only on a RE-hold, and only when the board has
+ * not seen that product before OR its quantity grew — the first hold is the
+ * ticket arriving, not items arriving late, so it flags nothing. `addItem`
+ * merges repeat punches into the existing line instead of appending one, so an
+ * id-only diff would silently miss "2 more of the same". An outstanding flag
+ * survives until the kitchen ticks it.
+ */
+export function upsertHeldDineInMirror(held: HeldMirrorInput): void {
+  if (held.orderType !== 'dine-in') return;
+
+  const orderNumber = invoiceNumberOf(held.invoiceLabel);
+  if (!(orderNumber > 0)) return;
+
+  setOrders((prev) => {
+    const existing = prev.find((o) => o.onHold === true && o.orderNumber === orderNumber);
+    const priorItems = existing?.items ?? [];
+    const items: PosOrderItem[] = held.orderItems.map((item) => {
+      const prior = priorItems.find((p) => p.id === item.id);
+      const arrived = Boolean(existing) && (!prior || item.quantity > prior.quantity);
+      return {
+        ...item,
+        total: item.total ?? item.price * item.quantity,
+        isNewItem: arrived || prior?.isNewItem === true,
+      };
+    });
+
+    const createdAt = existing?.createdAt ?? held.createdAt;
+    const mirror: PosOrder = {
+      ...(existing ?? {}),
+      items,
+      orderNumber,
+      tokenNumber: held.tokenNumber ?? existing?.tokenNumber ?? 0,
+      orderType: 'dine-in',
+      paymentMethod: 'cash',
+      status: 'UNPAID',
+      kitchenStatus: existing?.kitchenStatus ?? 'new',
+      onHold: true,
+      tableNumber: held.tableNumber,
+      waiterName: held.waiterName,
+      customerName: held.customerName,
+      cashier: held.heldBy ?? existing?.cashier,
+      subtotal: held.subtotal,
+      total: held.total,
+      createdAt,
+      timestamp: new Date(createdAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      cash: 0,
+      online: 0,
+      card: 0,
+      credit: 0,
+      change: 0,
+    };
+
+    return existing
+      ? prev.map((o) => (o === existing ? mirror : o))
+      : [mirror, ...prev];
+  });
+}
+
+/**
+ * Pull a held ticket's mirror off the board once the hold is discarded or the
+ * cart is cleared, so the kitchen is never left staring at a ticket that no
+ * longer exists. Only mirror rows are touched — a settled order that happens to
+ * share the number is left exactly where it is.
+ */
+export function removeHeldDineInMirror(orderNumber: number): void {
+  if (!(orderNumber > 0)) return;
+  setOrders((prev) => {
+    const next = prev.filter((o) => !(o.onHold === true && o.orderNumber === orderNumber));
+    return next.length === prev.length ? prev : next;
+  });
+}
+
+/**
+ * Clear every `isNewItem` marker on a mirrored ticket. Fired by the kitchen
+ * tapping the New Items bar (after its 10-second grace), which is the whole
+ * ticket's acknowledgement — so a later addition re-arms the bar on its own.
+ */
+export function clearItemNewFlags(orderNumber: number, createdAt: number): void {
+  setOrders((prev) => {
+    const target = prev.find(
+      (o) => o.orderNumber === orderNumber && o.createdAt === createdAt,
+    );
+    if (!target || !target.items.some((it) => it.isNewItem === true)) return prev;
+    return prev.map((o) =>
+      o === target
+        ? { ...o, items: o.items.map((it) => (it.isNewItem ? { ...it, isNewItem: false } : it)) }
+        : o,
+    );
+  });
 }
 
 /**
@@ -1274,7 +1644,13 @@ export function markOrderComplete(orderNumber: number, createdAt: number) {
   setOrders((prev) =>
     prev.map((o) =>
       o.orderNumber === orderNumber && o.createdAt === createdAt
-        ? { ...o, completedAt: o.completedAt ?? Date.now(), kitchenStatus: 'served' }
+        ? {
+            ...o,
+            completedAt: o.completedAt ?? Date.now(),
+            kitchenStatus: 'served',
+            kitchenStatusChangedAt:
+              o.kitchenStatus === 'served' ? o.kitchenStatusChangedAt : Date.now(),
+          }
         : o,
     ),
   );
@@ -1295,10 +1671,14 @@ export function markOrderComplete(orderNumber: number, createdAt: number) {
  */
 export function cancelOrder(orderNumber: number, createdAt: number, reason?: string) {
   const now = Date.now();
+  const cancellable = (status: string) =>
+    status !== 'CANCELLED' && status !== 'REVERSED' && status !== 'REFUNDED' && status !== 'PAID';
+  const target = getOrders().find(
+    (o) => o.orderNumber === orderNumber && o.createdAt === createdAt && cancellable(o.status),
+  );
   setOrders((prev) =>
     prev.map((o) =>
-      o.orderNumber === orderNumber && o.createdAt === createdAt &&
-        o.status !== 'CANCELLED' && o.status !== 'REVERSED' && o.status !== 'REFUNDED' && o.status !== 'PAID'
+      o.orderNumber === orderNumber && o.createdAt === createdAt && cancellable(o.status)
         ? {
             ...o,
             status: 'CANCELLED',
@@ -1309,9 +1689,21 @@ export function cancelOrder(orderNumber: number, createdAt: number, reason?: str
         : o,
     ),
   );
+  // Only a ticket that actually flipped is recorded, so a repeat click cannot log twice.
+  if (target) {
+    logActivity(
+      'Order cancelled',
+      `BP-${String(orderNumber).padStart(5, '0')} · ${reason?.trim() || 'no reason given'}`,
+      { module: 'pos', severity: 'critical' },
+    );
+  }
 }
 
 export function setNotifications(u: Updater<PosNotification[]>) {
+  // Hydrate before merging: a writer that runs before the first subscribe would
+  // otherwise resolve against the empty built-in array and persist THAT over the
+  // stored feed — a silent notification wipe.
+  hydrate();
   notifications = resolve(u, notifications);
   persistNotifs();
   emit();
@@ -1488,6 +1880,11 @@ export function listTerminals(includeInactive = false): Terminal[] {
 
 /** Current business settings, or sensible defaults if none saved yet. */
 export function getBusinessSettings(): BusinessSettings {
+  // Hydrated here as well as via getOrders()/subscribe(): the currency symbol
+  // and the over-time SLA are read during the very first render of surfaces
+  // that never touch the order list, and an un-hydrated read would silently
+  // hand them the built-in defaults.
+  hydrate();
   return businessSettings;
 }
 
@@ -1495,9 +1892,19 @@ export function getBusinessSettings(): BusinessSettings {
 export function updateBusinessSettings(
   partial: Partial<BusinessSettings>,
 ): BusinessSettings {
+  const changed = Object.keys(partial);
   businessSettings = { ...businessSettings, ...partial };
   persistBusinessSettings();
   emit();
+  // The key names, never the values: a tax rate or a printer list is what an
+  // investigator wants, and the coalescing in logActivity folds a typing burst
+  // into one entry because the key list stays the same.
+  if (changed.length > 0) {
+    logActivity('Business settings changed', changed.join(', '), {
+      module: 'settings',
+      severity: 'warning',
+    });
+  }
   return businessSettings;
 }
 
@@ -1512,6 +1919,27 @@ export const getOrders = () => {
   hydrate();
   return orders;
 };
+
+/**
+ * Whole days from the oldest order to today, counting the oldest order's own day
+ * as day 1. This is what drives the day-filter ladder in lib/date-filters.ts:
+ * no history yet yields day 1, which offers only "Today".
+ */
+export function getOldestOrderAge(today: Date = new Date()): number {
+  const all = getOrders();
+  let oldest = Infinity;
+  for (const o of all) {
+    const t = Number(o.createdAt);
+    if (Number.isFinite(t) && t < oldest) oldest = t;
+  }
+  if (!Number.isFinite(oldest)) return 1;
+  const start = new Date(oldest);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(today);
+  end.setHours(0, 0, 0, 0);
+  const diff = Math.round((end.getTime() - start.getTime()) / 86_400_000);
+  return Math.max(1, diff + 1);
+}
 const getNotifs = () => notifications;
 const getHeld = () => heldOrders;
 const getCounters = () => counters;
@@ -1538,6 +1966,16 @@ export function usePosOrders(): PosOrder[] {
 /** Read-only, reactive list of notifications. */
 export function usePosNotifications(): PosNotification[] {
   return useSyncExternalStore(subscribe, getNotifs, getServerNotifs);
+}
+
+/**
+ * Reactive business settings. The non-reactive `getBusinessSettings()` is what
+ * the money formatter and the SLA read synchronously; this is for components
+ * that must repaint when an owner saves them — the buzzer watcher, so switching
+ * the alarm off takes effect on the open screen rather than after a reload.
+ */
+export function useBusinessSettings(): BusinessSettings {
+  return useSyncExternalStore(subscribe, getBusinessSettings, getBusinessSettings);
 }
 
 /**

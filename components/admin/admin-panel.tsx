@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useEffect, useMemo, useTransition } from 'react';
-import { usePosOrders } from '@/lib/pos-store';
+import { useState, useEffect, useMemo, useTransition, useSyncExternalStore } from 'react';
+import { useLeave, usePayrollActions } from '@/lib/staff-store';
 import { DashboardSkeleton, TableSkeleton, FleetSkeleton, InventorySkeleton } from '@/components/shared/LoadingStates';
 import {
   LayoutDashboard,
@@ -23,16 +23,12 @@ import {
   Contact,
   Gift,
   TagsIcon,
-  Megaphone,
   Bell,
-  SlidersHorizontal,
   Trash2,
   AlertTriangle,
   Undo2,
   CalendarClock,
-  Bike,
   MonitorSmartphone,
-  Ticket,
   CreditCard,
   Clock,
   Banknote,
@@ -42,31 +38,23 @@ import {
   DatabaseBackup,
   ShoppingCart,
   ConciergeBell,
-  Heart,
   Landmark,
   Cog,
   PauseCircle,
   HandCoins,
-  MessageSquare,
   Gauge,
   ChevronDown,
-  Check,
+  Download,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import AdminSidebar, { type AdminNavItem } from '@/components/admin/admin-sidebar';
-import OverviewDashboard from '@/components/admin/overview-dashboard';
-import AnalyticsDashboard from '@/components/admin/analytics-dashboard';
+import { SettingsGearIcon } from '@/components/admin/settings-gear-icon';
 import CashierScreen from '@/components/cashier/cashier-screen';
-import NotificationsScreen from '@/components/admin/notifications-screen';
-import SalesReport, { type PeriodId } from '@/components/reports/sales-report';
-import SummaryReport from '@/components/reports/summary-report';
-import ItemsReport from '@/components/reports/items-report';
-import InventoryReport from '@/components/reports/inventory-report';
-import FinancialReport from '@/components/reports/financial-report';
-import TaxReport from '@/components/reports/tax-report';
-import StaffReport from '@/components/reports/staff-report';
-import CustomersReport from '@/components/reports/customers-report';
-import DiscountsReport from '@/components/reports/discounts-report';
-import LiveOrders, { isLiveOrder } from '@/components/operations/live-orders';
+import { unreadByTab } from '@/lib/notifications';
+import { syncOutstandingAlerts } from '@/lib/notification-sync';
+import { usePosHeldOrders, usePosNotifications, usePosOrders, usePosRefunds } from '@/lib/pos-store';
+import LiveOrders from '@/components/operations/live-orders';
 import HeldOrders from '@/components/operations/held-orders';
 import OrderHistory from '@/components/operations/order-history';
 import Refunds from '@/components/operations/refunds';
@@ -78,21 +66,50 @@ import Combos from '@/components/catalog/combos';
 import Recipes, { type RecipeSeed } from '@/components/catalog/recipes';
 import FleetCommand from '@/components/fleet/fleet-command';
   import Tables from '@/components/foh/tables';
+import KitchenScreen from '@/components/foh/kitchen-screen';
 import StaffManagement from '@/components/staff/staff-management';
 import UnifiedShifts from '@/components/operations/unified-shifts';
 import CRMModule from '@/components/crm/crm-module';
 import StockLevels from '@/components/inventory/stock-levels';
 import Suppliers from '@/components/inventory/suppliers';
 import Wastage from '@/components/inventory/wastage';
+import PaymentsCredit from '@/components/inventory/payments';
 import Procurement from '@/components/inventory/procurement';
 import Integrations from '@/components/admin/integrations';
 import AuditLog from '@/components/admin/audit-log';
+import ReservationsTab from '@/components/admin/reservations-tab';
+import TaxesScreen from '@/components/finance/taxes-screen';
+import ReconciliationScreen from '@/components/finance/reconciliation-screen';
 import { useAdminSidebarPreference } from '@/hooks/useAdminSidebarPreference';
-import SettingsScreen, { SETTINGS_SECTIONS, type SettingsSectionId } from '@/components/admin/settings-screen';
+import SettingsScreen from '@/components/admin/settings-screen';
 import { RANGES, type RangeId } from '@/lib/dashboard-filters';
+import { hasExport, runExport, subscribeToExports } from '@/lib/csv-export';
+import { FloatingSelect } from '@/components/cashier/floating-select';
 
 interface AdminPanelProps {
   onLogout: () => void;
+}
+
+// The nav slot takes any className-accepting component; Reservations uses the hosted
+// table artwork (the glyph Dine In used to carry) rather than a lucide icon. It is
+// painted through a CSS mask built from the PNG's alpha channel — the file is a solid
+// black glyph on transparent corners — so it inherits `currentColor` instead of
+// needing a white plate: white on the dark rail, black in the banner's own tile.
+function ReservationIcon({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex shrink-0 bg-current ${className ?? ''}`}
+      style={{
+        maskImage: 'url(/icons/reservation.png)',
+        WebkitMaskImage: 'url(/icons/reservation.png)',
+        maskRepeat: 'no-repeat',
+        maskSize: 'contain',
+        WebkitMaskRepeat: 'no-repeat',
+        WebkitMaskSize: 'contain',
+      }}
+    />
+  );
 }
 
 // Full admin-panel back-office navigation, mirroring the platform sidebar spec.
@@ -104,7 +121,7 @@ const NAV_ITEMS: AdminNavItem[] = [
     children: [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
       { id: 'analytics', label: 'Analytics', icon: TrendingUp },
-      { id: 'notifications', label: 'Notifications', icon: Bell, badge: 5 },
+      { id: 'notifications', label: 'Notifications', icon: Bell },
     ],
   },
   {
@@ -125,7 +142,7 @@ const NAV_ITEMS: AdminNavItem[] = [
   },
   {
     id: 'pos',
-    label: 'Operations',
+    label: 'Orders',
     icon: ShoppingCart,
     children: [
       { id: 'live-orders', label: 'Live Orders', icon: ScrollText },
@@ -141,7 +158,6 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'categories', label: 'Categories', icon: TagsIcon },
       { id: 'products', label: 'Products', icon: ShoppingBag },
       { id: 'combos', label: 'Combos', icon: Gift },
-      { id: 'recipes', label: 'Recipes', icon: ChefHat },
     ],
   },
   {
@@ -164,19 +180,6 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'segments', label: 'Segments', icon: LayoutGrid },
       { id: 'customers', label: 'Customers', icon: Users },
       { id: 'credit-ledger', label: 'Credit Ledger', icon: HandCoins },
-      { id: 'feedback', label: 'Feedback', icon: Heart },
-      { id: 'complaints', label: 'Complaints', icon: MessageSquare },
-    ],
-  },
-  {
-    id: 'loyalty',
-    label: 'Marketing',
-    icon: Megaphone,
-    children: [
-      { id: 'loyalty-program', label: 'Loyalty', icon: Gift },
-      { id: 'coupons', label: 'Coupons', icon: Ticket },
-      { id: 'gift-cards', label: 'Gift Cards', icon: CreditCard },
-      { id: 'campaigns', label: 'Campaigns', icon: Megaphone },
     ],
   },
   {
@@ -185,9 +188,8 @@ const NAV_ITEMS: AdminNavItem[] = [
     icon: ConciergeBell,
     children: [
       { id: 'tables', label: 'Tables', icon: Table2 },
-      { id: 'reservations', label: 'Reservations', icon: CalendarClock },
+      { id: 'reservations', label: 'Reservations', icon: ReservationIcon },
       { id: 'kds-settings', label: 'Kitchen Display', icon: MonitorSmartphone },
-      { id: 'delivery', label: 'Delivery', icon: Bike },
     ],
   },
   {
@@ -196,20 +198,9 @@ const NAV_ITEMS: AdminNavItem[] = [
     icon: Users,
     children: [
       { id: 'team', label: 'Employees', icon: Users },
-      { id: 'shifts', label: 'Shifts', icon: Banknote },
+      { id: 'shift-windows', label: 'Shift Windows', icon: CalendarClock },
       { id: 'attendance', label: 'Attendance', icon: Clock },
       { id: 'payroll', label: 'Payroll', icon: Banknote },
-    ],
-  },
-  {
-    id: 'finance',
-    label: 'Finance',
-    icon: Landmark,
-    children: [
-      { id: 'payments', label: 'Payments', icon: CreditCard },
-      { id: 'taxes', label: 'Taxes', icon: Percent },
-      { id: 'reconciliation', label: 'Reconciliation', icon: Calculator },
-      { id: 'financial-reports', label: 'Financials', icon: FileBarChart },
     ],
   },
   {
@@ -227,9 +218,76 @@ const NAV_ITEMS: AdminNavItem[] = [
 
 /** One honest line under the page title. Tabs with no entry show no caption —
  *  the previous single generic sentence described none of the screens it sat on. */
+/**
+ * Tabs whose data is a time window, so the header day filter is shown for them.
+ * Overview + Analytics read `range`; every report tab read `reportPeriod`, which
+ * went with their screens.
+ * The list tabs below filter their real records with `getCumulativeWindow()`.
+ */
+const RANGE_TABS = [
+  'overview',
+  'analytics',
+  'rpt-summary',
+  'rpt-sales',
+  'rpt-items',
+  'rpt-inventory',
+  'rpt-financial',
+  'rpt-tax',
+  'rpt-staff',
+  'rpt-customer',
+  'rpt-discounts',
+  'notifications',
+  'held-orders',
+  'order-history',
+  'purchase-orders',
+  'credit-ledger',
+  'reservations',
+  'audit-log',
+  'stock-levels',
+  'customers',
+  'segments',
+  'team',
+];
+
+/**
+ * Tabs whose body is a row set the owner hands to somebody else — an accountant,
+ * a supplier, a staff review — so they get the banner's Export. The file is built
+ * by the screen itself (see lib/csv-export.ts), which means it always contains the
+ * rows the Period filter left on screen, not the whole store.
+ * Deliberately absent: Backup owns an in-screen export;
+ * Kitchen Display and Held-order boards are operational views, not records to
+ * hand on; Settings/Integrations have no row set; and the 9 report tabs are left
+ * out because their figures are PERIOD_FACTOR-scaled synthetic data, so a CSV
+ * there would be a file of demo numbers until those screens read real orders.
+ */
+const EXPORT_TABS = [
+  'order-history',
+  'held-orders',
+  'purchase-orders',
+  'credit-ledger',
+  'customers',
+  'reservations',
+  'audit-log',
+  'stock-levels',
+  'suppliers',
+  'wastage',
+  'products',
+  'live-orders',
+  'notifications',
+  'tables',
+  'categories',
+  'combos',
+  'segments',
+  'delivery',
+  'team',
+  'attendance',
+  'payroll',
+];
+
 const TAB_CAPTIONS: Record<string, string> = {
   team: 'Everyone on payroll — role, shift assignment and pay basis.',
-  shifts: 'The four service windows — their hours and who is assigned to each.',
+  payments: 'What the business owes its suppliers — balance, credit usage and the payments recorded against each vendor.',
+  'shift-windows': 'The four service windows — their hours and who is assigned to each.',
   attendance: 'Who turned up, how late they were, and what it cost the month.',
   payroll: 'Month close — hours, overtime, lateness and absence deductions.',
 };
@@ -237,6 +295,24 @@ const TAB_CAPTIONS: Record<string, string> = {
 const FOOTER_ITEMS: AdminNavItem[] = [];
 
 // Flat lookup used for the header title + icon, walking groups + children.
+/**
+ * Sidebar badges from the registry: each tab shows the unread count of the alerts
+ * that point at it, and the Notifications tab carries the whole unread total.
+ */
+function withUnreadBadges(
+  items: AdminNavItem[],
+  counts: Record<string, number>,
+  total: number,
+): AdminNavItem[] {
+  const badgeFor = (id: string) => (id === 'notifications' ? total : (counts[id] ?? 0));
+  return items.map((item) => {
+    const children = item.children?.map((child) => ({ ...child, badge: badgeFor(child.id) }));
+    // A closed accordion hides its children, so the group carries their sum.
+    const sum = children?.reduce((n, c) => n + (c.badge ?? 0), 0) ?? 0;
+    return { ...item, badge: badgeFor(item.id) || sum, children };
+  });
+}
+
 function findNavItem(id: string): AdminNavItem | undefined {
   for (const item of [...NAV_ITEMS, ...FOOTER_ITEMS]) {
     if (item.id === id) return item;
@@ -250,31 +326,38 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<string>('overview');
   const [expandedGroups, setExpandedGroups] = useState<string[]>(['dashboard']);
   const [showPOS, setShowPOS] = useState(false);
+  // Which pane the Attendance tab shows. Owned here because the switch lives in
+  // the page banner, beside the title it belongs to.
+  const [attendanceView, setAttendanceView] = useState<'roll' | 'leave'>('roll');
+  const [attendanceMenuOpen, setAttendanceMenuOpen] = useState(false);
+  const pendingLeave = useLeave().filter((l) => l.status === 'pending').length;
   const [isNavigating, startTransition] = useTransition();
   // Product handed off from a "create recipe" click, used to pre-seed the
   // Recipe builder when we jump to the Recipes tab.
   const [recipeSeed, setRecipeSeed] = useState<RecipeSeed | null>(null);
-  // Settings tab: which section the header dropdown switches between.
-  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('general');
-  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const { collapsed, toggleCollapsed } = useAdminSidebarPreference();
 
-  // Default filter windows for Overview + Analytics and the report tabs.
-  const range: RangeId = '7d';
-  const reportPeriod: PeriodId = '7d';
+  // The header day filter drives Overview + Analytics and every report tab. The
+  // ladder is built from the age of the real data, so '7d' only exists once the
+  // oldest order is a week old; until then the default is the widest window
+  // actually on offer.
+  const [range, setRange] = useState<RangeId>(() =>
+    RANGES.some((r) => r.id === '7d') ? '7d' : RANGES[RANGES.length - 1].id,
+  );
 
   const activeItem = findNavItem(activeTab);
-  const isDashboard = activeTab === 'overview' || activeTab === 'analytics';
-  const isLiveOrders = activeTab === 'live-orders';
-
-  // Count of live orders currently on the board — open / in-progress (status ≠ PAID)
-  // within the last 12h, matching the Live Orders screen's own "active" definition.
-  const orders = usePosOrders();
-  const liveOrderCount = useMemo(() => {
-    const now = Date.now();
-    return orders.filter((o) => isLiveOrder(o, now)).length;
-  }, [orders]);
-  const rangeLabel = RANGES.find((r) => r.id === range)!.label;
+  const showsRangeFilter = RANGE_TABS.includes(activeTab);
+  // A screen publishes its rows when it mounts, so the button appears with the
+  // table it writes. Unconditional hook; the list test is applied to the result.
+  const hasExportProvider = useSyncExternalStore(
+    subscribeToExports,
+    () => hasExport(activeTab),
+    () => false,
+  );
+  const showsExport = EXPORT_TABS.includes(activeTab) && hasExportProvider;
+  // Payroll publishes the close action its current month offers, so the banner
+  // shows Finalize while it is open and Re-open once it is locked.
+  const payrollActions = usePayrollActions();
 
   const handleNavigate = (id: string) => {
     startTransition(() => {
@@ -311,22 +394,42 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
     return () => window.removeEventListener('pos:launch-cashier', onLaunch as EventListener);
   }, []);
 
-  // Close the settings-section dropdown when clicking outside of it.
+  // Close the attendance view dropdown when clicking outside of it.
   useEffect(() => {
-    if (!settingsMenuOpen) return;
+    if (!attendanceMenuOpen) return;
     const onDown = (e: MouseEvent) => {
-      if ((e.target as HTMLElement | null)?.closest('[data-settings-dropdown]')) return;
-      setSettingsMenuOpen(false);
+      if ((e.target as HTMLElement | null)?.closest('[data-attendance-dropdown]')) return;
+      setAttendanceMenuOpen(false);
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
-  }, [settingsMenuOpen]);
+  }, [attendanceMenuOpen]);
 
   const handleToggleGroup = (id: string) => {
     setExpandedGroups((prev) =>
       prev.includes(id) ? prev.filter((g) => g !== id) : [...prev, id],
     );
   };
+
+  const orderFeed = usePosOrders();
+  const heldFeed = usePosHeldOrders();
+  const refundFeed = usePosRefunds();
+
+  // A bill still unpaid, a ticket still parked and a refund still waiting on a
+  // manager are facts, not events — raise them once so the feed matches the
+  // module screens instead of only what happened while a browser was open.
+  useEffect(() => {
+    syncOutstandingAlerts(orderFeed, heldFeed, refundFeed);
+  }, [orderFeed, heldFeed, refundFeed]);
+
+  // Live unread counts drive the sidebar badges; the feed is the same store the
+  // Notifications tab reads, so a badge clears the moment the alert is opened.
+  const notifFeed = usePosNotifications();
+  const navItems = useMemo(() => {
+    const counts = unreadByTab(notifFeed);
+    const total = notifFeed.reduce((sum, n) => sum + (n.read ? 0 : 1), 0);
+    return withUnreadBadges(NAV_ITEMS, counts, total);
+  }, [notifFeed]);
 
   // Launching the POS takes the admin straight to the cashier screen.
   // Logging out from there returns to the admin panel.
@@ -342,7 +445,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   return (
     <div className="flex h-screen bg-gray-50 text-black">
       <AdminSidebar
-        items={NAV_ITEMS}
+        items={navItems}
         footerItems={FOOTER_ITEMS}
         activeId={activeTab}
         onNavigate={handleNavigate}
@@ -357,7 +460,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
       {/* MAIN */}
       <div className="flex flex-1 flex-col overflow-hidden">
         {/* Top bar */}
-        <header className="ml-0 mr-4 mt-4 flex items-center justify-between rounded-xl border border-black bg-black px-5 py-5 shadow-sm">
+        <header className="ml-0 mr-4 mt-4 flex flex-wrap items-center justify-between gap-y-3 rounded-xl border border-black bg-black px-5 py-5 shadow-sm">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white">
               {activeItem && <activeItem.icon className="h-4 w-4 text-black" />}
@@ -365,54 +468,70 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <div className="flex flex-col">
                 <h1 className="text-lg font-bold leading-tight text-white text-balance">
                   {activeItem?.label ?? 'Dashboard'}
-                  {isLiveOrders && (
-                    <span className="tabular-nums">{` (${liveOrderCount})`}</span>
-                  )}
                 </h1>
-              <p className="text-xs text-white/60">
-              {isDashboard
-                ? rangeLabel
-                : TAB_CAPTIONS[activeTab] ?? ''}
-            </p>
+              <p className="text-xs text-white/60">{TAB_CAPTIONS[activeTab] ?? ''}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {activeTab === 'settings' && (
-              <div className="relative" data-settings-dropdown>
-                <button
-                  type="button"
-                  onClick={() => setSettingsMenuOpen((o) => !o)}
-                  aria-haspopup="listbox"
-                  aria-expanded={settingsMenuOpen}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
-                >
-                  {SETTINGS_SECTIONS.find((s) => s.id === settingsSection)?.label ?? 'General'}
-                  <ChevronDown className={`h-4 w-4 transition-transform ${settingsMenuOpen ? 'rotate-180' : ''}`} />
-                </button>
-                {settingsMenuOpen && (
-                  <div role="listbox" className="absolute right-0 z-50 mt-2 w-44 rounded-lg border border-gray-200 bg-white p-1 shadow-xl">
-                    {SETTINGS_SECTIONS.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        role="option"
-                        aria-selected={settingsSection === s.id}
-                        onClick={() => {
-                          setSettingsSection(s.id);
-                          setSettingsMenuOpen(false);
-                        }}
-                        className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors ${
-                          settingsSection === s.id ? 'bg-gray-100 font-bold text-black' : 'text-gray-700 hover:bg-gray-50'
-                        }`}
-                      >
-                        {s.label}
-                        {settingsSection === s.id && <Check className="h-4 w-4 text-black" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+          <div className="ml-auto flex items-center gap-2">
+            {showsRangeFilter && (
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-white/70">
+                <span className="relative inline-flex">
+                  <FloatingSelect
+                    value={range}
+                    placeholder="Select period"
+                    ariaLabel="Filter by period"
+                    hideCheck
+                    autoPanelWidth
+                    options={RANGES.map((r) => ({ value: r.id, label: r.label }))}
+                    onChange={setRange}
+                  />
+                </span>
+              </label>
+            )}
+            {showsExport && (
+              <button
+                type="button"
+                onClick={() => runExport(activeTab)}
+                aria-label="Export as CSV"
+                title="Download the rows on screen as a CSV file"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
+              >
+                <Download className="h-4 w-4" />
+                Export
+              </button>
+            )}
+            {payrollActions?.finalize && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('pos:payroll-finalize'))}
+                aria-label="Finalize this month's payroll"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
+              >
+                <Lock className="h-4 w-4" />
+                Finalize
+              </button>
+            )}
+            {payrollActions?.reopen && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('pos:payroll-reopen'))}
+                aria-label="Re-open this month's payroll"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
+              >
+                <Unlock className="h-4 w-4" />
+                Re-open
+              </button>
+            )}
+            {activeTab === 'kds-settings' && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('pos:kds-settings'))}
+                aria-label="Settings"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
+              >
+                <SettingsGearIcon className="h-4 w-4" />
+              </button>
             )}
             {activeTab === 'categories' && (
               <button
@@ -453,6 +572,53 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                 <Plus className="h-4 w-4" />
                 New Deal
               </button>
+            )}
+            {activeTab === 'attendance' && (
+              <>
+              <div className="relative shrink-0" data-attendance-dropdown>
+                <button
+                  type="button"
+                  onClick={() => setAttendanceMenuOpen((o) => !o)}
+                  aria-haspopup="listbox"
+                  aria-expanded={attendanceMenuOpen}
+                  className="inline-flex w-44 items-center justify-between gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
+                >
+                  {attendanceView === 'roll' ? 'Muster Roll' : `Leave Queue${pendingLeave ? ` (${pendingLeave})` : ''}`}
+                  <ChevronDown className={`h-4 w-4 transition-transform ${attendanceMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {attendanceMenuOpen && (
+                  <div role="listbox" className="absolute right-0 z-50 mt-2 w-44 rounded-lg border border-gray-200 bg-white p-1 shadow-xl">
+                    {([['roll', 'Muster Roll'], ['leave', `Leave Queue${pendingLeave ? ` (${pendingLeave})` : ''}`]] as const).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        role="option"
+                        aria-selected={attendanceView === id}
+                        onClick={() => {
+                          setAttendanceView(id);
+                          setAttendanceMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+                          attendanceView === id ? 'bg-gray-100 font-bold text-black' : 'text-gray-700 hover:bg-gray-50'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {attendanceView === 'leave' && (
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('pos:new-leave-request'))}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
+                >
+                  <Plus className="h-4 w-4" />
+                  New leave request
+                </button>
+              )}
+              </>
             )}
             {activeTab === 'team' && (
               <button
@@ -505,26 +671,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                 Add Transaction
               </button>
             )}
-            {activeTab === 'feedback' && (
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('crm:add-feedback'))}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
-              >
-                <Plus className="h-4 w-4" />
-                Add Feedback
-              </button>
-            )}
-            {activeTab === 'complaints' && (
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('crm:add-complaint'))}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
-              >
-                <Plus className="h-4 w-4" />
-                New Complaint
-              </button>
-            )}
             {activeTab === 'stock-levels' && (
               <button
                 type="button"
@@ -559,37 +705,13 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
         </header>
 
         {/* Content */}
-        <main className={`scrollbar-hide flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${['stock-levels', 'purchase-orders', 'suppliers', 'wastage'].includes(activeTab) ? 'inv-tables ' : ''}${activeTab === 'delivery' ? 'overflow-hidden p-0' : activeTab === 'wastage' ? 'overflow-hidden pl-0 pr-4 py-6' : ['products', 'combos'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-6 pb-4' : 'overflow-y-auto pl-0 pr-4 py-6'}`}>
-          {activeTab === 'overview' ? (
-            <OverviewDashboard range={range} />
-          ) : activeTab === 'analytics' ? (
-            <AnalyticsDashboard range={range} />
-          ) : activeTab === 'notifications' ? (
-            <NotificationsScreen />
-          ) : activeTab === 'rpt-summary' ? (
-            <SummaryReport period={reportPeriod} />
-          ) : activeTab === 'rpt-sales' ? (
-            <SalesReport period={reportPeriod} />
-          ) : activeTab === 'rpt-items' ? (
-            <ItemsReport period={reportPeriod} />
-          ) : activeTab === 'rpt-inventory' ? (
-            <InventoryReport period={reportPeriod} />
-          ) : activeTab === 'rpt-financial' ? (
-            <FinancialReport period={reportPeriod} />
-          ) : activeTab === 'rpt-tax' ? (
-            <TaxReport period={reportPeriod} />
-          ) : activeTab === 'rpt-staff' ? (
-            <StaffReport period={reportPeriod} />
-          ) : activeTab === 'rpt-customer' ? (
-            <CustomersReport period={reportPeriod} />
-          ) : activeTab === 'rpt-discounts' ? (
-            <DiscountsReport period={reportPeriod} />
-          ) : activeTab === 'live-orders' ? (
+        <main className={`scrollbar-hide flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${['stock-levels', 'purchase-orders', 'suppliers', 'payments', 'taxes', 'reconciliation', 'wastage', 'attendance', 'payroll', 'tables', 'reservations'].includes(activeTab) ? 'inv-tables ' : ''}${activeTab === 'delivery' || activeTab === 'kds-settings' ? 'overflow-hidden p-0' : activeTab === 'wastage' ? 'overflow-hidden pl-0 pr-4 py-6' : ['products', 'combos'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-6 pb-4' : 'overflow-y-auto pl-0 pr-4 py-6'}`}>
+          {activeTab === 'live-orders' ? (
             <LiveOrders />
           ) : activeTab === 'held-orders' ? (
-            <HeldOrders />
+            <HeldOrders range={range} />
           ) : activeTab === 'order-history' ? (
-            <OrderHistory />
+            <OrderHistory range={range} />
           ) : activeTab === 'refunds' ? (
             <Refunds />
           ) : activeTab === 'discounts' ? (
@@ -611,30 +733,42 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <Tables />
           ) : activeTab === 'delivery' ? (
             <FleetCommand heightClass="h-full" />
+          ) : activeTab === 'kds-settings' ? (
+            <div className="mr-4 h-full pb-4">
+              <KitchenScreen key="kds-board" />
+            </div>
           ) : activeTab === 'team' ? (
-            <StaffManagement key="team" initialTab="all" />
-          ) : activeTab === 'shifts' ? (
-            <UnifiedShifts key="shifts" />
+            <StaffManagement key="team" initialTab="all" range={range} />
+          ) : activeTab === 'shift-windows' ? (
+            <UnifiedShifts key="shift-windows" />
           ) : activeTab === 'attendance' ? (
-            <StaffManagement key="attendance" initialTab="attendance" />
+            <StaffManagement key="attendance" initialTab="attendance" attView={attendanceView} />
           ) : activeTab === 'payroll' ? (
             <StaffManagement key="payroll" initialTab="payroll" />
           ) : activeTab === 'stock-levels' ? (
-            <StockLevels />
+            <StockLevels range={range} />
           ) : activeTab === 'purchase-orders' ? (
-            <Procurement />
+            <Procurement range={range} />
           ) : activeTab === 'suppliers' ? (
             <Suppliers />
           ) : activeTab === 'wastage' ? (
             <Wastage hideLogButton fillHeight />
+          ) : activeTab === 'payments' ? (
+            <PaymentsCredit />
           ) : activeTab === 'settings' ? (
-            <SettingsScreen section={settingsSection} />
+            <SettingsScreen />
           ) : activeTab === 'integrations' ? (
             <Integrations />
           ) : activeTab === 'audit-log' ? (
-            <AuditLog />
-          ) : activeTab === 'segments' || activeTab === 'customers' || activeTab === 'credit-ledger' || activeTab === 'feedback' || activeTab === 'complaints' ? (
-            <CRMModule key="crm" initialTab={activeTab} />
+            <AuditLog range={range} />
+          ) : activeTab === 'segments' || activeTab === 'customers' || activeTab === 'credit-ledger' ? (
+            <CRMModule key="crm" initialTab={activeTab} range={range} />
+          ) : activeTab === 'taxes' ? (
+            <TaxesScreen />
+          ) : activeTab === 'reconciliation' ? (
+            <ReconciliationScreen />
+          ) : activeTab === 'reservations' ? (
+            <ReservationsTab range={range} />
           ) : null}
         </main>
       </div>

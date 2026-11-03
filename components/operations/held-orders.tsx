@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { getListWindow, type RangeId } from '@/lib/dashboard-filters';
+import { registerExportProvider } from '@/lib/csv-export';
 import {
   ChevronRight,
   Loader2,
@@ -132,7 +134,12 @@ function cancelHeldOrder(order: PosHeldOrder, reason: string) {
     cancelledAt: now,
   };
 
-  setOrders((prev) => [cancelledRecord, ...prev]);
+  // Drop the ticket's kitchen mirror alongside the cancellation: the cancelled
+  // record below is now the only truth about this ticket.
+  setOrders((prev) => [
+    cancelledRecord,
+    ...prev.filter((o) => !(o.onHold === true && o.orderNumber === orderNumber)),
+  ]);
   setHeldOrders((prev) => prev.filter((o) => o.id !== order.id));
   setNotifications((prev) => [
     {
@@ -286,7 +293,7 @@ function HeldRow({
 
 /* --------------------------------- Screen --------------------------------- */
 
-export default function HeldOrders() {
+export default function HeldOrders({ range }: { range?: RangeId }) {
   const held = usePosHeldOrders();
   const [openId, setOpenId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<PosHeldOrder | null>(null);
@@ -299,13 +306,49 @@ export default function HeldOrders() {
     return () => clearInterval(id);
   }, []);
 
-  const sorted = useMemo(
-    () =>
-      [...held].sort(
+  // Oldest-first, scoped to the header's day window when one is set. A hold's
+  // own clock is `heldAt`, falling back to `createdAt` exactly as the sort does.
+  const sorted = useMemo(() => {
+    const period = getListWindow(range);
+    return [...held]
+      .filter((o) => {
+        if (!period) return true;
+        const t = ((o.heldAt as number) || (o.createdAt as number) || 0);
+        return t >= period.start && t <= period.end;
+      })
+      .sort(
         (a, b) =>
           (((a.heldAt as number) || a.createdAt || 0) - ((b.heldAt as number) || b.createdAt || 0)),
-      ),
-    [held],
+      );
+  }, [held, range]);
+
+  // The banner's Export writes the holds the Period window leaves on the board.
+  // `heldSince` prints a clock string, so the file gets the actual held-at
+  // timestamp instead, plus the age in whole minutes the stale flag is judged on.
+  useEffect(
+    () =>
+      registerExportProvider('held-orders', () => ({
+        filename: 'held-orders',
+        headers: ['Invoice', 'Type / Table', 'Held at', 'Age (min)', 'Stale', 'Items', 'Total', 'Held by'],
+        rows: sorted.map((o) => {
+          const at = ((o.heldAt as number) || (o.createdAt as number) || 0);
+          const d = at ? new Date(at) : null;
+          const pad = (n: number) => String(n).padStart(2, '0');
+          return [
+            orderNo(o),
+            orderTypeLabel(o),
+            d
+              ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+              : o.time || '',
+            Math.round(ageOf(o)),
+            ageOf(o) >= AGING_THRESHOLD ? 'Yes' : 'No',
+            (o.orderItems || []).length,
+            o.total || 0,
+            heldBy(o),
+          ];
+        }),
+      })),
+    [sorted],
   );
 
   const staleCount = useMemo(() => sorted.filter((o) => ageOf(o) >= AGING_THRESHOLD).length, [sorted]);
@@ -353,14 +396,13 @@ export default function HeldOrders() {
 
       {sorted.length === 0 ? (
           <div className="flex h-full w-full flex-col items-center justify-center rounded-xl border border-gray-200 bg-white py-16 text-center shadow-sm">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-100">
-              <Pause className="h-5 w-5 fill-gray-900 text-gray-900" aria-hidden />
+            <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-3 mt-2">
+              <Pause className="w-6 h-6 fill-gray-900 text-gray-900" aria-hidden />
             </div>
-            <h3 className="mt-3 text-base font-bold text-gray-900">No held orders yet</h3>
-            <div className="mt-2 max-w-[26rem] text-center text-sm leading-relaxed text-slate-400">
-              <span className="block">Pause table orders and save them as active sessions.</span>
-              <span className="block">Resume anytime to continue billing.</span>
-            </div>
+            <h3 className="text-[16px] font-bold text-slate-900 mb-2">No held orders yet</h3>
+            <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
+              Pause table orders and save them as active sessions.
+            </p>
           </div>
         ) : (
           <div className="scrollbar-hide h-full w-full overflow-y-auto rounded-xl border border-gray-200 bg-white">

@@ -3,7 +3,7 @@ import React from 'react';
 import FleetCommand from '@/components/fleet/fleet-command';
 
 export const metadata: Metadata = {
-  title: 'Rider Fleet Command Center — BistroOS',
+  title: 'Rider Fleet Command Center',
   description: 'Live delivery fleet operations, rider dispatch, and real-time order tracking.',
 };
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
 import type { PosOrder, KitchenStatus } from '@/lib/pos-store';
 
@@ -113,9 +114,8 @@ export const KITCHEN_STAGE_MAP: Record<KitchenStatus, KitchenStageConfig> =
  */
 export function effectiveKitchenStatus(order: PosOrder): KitchenStatus {
   if (order.kitchenStatus) return order.kitchenStatus;
-  if (order.status === 'PAID') return 'closed';
-  const active: KitchenStatus[] = ['new', 'kitchen', 'preparing', 'ready', 'served'];
-  return active[order.orderNumber % active.length];
+  if (order.status === 'CANCELLED') return 'closed';
+  return 'new';
 }
 
 /** Elapsed-time urgency: green < 10 min, amber 10–20 min, red > 20 min. */
@@ -217,7 +217,7 @@ export function FilterSelect({
   onChange,
   options,
   hideLabel = false,
-  selectClassName = 'py-1.5',
+  selectClassName = '',
 }: {
   label: string;
   value: string;
@@ -226,28 +226,51 @@ export function FilterSelect({
   hideLabel?: boolean;
   selectClassName?: string;
 }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [open]);
+
+  const current = options.find((o) => o.value === value);
   return (
-    <label className="relative flex items-center">
-      {!hideLabel && (
-        <span className="pointer-events-none absolute left-3 text-xs font-semibold text-gray-400">
-          {label}:
-        </span>
-      )}
-      <select
+    <div className={`relative ${selectClassName}`} ref={ref}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
         aria-label={label}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className={`cursor-pointer appearance-none rounded-lg border border-gray-300 bg-white pl-3 pr-9 text-sm font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-black/10 ${selectClassName}`}
-        style={hideLabel ? undefined : { paddingLeft: `${label.length * 0.55 + 1.5}rem` }}
+        aria-expanded={open}
+        className="relative w-full min-w-0 appearance-none rounded-lg border border-gray-200 bg-white py-[8px] pl-3 pr-9 text-left text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
       >
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-      <ChevronDown className="pointer-events-none absolute right-3 h-4 w-4 text-gray-500" />
-    </label>
+        {hideLabel ? current?.label ?? value : `${label}: ${current?.label ?? value}`}
+        <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+      </button>
+      {open && (
+        <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-60 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg [&::-webkit-scrollbar]:hidden">
+          {options.map((o) => (
+            <button
+              key={o.value}
+              type="button"
+              onClick={() => {
+                onChange(o.value);
+                setOpen(false);
+              }}
+              className={`block w-full px-3 py-2 text-left text-sm hover:bg-gray-100 ${
+                o.value === value ? 'font-semibold text-gray-900' : 'text-gray-700'
+              }`}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -283,7 +306,7 @@ export function SearchInput({
 export function ResultCount({ shown, total, noun }: { shown: number; total: number; noun: string }) {
   return (
     <span className="text-xs font-semibold text-gray-500">
-      {shown === total ? `${total} ${noun}` : `${shown} of ${total} ${noun}`}
+      Showing {shown} of {total} {noun}
     </span>
   );
 }

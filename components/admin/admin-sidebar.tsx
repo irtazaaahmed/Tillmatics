@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useBrand } from '@/lib/brand-store';
 import { ChevronRight, LogOut, Menu, PanelLeftClose, MonitorPlay } from 'lucide-react';
 
 /**
@@ -98,6 +99,7 @@ export default function AdminSidebar({
   brandTagline = 'Admin Panel',
   logoSrc = 'https://hebbkx1anhila5yf.public.blob.vercel-storage.com/bro%20food-Z54jrvSE0fhornpxQzk0i44T0f7s9a.png',
 }: AdminSidebarProps) {
+  const brand = useBrand();
   const reducedMotion = usePrefersReducedMotion();
   const [flyoutFor, setFlyoutFor] = useState<string | null>(null);
   // `anchor` is the trigger's viewport rect; `flyoutPos` is the final,
@@ -176,7 +178,7 @@ export default function AdminSidebar({
           aria-label={collapsed && !opts.child ? item.label : undefined}
           className={`${baseItemClasses} relative ${opts.child ? 'py-2 text-sm' : ''} ${
             isActive
-              ? 'bg-white/[0.10] text-white'
+              ? 'bg-white/20 text-white backdrop-blur-md'
               : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
           } ${collapsed && !opts.child ? 'justify-center px-0' : ''}`}
         >
@@ -264,7 +266,7 @@ export default function AdminSidebar({
                       aria-current={childActive ? 'page' : undefined}
                       className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70 ${
                         childActive
-                          ? 'bg-white/[0.10] text-white'
+                          ? 'bg-white/20 text-white backdrop-blur-md'
                           : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
                       }`}
                     >
@@ -295,7 +297,7 @@ export default function AdminSidebar({
         {!collapsed && (
       <div className="ml-3 leading-tight">
         <p className="text-sm font-bold tracking-tight">{brandName}</p>
-        <p className="text-[11px] text-white/40">Brothers Food</p>
+        <p className="text-[11px] text-white/40">{brand.name}</p>
       </div>
         )}
         <button

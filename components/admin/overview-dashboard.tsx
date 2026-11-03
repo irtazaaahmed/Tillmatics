@@ -65,10 +65,11 @@ import { CHART_SERIES } from '@/components/reports/chart-ui';
 import { relativeTime } from '@/lib/pos-analytics';
 import { reverseSaleDeduction, useInventoryItems } from '@/lib/inventory-store';
 import { actorName } from '@/lib/session-store';
-import { useCustomers, useFeedback, useComplaints } from '@/lib/crm-store';
+import { useBrand } from '@/lib/brand-store';
+import { useCustomers } from '@/lib/crm-store';
 import { StatCard } from '@/components/reports/report-ui';
 import { type RangeId } from '@/lib/dashboard-filters';
-import {
+import { getCurrency,
   usePosOrders,
   usePosNotifications,
   usePosHeldOrders,
@@ -92,15 +93,15 @@ const DAY_MS = 86_400_000;
 const currency = (n: number) => {
   const abs = Math.abs(n);
   const sign = n < 0 ? '-' : '';
-  const compact = (v: number, s: string) => `Rs ${sign}${v.toFixed(1).replace(/\.0$/, '')}${s}`;
+  const compact = (v: number, s: string) => `${getCurrency().symbol} ${sign}${v.toFixed(1).replace(/\.0$/, '')}${s}`;
   if (abs >= 1e9) return compact(abs / 1e9, 'B');
   if (abs >= 1e6) return compact(abs / 1e6, 'M');
   if (abs >= 1e3) return compact(abs / 1e3, 'K');
-  return `Rs ${sign}${abs.toLocaleString('en-PK', { maximumFractionDigits: 0 })}`;
+  return `${getCurrency().symbol} ${sign}${abs.toLocaleString('en-PK', { maximumFractionDigits: 0 })}`;
 };
 
 const money = (n: number) =>
-  `Rs ${n < 0 ? '-' : ''}${Math.abs(n).toLocaleString('en-PK', { maximumFractionDigits: 0 })}`;
+  `${getCurrency().symbol} ${n < 0 ? '-' : ''}${Math.abs(n).toLocaleString('en-PK', { maximumFractionDigits: 0 })}`;
 
 const orderTime = (o: PosOrder): number =>
   typeof o.createdAt === 'number' && o.createdAt > 0 ? o.createdAt : Date.parse(o.timestamp) || 0;
@@ -359,8 +360,6 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
   const tables = usePosTables();
   const inventoryItems = useInventoryItems();
   const customers = useCustomers();
-  const complaints = useComplaints();
-  const feedback = useFeedback();
 
   // 30s auto-refresh cycle synced with the terminal heartbeat.
   useEffect(() => {
@@ -768,29 +767,16 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
     [inventoryItems],
   );
 
-  // Customers — CRM roll-up, top spenders and service pressure.
+  // Customers — CRM roll-up, top spenders.
   const crmBoard = useMemo(() => {
-    const rated = feedback.filter((f) => f.rating > 0);
-    const avgRating = rated.length ? rated.reduce((s, f) => s + f.rating, 0) / rated.length : 0;
-    const openComplaints = complaints.filter((c) => {
-      const s = (c.status || '').toLowerCase();
-      return s !== 'resolved' && s !== 'closed';
-    });
-    const critical = openComplaints.filter(
-      (c) => c.priority === 'Critical' || c.priority === 'High',
-    ).length;
     return {
       total: customers.length,
       active: customers.filter((c) => c.status === 'Active').length,
       vip: customers.filter((c) => c.segment === 'VIP').length,
       spend: customers.reduce((s, c) => s + (c.totalSpent || 0), 0),
-      avgRating,
-      openComplaints: openComplaints.length,
-      critical,
-      tone: critical > 0 ? 'red' : openComplaints.length > 0 ? 'amber' : 'green',
       top: [...customers].sort((a, b) => (b.totalSpent || 0) - (a.totalSpent || 0)).slice(0, 4),
     };
-  }, [customers, feedback, complaints]);
+  }, [customers]);
 
   /* --------------------------- Order actions ----------------------------- */
 
@@ -1408,12 +1394,6 @@ export default function OverviewDashboard(_props: { range?: RangeId }) {
           <div className="grid grid-cols-2 gap-2.5">
             <MiniStat label="Customers" value={crmBoard.total.toLocaleString()} />
             <MiniStat label="VIP" value={String(crmBoard.vip)} tone="green" />
-            <MiniStat
-              label="Avg rating"
-              value={crmBoard.avgRating ? crmBoard.avgRating.toFixed(1) : '—'}
-              tone="amber"
-            />
-            <MiniStat label="Open issues" value={String(crmBoard.openComplaints)} tone={crmBoard.tone} />
           </div>
           <div className="mt-4 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-medium text-gray-500">
@@ -1799,6 +1779,7 @@ function TerminalDrawer({
 }
 
 function ReceiptModal({ order, onClose, onPrint }: { order: PosOrder; onClose: () => void; onPrint: () => void }) {
+  const brand = useBrand();
   return (
     <Overlay onClose={onClose}>
       <div className="flex max-h-[80vh] w-[22rem] flex-col rounded-xl bg-white shadow-xl">
@@ -1812,8 +1793,8 @@ function ReceiptModal({ order, onClose, onPrint }: { order: PosOrder; onClose: (
           </button>
         </div>
         <div className="flex-1 overflow-y-auto p-5">
-          <p className="text-center text-sm font-bold text-gray-900">BROTHERS FOOD</p>
-          <p className="mb-3 text-center text-[11px] text-gray-400">Halal · Affordable · Quality</p>
+          <p className="text-center text-sm font-bold text-gray-900">{brand.name.toUpperCase()}</p>
+          <p className="mb-3 text-center text-[11px] text-gray-400">{brand.tagline}</p>
           <div className="mb-3 flex justify-between text-[11px] text-gray-500">
             <span>{TYPE_LABEL[order.orderType]} · Token #{order.tokenNumber}</span>
             <span>{new Date(orderTime(order)).toLocaleString([], { hour: '2-digit', minute: '2-digit' })}</span>
