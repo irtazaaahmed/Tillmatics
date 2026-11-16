@@ -1,10 +1,30 @@
-import { CompletedOrder } from '@/types/cashier';
+import type { CompletedOrder } from '@/types/cashier';
 import { getCurrency } from '@/lib/pos-store';
 
-export interface OrderActionResult {
+export interface ActionableOrder {
+  id?: string;
+  orderNumber: string | number;
+  total: number;
+  status: CompletedOrder['status'];
+  amountReceived?: number;
+  cash?: number;
+  online?: number;
+  card?: number;
+  credit?: number;
+  reversalAmount?: number;
+  reversalStatus?: 'NONE' | 'PARTIAL' | 'FULL';
+  reversedAt?: Date | number;
+  reversedBy?: string;
+  refundAmount?: number;
+  refundStatus?: 'NONE' | 'PARTIAL' | 'FULL';
+  refundedAt?: Date | number;
+  refundedBy?: string;
+}
+
+export interface OrderActionResult<T extends ActionableOrder = ActionableOrder> {
   success: boolean;
   message: string;
-  updatedOrder?: CompletedOrder;
+  updatedOrder?: T;
 }
 
 /**
@@ -12,12 +32,12 @@ export interface OrderActionResult {
  * For PARTIAL orders: can do partial or full reversal
  * Records reversedAt and reversedBy for audit trail
  */
-export function reverseOrder(
-  order: CompletedOrder,
+export function reverseOrder<T extends ActionableOrder>(
+  order: T,
   cashierId: string,
   reversalType: 'PARTIAL' | 'FULL' = 'FULL',
   partialAmount?: number
-): OrderActionResult {
+): OrderActionResult<T> {
   // VALIDATION: Check if order can be reversed. CANCELLED is included: a ticket
   // cancelled from the over-time alert is parked in Order History until the
   // cashier settles it one way or the other (Reverse or Refund).
@@ -39,7 +59,7 @@ export function reverseOrder(
 
   // Calculate reversed amount based on reversal type
   let reversalAmount = 0;
-  let newStatus = order.status;
+  let newStatus: CompletedOrder['status'] = order.status;
   
   if (reversalType === 'FULL') {
     // Full reversal: reverse all paid amount
@@ -58,7 +78,7 @@ export function reverseOrder(
   }
 
   // Create updated order with audit trail
-  const updatedOrder: CompletedOrder = {
+  const updatedOrder = {
     ...order,
     status: newStatus,
     reversalAmount: reversalAmount,
@@ -68,7 +88,7 @@ export function reverseOrder(
     // For FULL reversal: clear credit balance
     // For PARTIAL reversal: keep credit balance unchanged (as per spec)
     credit: reversalType === 'FULL' ? 0 : creditBalance,
-  };
+  } as T;
 
   return {
     success: true,
@@ -82,12 +102,12 @@ export function reverseOrder(
  * For PARTIAL orders: can do partial or full refund
  * Records refundedAt, refundedBy, and refundAmount for audit trail
  */
-export function refundOrder(
-  order: CompletedOrder,
+export function refundOrder<T extends ActionableOrder>(
+  order: T,
   cashierId: string,
   refundType: 'PARTIAL' | 'FULL' = 'FULL',
   partialAmount?: number
-): OrderActionResult {
+): OrderActionResult<T> {
   // VALIDATION: Check if order can be refunded
   if (order.status !== 'PAID' && order.status !== 'PARTIAL' && order.status !== 'CANCELLED') {
     return {
@@ -110,7 +130,7 @@ export function refundOrder(
 
   // Calculate refund amount based on refund type
   let refundAmount = 0;
-  let newStatus = order.status;
+  let newStatus: CompletedOrder['status'] = order.status;
   
   if (refundType === 'FULL') {
     // Full refund: refund all paid amount
@@ -127,7 +147,7 @@ export function refundOrder(
   }
 
   // Create updated order with audit trail
-  const updatedOrder: CompletedOrder = {
+  const updatedOrder = {
     ...order,
     status: newStatus,
     refundAmount: refundAmount,
@@ -137,7 +157,7 @@ export function refundOrder(
     // For FULL refund: clear credit balance
     // For PARTIAL refund: keep credit balance unchanged (as per spec)
     credit: refundType === 'FULL' ? 0 : creditBalance,
-  };
+  } as T;
 
   return {
     success: true,
@@ -150,7 +170,7 @@ export function refundOrder(
  * Check if an order can be reversed
  * Allows UNPAID, PARTIAL, and PAID orders
  */
-export function canReverseOrder(order: CompletedOrder): boolean {
+export function canReverseOrder(order: ActionableOrder): boolean {
   return (
     order.status === 'UNPAID' ||
     order.status === 'PARTIAL' ||
@@ -163,14 +183,14 @@ export function canReverseOrder(order: CompletedOrder): boolean {
  * Check if an order can be refunded
  * Allows both PAID and PARTIAL orders
  */
-export function canRefundOrder(order: CompletedOrder): boolean {
+export function canRefundOrder(order: ActionableOrder): boolean {
   return order.status === 'PAID' || order.status === 'PARTIAL' || order.status === 'CANCELLED';
 }
 
 /**
  * Get reversal reason from audit trail
  */
-export function getReversalInfo(order: CompletedOrder): string {
+export function getReversalInfo(order: ActionableOrder): string {
   if (!order.reversedAt || !order.reversedBy) {
     return 'Not reversed';
   }
@@ -180,7 +200,7 @@ export function getReversalInfo(order: CompletedOrder): string {
 /**
  * Get refund reason from audit trail
  */
-export function getRefundInfo(order: CompletedOrder): string {
+export function getRefundInfo(order: ActionableOrder): string {
   if (!order.refundedAt || !order.refundedBy) {
     return 'Not refunded';
   }

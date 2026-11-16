@@ -18,8 +18,10 @@
  */
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
+import { resolve as tsAliasResolve } from '../__tests__/ts-alias-loader.mjs';
 
+registerHooks({ resolve: tsAliasResolve });
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
 
@@ -59,7 +61,7 @@ function loadStore(storage) {
   // loadState() is guarded by `typeof window === 'undefined'`, so the browser
   // check has to pass as well as the storage existing.
   globalThis.localStorage = storage;
-  globalThis.window = { localStorage: storage };
+  globalThis.window = { localStorage: storage, addEventListener: () => {}, removeEventListener: () => {} };
   delete require.cache[require.resolve(TMP)];
   return require(TMP);
 }
@@ -108,7 +110,12 @@ try {
   check('real credit rows survive', creditFor.includes(900), `got: ${creditFor}`);
   check('demo-linked feedback / complaints are purged', !feedbackFor.includes(5) && !complaintsFor.includes(100), `feedback: ${feedbackFor} complaints: ${complaintsFor}`);
   check('real feedback / complaints survive', feedbackFor.includes(900) && complaintsFor.includes(900), `feedback: ${feedbackFor} complaints: ${complaintsFor}`);
-  check('segments are untouched by the purge', store.getSegments().length === 1);
+  const segments = store.getSegments();
+  check(
+    'existing segments survive and missing built-ins are appended',
+    segments.some((s) => s.id === 1 && s.name === 'VIP') &&
+      ['Lost', 'At Risk', 'New'].every((name) => segments.some((s) => s.name === name)),
+  );
 
   const after = storage.dump();
   const persisted = JSON.parse(after[KEY]);

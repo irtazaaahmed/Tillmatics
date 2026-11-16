@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer } = module.require('electron');
 
 /**
  * The only surface the renderer gets. It mirrors `PosDesktopBridge` in

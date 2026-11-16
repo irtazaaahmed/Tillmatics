@@ -13,10 +13,12 @@
  */
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { resolve as tsAliasResolve } from '../__tests__/ts-alias-loader.mjs';
 
+registerHooks({ resolve: tsAliasResolve });
 const require = createRequire(import.meta.url);
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');

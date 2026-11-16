@@ -5,7 +5,11 @@ import { findCustomerByPhone } from '@/lib/crm-store';
 import { getCurrency } from '@/lib/pos-store';
 
 interface ReceiptPaymentDisplayProps {
-  order: CompletedOrder | null;
+  order: (CompletedOrder & {
+    originalCredit?: number;
+    paidCredit?: number;
+    dineInPhone?: string;
+  }) | null;
 }
 
 /**
@@ -80,15 +84,15 @@ export const ReceiptPaymentDisplay: React.FC<ReceiptPaymentDisplayProps> = ({ or
   };
 
   // Check if this order has an active credit (udhaar) component or was settled from credit
-  const rawCredit = Number((order as any).credit ?? (order as any).creditAmount ?? (summary.paymentStatus === 'PARTIAL' ? summary.creditAmount : 0));
-  const originalCredit = Number((order as any).originalCredit ?? 0);
-  const paidCredit = Number((order as any).paidCredit ?? 0);
+  const rawCredit = Number(order.credit ?? order.creditAmount ?? (summary.paymentStatus === 'PARTIAL' ? summary.creditAmount : 0));
+  const originalCredit = Number(order.originalCredit ?? 0);
+  const paidCredit = Number(order.paidCredit ?? 0);
 
   const orderPhone =
     order.customerPhone ||
-    (order as any).dineInPhone ||
-    (order as any).deliveryPhone ||
-    (order as any).takeawayPhone;
+    order.dineInPhone ||
+    order.deliveryPhone ||
+    order.takeawayPhone;
   const cust = orderPhone ? findCustomerByPhone(orderPhone) : undefined;
 
   const isCreditOrder = (rawCredit > 0 || originalCredit > 0 || paidCredit > 0) && summary.adjustmentKind === 'NONE';

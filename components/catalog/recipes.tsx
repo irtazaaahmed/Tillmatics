@@ -31,6 +31,8 @@ const rs = (n: number) =>
 const UNIT_MAP: Record<ItemUnit, { recipeUnit: string; divisor: number; step: number }> = {
   kg: { recipeUnit: 'g', divisor: 1000, step: 10 },
   ltr: { recipeUnit: 'ml', divisor: 1000, step: 10 },
+  L: { recipeUnit: 'ml', divisor: 1000, step: 10 },
+  other: { recipeUnit: 'other', divisor: 1, step: 1 },
   g: { recipeUnit: 'g', divisor: 1, step: 10 },
   ml: { recipeUnit: 'ml', divisor: 1, step: 10 },
   pcs: { recipeUnit: 'pcs', divisor: 1, step: 1 },

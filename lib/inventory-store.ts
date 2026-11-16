@@ -355,15 +355,39 @@ export interface DeliveryAttempt {
   createdAt: string;
 }
 
-export type ExpenseCategory =
-  | 'Rent'
-  | 'Utilities'
-  | 'Supplies'
-  | 'Maintenance'
-  | 'Marketing'
-  | 'Payroll'
-  | 'Insurance'
-  | 'Other';
+/**
+ * Pickable expense categories: the finance list first, then the eight this store has
+ * always accepted so rows written before this change — and the `Payroll` line each payroll
+ * run posts — keep working. Any other string is legal, because a custom category becomes a
+ * selectable one the moment a line uses it; that is why no new store field is needed for one.
+ */
+export const EXPENSE_CATEGORIES = [
+  'Electricity Bills',
+  'Gas Bills',
+  'Water Bills',
+  'Internet Bills',
+  'Rent',
+  'Maintenance and Repairs',
+  'Cleaning Supplies',
+  'Transportation',
+  'Fuel',
+  'Packaging',
+  'Marketing and Advertising',
+  'Office Supplies',
+  'Equipment',
+  'Staff Welfare',
+  'Government Fees and Taxes',
+  'Miscellaneous Expenses',
+  'Utilities',
+  'Supplies',
+  'Maintenance',
+  'Marketing',
+  'Payroll',
+  'Insurance',
+  'Other',
+] as const;
+
+export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number] | (string & {});
 
 /** Payment status. Non-paid, supplier-linked expenses add to that supplier's outstanding. */
 export type ExpenseStatus = 'Paid' | 'Pending' | 'Overdue';

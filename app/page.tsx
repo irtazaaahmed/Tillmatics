@@ -2,10 +2,12 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import Image from 'next/image';
-import CashierScreen from '@/components/cashier/cashier-screen';
+import dynamic from 'next/dynamic';
 import { useBrand } from '@/lib/brand-store';
-import AdminPanel from '@/components/admin/admin-panel';
 import OverdueAlertWatcher from '@/components/admin/overdue-alert-watcher';
+
+const CashierScreen = dynamic(() => import('@/components/cashier/cashier-screen'), { ssr: false });
+const AdminPanel = dynamic(() => import('@/components/admin/admin-panel'), { ssr: false });
 import type { RoleKey, StaffMember } from '@/components/staff/staff-data';
 import { getStaffSnapshot } from '@/lib/staff-store';
 import { signIn, signOut } from '@/lib/session-store';
@@ -65,15 +67,12 @@ export default function POSLogin() {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    if (!navigator.onLine) {
-      setIsOnline(false);
-      setError('No internet connection. Please check your network.');
-      setErrorType('no_internet');
-    }
+    const offlineTimer = navigator.onLine ? null : window.setTimeout(handleOffline, 0);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      if (offlineTimer !== null) window.clearTimeout(offlineTimer);
     };
   }, []);
 
@@ -81,13 +80,15 @@ export default function POSLogin() {
   useEffect(() => {
     if (isLocked && lockoutTime > 0) {
       lockoutTimerRef.current = setTimeout(() => {
-        setLockoutTime((t) => t - 1);
+        const nextLockoutTime = lockoutTime - 1;
+        setLockoutTime(nextLockoutTime);
+        if (nextLockoutTime === 0) {
+          setIsLocked(false);
+          setLoginAttempts(0);
+          setError('');
+          setErrorType(null);
+        }
       }, 1000);
-    } else if (lockoutTime === 0 && isLocked) {
-      setIsLocked(false);
-      setLoginAttempts(0);
-      setError('');
-      setErrorType(null);
     }
     return () => {
       if (lockoutTimerRef.current) clearTimeout(lockoutTimerRef.current);
@@ -203,7 +204,8 @@ export default function POSLogin() {
   // Auto-login when PIN is complete and matches a saved staff credential
   useEffect(() => {
     if (pin.length === 6 && selectedRole && !isLoading && findStaffFor(selectedRole, pin)) {
-      handleLogin();
+      const loginTimer = window.setTimeout(() => void handleLogin(), 0);
+      return () => window.clearTimeout(loginTimer);
     }
   }, [pin, selectedRole]);
 
@@ -271,7 +273,7 @@ export default function POSLogin() {
             {/* Cashier */}
             <div className="flex flex-col items-center gap-3">
               <Image
-                src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/cashier-JWeqePOyp3nB4jPc5bRec3BCqGz41L.png"
+                src="/icons/role-cashier.png"
                 alt="Cashier"
                 width={48}
                 height={48}
@@ -291,7 +293,7 @@ export default function POSLogin() {
             {/* Manager */}
             <div className="flex flex-col items-center gap-3">
               <Image
-                src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/manager-TbNrSuIqoRAdH6K9DAgXxmMaozQs8i.png"
+                src="/icons/role-manager.png"
                 alt="Manager"
                 width={48}
                 height={48}
@@ -311,7 +313,7 @@ export default function POSLogin() {
             {/* Admin */}
             <div className="flex flex-col items-center gap-3">
               <Image
-                src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/admin-0eWEUzOUAeupOTNJh62XrGwoNz3ZTC.png"
+                src="/icons/role-admin.png"
                 alt="Admin"
                 width={48}
                 height={48}

@@ -106,6 +106,8 @@ export interface FleetMapProps {
   onSelectRider: (id: number) => void
   onSelectOrder: (id: number) => void
   onForceClockOut: (id: number) => void
+  /** Dashboard embeds hide the popup actions; the Delivery tab keeps them. */
+  readOnly?: boolean
 }
 
 export default function FleetMap({
@@ -119,6 +121,7 @@ export default function FleetMap({
   onSelectRider,
   onSelectOrder,
   onForceClockOut,
+  readOnly = false,
 }: FleetMapProps) {
   const activeRiders = useMemo(() => riders.filter((r) => r.lat !== null && r.lng !== null), [riders])
   const routes = useMemo(
@@ -209,15 +212,19 @@ export default function FleetMap({
                   <a href={`tel:${r.phone}`} className="fleet-pop-btn">
                     <Phone size={12} /> Call
                   </a>
-                  <button className="fleet-pop-btn" onClick={() => onSelectRider(r.id)}>
-                    <MessageSquare size={12} /> Msg
-                  </button>
-                  <button className="fleet-pop-btn" onClick={() => onSelectRider(r.id)}>
-                    <Eye size={12} /> Profile
-                  </button>
-                  <button className="fleet-pop-btn fleet-pop-btn-danger" onClick={() => onForceClockOut(r.id)}>
-                    <LogOut size={12} /> Clock Out
-                  </button>
+                  {!readOnly && (
+                    <>
+                      <button className="fleet-pop-btn" onClick={() => onSelectRider(r.id)}>
+                        <MessageSquare size={12} /> Msg
+                      </button>
+                      <button className="fleet-pop-btn" onClick={() => onSelectRider(r.id)}>
+                        <Eye size={12} /> Profile
+                      </button>
+                      <button className="fleet-pop-btn fleet-pop-btn-danger" onClick={() => onForceClockOut(r.id)}>
+                        <LogOut size={12} /> Clock Out
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             </Popup>
@@ -234,9 +241,11 @@ export default function FleetMap({
                 <div style={{ fontSize: 11, color: "#6b7280" }}>{o.customerAddress}</div>
                 <div style={{ fontSize: 12, fontWeight: 700, marginTop: 2 }}>${o.total.toFixed(2)}</div>
                 <div style={{ fontSize: 10, color: "#6b7280", marginTop: 2 }}>{o.status}</div>
-                <button className="fleet-pop-btn" style={{ marginTop: 6 }} onClick={() => onSelectOrder(o.id)}>
-                  <Eye size={12} /> View
-                </button>
+                {!readOnly && (
+                  <button className="fleet-pop-btn" style={{ marginTop: 6 }} onClick={() => onSelectOrder(o.id)}>
+                    <Eye size={12} /> View
+                  </button>
+                )}
               </div>
             </Popup>
           </Marker>

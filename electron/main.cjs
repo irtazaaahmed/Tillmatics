@@ -15,12 +15,12 @@
  * `localStorage`, which is keyed by ORIGIN — a `file://` origin would open an empty till.
  */
 
-const { app, BrowserWindow, ipcMain, session } = require('electron');
-const { createServer } = require('node:http');
+const { app, BrowserWindow, ipcMain, session, dialog, nativeImage } = module.require('electron');
+const { createServer } = module.require('node:http');
 const {
   createReadStream, existsSync, unlinkSync, writeFileSync, mkdirSync, appendFileSync, promises: fsp,
-} = require('node:fs');
-const { extname, join, normalize, sep } = require('node:path');
+} = module.require('node:fs');
+const { extname, join, normalize, sep } = module.require('node:path');
 
 const DEV_URL = process.argv.find((a) => /^https?:\/\//.test(a));
 const OUT_DIR = join(__dirname, '..', 'out');
@@ -44,10 +44,19 @@ const TYPES = {
   '.woff2': 'font/woff2',
 };
 
+const STATIC_PORT = 3210;
+const STATIC_ORIGIN = `http://127.0.0.1:${STATIC_PORT}`;
+const SHELL_MARKER = 'restaurant-pos-erp-static-shell';
+
 /** Serves the static export, resolving `/x` to `x.html` the way Next's export expects. */
 async function startStaticServer() {
   const server = createServer(async (req, res) => {
     const url = decodeURIComponent((req.url || '/').split('?')[0]);
+    if (url === '/__pos_shell__') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+      res.end(SHELL_MARKER);
+      return;
+    }
     const rel = url === '/' ? 'index.html' : url.replace(/^\/+/, '');
     const target = normalize(join(OUT_DIR, rel));
     if (target !== OUT_DIR && !target.startsWith(OUT_DIR + sep)) {
@@ -55,11 +64,18 @@ async function startStaticServer() {
       res.end('Outside the bundle');
       return;
     }
+    const cacheControl = url.startsWith('/_next/static/') || url.startsWith('/fonts/')
+      ? 'public, max-age=31536000, immutable'
+      : 'no-cache';
     for (const file of [target, `${target}.html`, join(target, 'index.html')]) {
       try {
         const stat = await fsp.stat(file);
         if (!stat.isFile()) continue;
-        res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream', 'content-length': stat.size });
+        res.writeHead(200, {
+          'content-type': TYPES[extname(file)] || 'application/octet-stream',
+          'content-length': stat.size,
+          'cache-control': cacheControl,
+        });
         createReadStream(file).pipe(res);
         return;
       } catch {
@@ -69,8 +85,31 @@ async function startStaticServer() {
     res.writeHead(404, { 'content-type': 'text/plain' });
     res.end('Not found');
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return `http://127.0.0.1:${server.address().port}`;
+  // localStorage is origin-keyed: a stable port keeps the same till data across launches.
+  await new Promise((resolve, reject) => {
+    const onError = async (error) => {
+      if (error.code === 'EADDRINUSE') {
+        try {
+          const response = await fetch(`${STATIC_ORIGIN}/__pos_shell__`, { cache: 'no-store' });
+          if ((await response.text()) === SHELL_MARKER) {
+            resolve();
+            return;
+          }
+        } catch {
+          /* the conflicting process is not another POS shell */
+        }
+        reject(new Error(`Port ${STATIC_PORT} is already used by another application`));
+        return;
+      }
+      reject(error);
+    };
+    server.once('error', onError);
+    server.listen(STATIC_PORT, '127.0.0.1', () => {
+      server.removeListener('error', onError);
+      resolve();
+    });
+  });
+  return STATIC_ORIGIN;
 }
 
 /* --------------------------------- Printing -------------------------------- */
@@ -152,6 +191,7 @@ function printOnce({ html, title, printerName }) {
       settled = true;
       clearTimeout(watchdog);
       wc.removeListener('did-finish-load', onLoad);
+      wc.removeListener('did-fail-load', onFail);
       try {
         unlinkSync(file);
       } catch {
@@ -190,7 +230,8 @@ function printOnce({ html, title, printerName }) {
         }
       }, 250);
     };
-    wc.once('did-fail-load', (_e, code, desc) => cleanup({ ok: false, error: `${desc} (${code})` }));
+    const onFail = (_e, code, desc) => cleanup({ ok: false, error: `${desc} (${code})` });
+    wc.once('did-fail-load', onFail);
     wc.on('did-finish-load', onLoad);
     try {
       writeFileSync(file, html, 'utf8');
@@ -279,7 +320,7 @@ async function sendRawBytes(printerName, bytes, title) {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   const script = join(dir, `send-${Date.now()}.ps1`);
   writeFileSync(script, RAW_SENDER, 'utf8');
-  const { spawn } = require('node:child_process');
+  const { spawn } = module.require('node:child_process');
   return new Promise((resolve) => {
     const child = spawn(
       'powershell.exe',
@@ -354,9 +395,29 @@ async function printAsImage(html, widthMm, printerName, title) {
   }
   try {
     await new Promise((resolve, reject) => {
-      wc.once('did-fail-load', (_e, code, desc) => reject(new Error(`${desc} (${code})`)));
-      wc.once('did-finish-load', resolve);
-      wc.loadFile(file);
+      const cleanup = () => {
+        wc.removeListener('did-fail-load', onFail);
+        wc.removeListener('did-finish-load', onLoad);
+      };
+      const onFail = (_e, code, desc) => {
+        cleanup();
+        reject(new Error(`${desc} (${code})`));
+      };
+      const onLoad = () => {
+        cleanup();
+        resolve();
+      };
+      wc.once('did-fail-load', onFail);
+      wc.once('did-finish-load', onLoad);
+      try {
+        wc.loadFile(file).catch((error) => {
+          cleanup();
+          reject(error);
+        });
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
     });
     // The logo, FBR mark and QR are hosted images: capture before they decode and the
     // ticket prints with holes in it. `document.fonts.ready` is in the same wait, because
@@ -454,7 +515,7 @@ async function createMainWindow() {
     height: 768,
     show: false,
     autoHideMenuBar: true,
-    title: 'Restaurant POS ERP',
+    title: '',
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -463,6 +524,13 @@ async function createMainWindow() {
     },
   });
   win.setMenu(null);
+  // Windows draws the exe's embedded icon unless the window owns one, and an empty
+  // NativeImage is ignored — a fully transparent bitmap is what actually paints nothing.
+  win.setIcon(nativeImage.createFromBitmap(Buffer.alloc(16 * 16 * 4), { width: 16, height: 16 }));
+  // The document's own <title> repaints the native title bar on load and on every route
+  // change, so refusing the update is what keeps the bar empty rather than the option above.
+  win.on('page-title-updated', (event) => event.preventDefault());
+  win.setTitle('');
   win.once('ready-to-show', () => {
     win.maximize();
     win.show();
@@ -484,6 +552,9 @@ app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) void createMainWindow();
   });
+}).catch((error) => {
+  dialog.showErrorBox('Restaurant POS ERP could not start', error instanceof Error ? error.message : String(error));
+  app.quit();
 });
 
 app.on('window-all-closed', () => {

@@ -70,7 +70,7 @@ import {
   type SegmentRule,
   type SegmentDefType,
 } from '@/lib/crm-store';
-import { getCurrency, usePosOrdersState, setOrders as setPosOrders, getOrders, type PosOrder } from '@/lib/pos-store';
+import { getCurrency, usePosOrders, setOrders as setPosOrders, getOrders, type PosOrder } from '@/lib/pos-store';
 import { actorName } from '@/lib/session-store';
 
 const TODAY = '2026-08-09';
@@ -227,6 +227,7 @@ function Button({
   type = 'button',
   className = '',
   disabled,
+  title,
 }: {
   children: React.ReactNode;
   onClick?: () => void;
@@ -235,6 +236,7 @@ function Button({
   type?: 'button' | 'submit';
   className?: string;
   disabled?: boolean;
+  title?: string;
 }) {
   const variants: Record<string, string> = {
     primary: 'bg-gray-900 text-white hover:bg-gray-800',
@@ -249,6 +251,7 @@ function Button({
       type={type}
       onClick={onClick}
       disabled={disabled}
+      title={title}
       className={cn('inline-flex items-center justify-center gap-1.5 rounded-xl font-bold transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50', variants[variant], sizes[size], className)}
     >
       {children}
@@ -495,7 +498,11 @@ type SubTabId = (typeof SUB_TABS)[number]['id'];
 
 export default function CRMModule({ initialTab = 'customers', range }: { initialTab?: SubTabId; range?: RangeId }) {
   const [activeTab, setActiveTab] = useState<SubTabId>(initialTab);
-  useEffect(() => setActiveTab(initialTab), [initialTab]);
+  const [prevInitialTab, setPrevInitialTab] = useState(initialTab);
+  if (initialTab !== prevInitialTab) {
+    setPrevInitialTab(initialTab);
+    setActiveTab(initialTab);
+  }
 
   // Shared state — single source of truth across POS and CRM.
   const customers = useCustomers();
@@ -530,7 +537,7 @@ export default function CRMModule({ initialTab = 'customers', range }: { initial
     }
   }, []);
 
-  const setTransactions = useCallback((_updater: any) => {
+  const setTransactions = useCallback((_updater: React.SetStateAction<CreditTransaction[]>) => {
     // Transactions are managed via addCreditTransaction
   }, []);
 
@@ -898,6 +905,40 @@ function CustomerModal({ customer, isNew, onClose, onSave }: { customer: Custome
 
 type CustomerDrawerTab = 'overview' | 'orders' | 'credit' | 'notes';
 
+// Billed vs collected per calendar month; `order.credit` is what stayed on account.
+function salesVsCollectedByMonth(orders: PosOrder[], transactions: CreditTransaction[], customerId: number) {
+  const bucket: Record<string, { billed: number; collected: number }> = {};
+  const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const touch = (k: string) => {
+    if (!bucket[k]) bucket[k] = { billed: 0, collected: 0 };
+    return bucket[k];
+  };
+
+  for (const o of orders) {
+    if (o.status === 'CANCELLED' || !o.createdAt) continue;
+    const b = touch(monthKey(new Date(o.createdAt)));
+    b.billed += o.total ?? 0;
+    b.collected += Math.max(0, (o.total ?? 0) - (o.credit ?? 0));
+  }
+  for (const t of transactions) {
+    if (t.customerId !== customerId || t.type !== 'Payment Received') continue;
+    const d = new Date(t.date);
+    if (Number.isNaN(d.getTime())) continue;
+    touch(monthKey(d)).collected += Math.abs(t.amount);
+  }
+
+  return Object.keys(bucket)
+    .sort()
+    .map((k) => {
+      const [y, m] = k.split('-').map(Number);
+      return {
+        month: new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short', year: '2-digit' }),
+        billed: Math.round(bucket[k].billed),
+        collected: Math.round(bucket[k].collected),
+      };
+    });
+}
+
 function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedProps & { customerId: number; initialTab: CustomerDrawerTab; onClose: () => void }) {
   const { customers, transactions, addTransaction, setCustomers, pushToast } = props;
   // Track the admin sidebar width so the floating drawer always lines up
@@ -912,63 +953,31 @@ function CustomerDrawer({ customerId, initialTab, onClose, ...props }: SharedPro
   const [showAddCredit, setShowAddCredit] = useState(false);
   const [openOrderKey, setOpenOrderKey] = useState<string | null>(null);
 
-  if (!customer) return null;
-  const c = customer;
+  const allOrders = usePosOrders();
+  const customerPhone = customer?.phone ?? '';
+  const customerName = customer?.name ?? '';
+  const cNorm = normalizePhone(customerPhone);
+  const customerOrders = allOrders.filter((o) => {
+    const phones = [
+      o.customerPhone,
+      o.phone,
+      o.takeawayPhone,
+      o.dineInPhone,
+      o.deliveryPhone,
+    ].map((p) => normalizePhone(p)).filter(Boolean);
+    const phoneMatch = Boolean(cNorm && phones.some((p) => p === cNorm || cNorm.endsWith(p) || p.endsWith(cNorm)));
+    const nameMatch = Boolean(o.customerName && o.customerName.trim().toLowerCase() === customerName.trim().toLowerCase());
+    return phoneMatch || nameMatch;
+  });
 
-  const [allOrders] = usePosOrdersState();
-  const cNorm = normalizePhone(c.phone);
-  const customerOrders = useMemo(() => {
-    return allOrders.filter((o) => {
-      const phones = [
-        o.customerPhone,
-        (o as any).phone,
-        (o as any).takeawayPhone,
-        o.dineInPhone,
-        (o as any).deliveryPhone,
-      ].map((p) => normalizePhone(p)).filter(Boolean);
-      const phoneMatch = Boolean(cNorm && phones.some((p) => p === cNorm || cNorm.endsWith(p) || p.endsWith(cNorm)));
-      const nameMatch = Boolean(o.customerName && o.customerName.trim().toLowerCase() === c.name.trim().toLowerCase());
-      return phoneMatch || nameMatch;
-    });
-  }, [allOrders, cNorm, c.name]);
-
-  // Billed vs collected per calendar month; `order.credit` is what stayed on account.
-  const salesVsCollected = useMemo(() => {
-    const bucket: Record<string, { billed: number; collected: number }> = {};
-    const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const touch = (k: string) => {
-      if (!bucket[k]) bucket[k] = { billed: 0, collected: 0 };
-      return bucket[k];
-    };
-
-    for (const o of customerOrders) {
-      if (o.status === 'CANCELLED' || !o.createdAt) continue;
-      const b = touch(monthKey(new Date(o.createdAt)));
-      b.billed += o.total ?? 0;
-      b.collected += Math.max(0, (o.total ?? 0) - (o.credit ?? 0));
-    }
-    for (const t of transactions) {
-      if (t.customerId !== c.id || t.type !== 'Payment Received') continue;
-      const d = new Date(t.date);
-      if (Number.isNaN(d.getTime())) continue;
-      touch(monthKey(d)).collected += Math.abs(t.amount);
-    }
-
-    return Object.keys(bucket)
-      .sort()
-      .map((k) => {
-        const [y, m] = k.split('-').map(Number);
-        return {
-          month: new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short', year: '2-digit' }),
-          billed: Math.round(bucket[k].billed),
-          collected: Math.round(bucket[k].collected),
-        };
-      });
-  }, [customerOrders, transactions, c.id]);
+  const salesVsCollected = salesVsCollectedByMonth(customerOrders, transactions, customerId);
 
   // One row per credit-carrying invoice; the rules (and the money) live in
   // `creditInvoiceRows`, so the drawer just renders what the engine reports.
-  const creditInvoices = useMemo(() => creditInvoiceRows(customerOrders), [customerOrders]);
+  const creditInvoices = creditInvoiceRows(customerOrders);
+
+  if (!customer) return null;
+  const c = customer;
 
   const drawerTabs: CustomerDrawerTab[] = ['overview', 'orders', 'credit', 'notes'];
 
@@ -1886,7 +1895,7 @@ function CreditLedgerTab(props: SharedProps) {
   const [statusFilter, setStatusFilter] = useState('All');
   const [query, setQuery] = useState('');
   const [showAdd, setShowAdd] = useState(false);
-  const [ledgerOrders] = usePosOrdersState();
+  const ledgerOrders = usePosOrders();
 
   // The four cards above the table describe the MOVEMENTS in the header's day
   // window, so they keep reading the transaction list even though the table itself

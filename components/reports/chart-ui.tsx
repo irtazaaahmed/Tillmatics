@@ -1,5 +1,7 @@
 'use client';
 
+import type { TooltipPayload } from 'recharts';
+
 /**
  * Shared chart primitives for a professional, RMS-grade look
  * (refined monochrome palette, card tooltip, soft gridlines/axes).
@@ -25,16 +27,6 @@ export const TOOLTIP_LINE_CURSOR = { stroke: '#a3a3a3', strokeWidth: 1, strokeDa
 
 /* ------------------------------- Tooltip ------------------------------- */
 
-type TooltipEntry = {
-  dataKey?: string | number;
-  name?: string;
-  value?: number;
-  color?: string;
-  stroke?: string;
-  fill?: string;
-  payload?: Record<string, unknown>;
-};
-
 export function ChartTooltip({
   active,
   payload,
@@ -43,17 +35,17 @@ export function ChartTooltip({
   valueMap = {},
 }: {
   active?: boolean;
-  payload?: TooltipEntry[];
+  payload?: TooltipPayload;
   label?: string | number;
-  nameMap?: Record<string, string>;
-  valueMap?: Record<string, (v: number) => string>;
+  nameMap?: Partial<Record<string, string>>;
+  valueMap?: Partial<Record<string, (v: number) => string>>;
 }) {
   if (!active || !payload || payload.length === 0) return null;
 
   return (
-    <div className="min-w-[9.5rem] rounded-lg border border-gray-200/80 bg-white/95 px-3 py-2 shadow-lg backdrop-blur-sm">
+    <div className="min-w-[9.5rem] rounded-lg border border-gray-200/80 bg-white/95 px-3 py-2 shadow-lg backdrop-blur-sm dark:border-neutral-700 dark:bg-neutral-900/95">
       {label !== undefined && label !== '' && (
-        <p className="mb-1.5 border-b border-gray-100 pb-1.5 text-[11px] font-bold uppercase tracking-wide text-gray-900">
+        <p className="mb-1.5 border-b border-gray-100 pb-1.5 text-[11px] font-bold uppercase tracking-wide text-gray-900 dark:border-neutral-800 dark:text-gray-100">
           {label}
         </p>
       )}
@@ -68,11 +60,11 @@ export function ChartTooltip({
               : (entry.value ?? 0).toLocaleString();
           return (
             <div key={`${key}-${i}`} className="flex items-center justify-between gap-6 text-xs">
-              <span className="flex items-center gap-1.5 text-gray-500">
+              <span className="flex items-center gap-1.5 text-gray-500 dark:text-gray-400">
                 <span className="h-2 w-2 rounded-[3px]" style={{ backgroundColor: color }} />
                 {nameMap[key] ?? entry.name ?? key}
               </span>
-              <span className="font-bold tabular-nums text-gray-900">{value}</span>
+              <span className="font-bold tabular-nums text-gray-900 dark:text-gray-50">{value}</span>
             </div>
           );
         })}
@@ -84,7 +76,7 @@ export function ChartTooltip({
 /* ------------------------------- Legend -------------------------------- */
 
 export function renderLegend(nameMap: Record<string, string> = {}) {
-  return (value: string) => (
-    <span className="text-xs font-medium text-gray-600">{nameMap[value] ?? value}</span>
-  );
+  return function LegendLabel(value: string) {
+    return <span className="text-xs font-medium text-gray-600">{nameMap[value] ?? value}</span>;
+  };
 }

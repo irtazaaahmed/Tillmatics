@@ -4,19 +4,21 @@ import { useForm } from 'react-hook-form';
 import { AlertCircle } from 'lucide-react';
 import { useState } from 'react';
 
+type FormValues = Record<string, string | boolean>;
+
 interface FieldConfig {
   id: string;
   label: string;
   type: 'text' | 'select' | 'checkbox' | 'textarea';
   options?: { value: string; label: string }[];
-  requiredWhen: (formValues: Record<string, any>) => boolean;
+  requiredWhen: (formValues: FormValues) => boolean;
   errorText: string;
   placeholder?: string;
 }
 
 interface ConditionalFormProps {
   fields: FieldConfig[];
-  onSubmit: (data: Record<string, any>) => void;
+  onSubmit: (data: FormValues) => void;
   title?: string;
 }
 
@@ -29,7 +31,7 @@ export default function ConditionalForm({
     defaultValues: fields.reduce((acc, field) => {
       acc[field.id] = field.type === 'checkbox' ? false : '';
       return acc;
-    }, {} as Record<string, any>),
+    }, {} as FormValues),
   });
 
   const [attemptedSubmit, setAttemptedSubmit] = useState(false);
@@ -52,7 +54,7 @@ export default function ConditionalForm({
     return field.requiredWhen(formValues);
   };
 
-  const handleFormSubmit = (data: Record<string, any>) => {
+  const handleFormSubmit = (data: FormValues) => {
     setAttemptedSubmit(true);
 
     // Validate all conditionally required fields

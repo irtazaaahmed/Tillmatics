@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'admin-sidebar-collapsed';
 
@@ -11,16 +11,13 @@ const SIDEBAR_COLLAPSED_STORAGE_KEY = 'admin-sidebar-collapsed';
  * - Mirrors the useDineModePreference persistence pattern.
  */
 export const useAdminSidebarPreference = () => {
-  const [collapsed, setCollapsed] = useState(true);
-  const [isLoaded, setIsLoaded] = useState(false);
-
-  // Load from localStorage on mount
-  useEffect(() => {
+  const [collapsed, setCollapsed] = useState(() => {
+    if (typeof window === 'undefined') return true;
     const saved = localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
     // Default to collapsed when there is no saved preference yet.
-    setCollapsed(saved === null ? true : saved === 'true');
-    setIsLoaded(true);
-  }, []);
+    return saved === null ? true : saved === 'true';
+  });
+  const [isLoaded] = useState(() => typeof window !== 'undefined');
 
   const setCollapsedState = (next: boolean) => {
     setCollapsed(next);

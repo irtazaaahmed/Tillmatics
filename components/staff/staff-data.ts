@@ -352,7 +352,7 @@ export const WEEK_DAY_LABELS: Record<string, string> = {
   Sun: 'Sunday',
 };
 
-export function fullName(s: StaffMember) {
+export function fullName(s: Pick<StaffMember, 'firstName' | 'lastName'>) {
   return `${s.firstName} ${s.lastName}`;
 }
 

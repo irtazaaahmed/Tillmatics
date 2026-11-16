@@ -7,7 +7,9 @@ import {
   seedGrnContexts,
   buildMovementLedger,
   checkInvariants,
-  type QuantityRecord,
+  type ItemQuantitiesResolved,
+  type StockBatch,
+  type StockMovement,
 } from '@/lib/item-quantities';
 
 export const metadata: Metadata = {
@@ -17,7 +19,7 @@ export const metadata: Metadata = {
 };
 
 interface ColConfig {
-  key: keyof QuantityRecord;
+  key: keyof ItemQuantitiesResolved;
   label: string;
   muted?: boolean;
   derived?: boolean;
@@ -412,7 +414,7 @@ function StockBatchCard({
   firstCreated,
   retryCreated,
 }: {
-  batch: any;
+  batch: StockBatch;
   unit: string;
   firstCreated: boolean;
   retryCreated: boolean;
@@ -504,7 +506,7 @@ function MovementLog({
 }: {
   itemName: string;
   unit: string;
-  movements: any[];
+  movements: StockMovement[];
 }) {
   return (
     <div className="rounded-lg border border-border bg-card p-4">

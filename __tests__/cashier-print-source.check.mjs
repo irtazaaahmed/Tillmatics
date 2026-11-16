@@ -14,7 +14,7 @@ const must = (label, ok) => {
   if (!ok) throw new Error(label);
 };
 
-must('printScreenNode is exported', /export function printScreenNode/.test(printer));
+must('printScreenNode is exported', /export async function printScreenNode/.test(printer));
 must('the printed page is the live node, not a rebuild', printer.includes('node.outerHTML'));
 must('the frame copies the page stylesheets so Tailwind resolves', /document\.styleSheets/.test(printer));
 must('paper size is still driven by the detected width', /@page \{ size: \$\{widthMm\}mm auto/.test(printer));
@@ -32,8 +32,10 @@ must('the hidden iframe carries the print frame', printer.includes('data-pos-pri
 must('cashier imports printScreenNode', /import \{ printScreenNode/.test(cashier));
 must('cashier no longer imports the deleted builders', !/directPrintReceipt|printCategoryTokens/.test(cashier));
 must('receipt node is refed', cashier.includes('ref={receiptPrintRef}'));
-must('token node is refed', cashier.includes('ref={tokenPrintRef}'));
+must('token nodes are refed per printer and category', cashier.includes('tokenCardRefs.current[`${b.printer.id}|${cat}`] = el'));
 must('Print Slip prints the receipt node', /printScreenNode\(receiptPrintRef\.current/.test(cashier));
-must('Print Token prints the token node', /printScreenNode\(tokenPrintRef\.current/.test(cashier));
+must('Print Token prints each referenced token node',
+  cashier.includes('const node = tokenCardRefs.current[`${batch.printer.id}|${cat}`]') &&
+  /await printScreenNode\(node, `Token \$\{cat\}`/.test(cashier));
 
 console.log('cashier-print-source: 16 source guards passed');

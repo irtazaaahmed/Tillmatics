@@ -830,6 +830,9 @@ export interface FifoOrder {
   status: string;
   phone?: string;
   customerPhone?: string;
+  takeawayPhone?: string;
+  dineInPhone?: string;
+  deliveryPhone?: string;
   customer?: { phone?: string };
 }
 
@@ -1034,9 +1037,9 @@ export function allocatePaymentToFifo<T extends FifoOrder>(
       o.customerPhone,
       o.phone,
       o.customer?.phone,
-      (o as any).takeawayPhone,
-      (o as any).dineInPhone,
-      (o as any).deliveryPhone,
+      o.takeawayPhone,
+      o.dineInPhone,
+      o.deliveryPhone,
     ];
     return phones.some((item) => {
       const p = digits(item);

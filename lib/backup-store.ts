@@ -13,6 +13,21 @@
 
 import type { BackupFile } from '@/lib/backup-core';
 
+type BackupFileHandle = FileSystemFileHandle & {
+  getLastModified?: () => Promise<string>;
+};
+
+type BackupDirectoryHandle = Omit<FileSystemDirectoryHandle, 'getFileHandle'> & {
+  queryPermission?: (options: { mode: 'readwrite' }) => Promise<PermissionState>;
+  requestPermission: (options: { mode: 'readwrite' }) => Promise<PermissionState>;
+  getFileHandle: (name: string, options?: FileSystemGetFileOptions) => Promise<BackupFileHandle>;
+  values: () => AsyncIterableIterator<BackupFileHandle | FileSystemDirectoryHandle>;
+};
+
+type DirectoryPickerWindow = Window & {
+  showDirectoryPicker?: (options: { id: string; mode: 'readwrite' }) => Promise<BackupDirectoryHandle>;
+};
+
 export interface DestinationEntry {
   ref: string;
   name: string;
@@ -163,9 +178,9 @@ export function localFolder(): BackupDestination {
   const HANDLE_ID = 'folder-handle';
 
   const remember = async (handle: unknown) => tx<void>(META, 'readwrite', (s) => s.put({ id: HANDLE_ID, handle }));
-  const recall = async (): Promise<any | null> => {
+  const recall = async (): Promise<BackupDirectoryHandle | null> => {
     try {
-      return (await tx<{ handle?: any } | undefined>(META, 'readonly', (s) => s.get(HANDLE_ID)))?.handle ?? null;
+      return (await tx<{ handle?: BackupDirectoryHandle } | undefined>(META, 'readonly', (s) => s.get(HANDLE_ID)))?.handle ?? null;
     } catch {
       return null;
     }
@@ -176,7 +191,7 @@ export function localFolder(): BackupDestination {
     label: 'Local folder (USB or synced drive)',
     note: 'A real off-browser copy. Needs Chrome or Edge, and permission is re-asked after a reload.',
     async available() {
-      return typeof (window as any).showDirectoryPicker === 'function';
+      return typeof (window as DirectoryPickerWindow).showDirectoryPicker === 'function';
     },
     async write(file, name) {
       const handle = await recall();
@@ -217,7 +232,7 @@ export function localFolder(): BackupDestination {
 
 /** Called by the Schedule tab's "Choose folder" button. */
 export async function pickFolder(): Promise<{ ok: boolean; error?: string; name?: string }> {
-  const picker = (window as any).showDirectoryPicker;
+  const picker = (window as DirectoryPickerWindow).showDirectoryPicker;
   if (typeof picker !== 'function') return { ok: false, error: 'This browser has no folder access. Use Chrome or Edge.' };
   try {
     const handle = await picker({ id: 'pos-erp-backup', mode: 'readwrite' });

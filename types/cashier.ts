@@ -1,11 +1,22 @@
+import type { DealComponent } from '@/lib/pos-deals';
+
 // Order-related types
 export interface OrderItem {
   id: string;
   name: string;
+  category?: string;
   price: number;
   quantity: number;
+  total?: number;
   notes?: string;
   dealItems?: string[];
+  dealComponents?: DealComponent[];
+  productName?: string;
+  variant?: string;
+}
+
+export interface TillOrderItem extends OrderItem {
+  total: number;
 }
 
 export interface CompletedOrder {
@@ -18,7 +29,7 @@ export interface CompletedOrder {
   // CANCELLED is a settled-but-unresolved state: the ticket was killed from the
   // over-time alert, so it leaves the live board but stays in Order History
   // waiting for the cashier to decide Reverse or Refund.
-  status: 'UNPAID' | 'PARTIAL' | 'PAID' | 'REVERSED' | 'REFUNDED' | 'CANCELLED';
+  status: 'UNPAID' | 'PARTIAL' | 'PAID' | 'REVERSED' | 'REFUNDED' | 'CANCELLED' | 'DELETED';
   subtotal: number;
   discount: number;
   discountPercentage: number;

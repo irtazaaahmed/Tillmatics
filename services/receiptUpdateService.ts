@@ -1,6 +1,7 @@
-import { CompletedOrder, OrderItem } from '@/types/cashier';
-import { ReceiptState } from '@/hooks/useReceiptState';
+import type { OrderItem } from '@/types/cashier';
+import type { ReceiptState } from '@/hooks/useReceiptState';
 import { getCurrency } from '@/lib/pos-store';
+import type { ActionableOrder } from '@/services/orderActions';
 
 export interface ReceiptUpdateConfig {
   delayMs?: number; // Delay in milliseconds before update (default: 500ms)
@@ -50,11 +51,11 @@ export class ReceiptUpdateService {
    * Handle delayed receipt update when order is reversed or refunded
    * Provides real-time feedback with optional delay
    */
-  static async updateReceiptWithDelay(
-    currentOrder: CompletedOrder,
-    updatedOrder: CompletedOrder,
+  static async updateReceiptWithDelay<T extends ActionableOrder>(
+    currentOrder: T,
+    updatedOrder: T,
     config: ReceiptUpdateConfig = {}
-  ): Promise<CompletedOrder> {
+  ): Promise<T> {
     const {
       delayMs = 500,
       showLoadingState = true,
@@ -93,12 +94,12 @@ export class ReceiptUpdateService {
   /**
    * Batch update multiple receipts with staggered delays
    */
-  static async updateMultipleReceipts(
-    updates: Array<{ current: CompletedOrder; updated: CompletedOrder }>,
+  static async updateMultipleReceipts<T extends ActionableOrder>(
+    updates: Array<{ current: T; updated: T }>,
     config: ReceiptUpdateConfig = {}
-  ): Promise<CompletedOrder[]> {
+  ): Promise<T[]> {
     const delayMs = config.delayMs || 500;
-    const results: CompletedOrder[] = [];
+    const results: T[] = [];
 
     for (let i = 0; i < updates.length; i++) {
       // Stagger updates: first has delayMs, second has delayMs * 1.5, etc.
@@ -143,8 +144,8 @@ export class ReceiptUpdateService {
    * Ensures valid payment and transaction status changes
    */
   private static validateUpdate(
-    currentOrder: CompletedOrder,
-    updatedOrder: CompletedOrder
+    currentOrder: ActionableOrder,
+    updatedOrder: ActionableOrder
   ): void {
     // Step 1: Ensure order ID remains same
     if (currentOrder.id !== updatedOrder.id) {
@@ -222,7 +223,7 @@ export class ReceiptUpdateService {
   /**
    * Check if order state needs immediate update vs. delayed update
    */
-  static shouldDelayUpdate(order: CompletedOrder): boolean {
+  static shouldDelayUpdate(order: ActionableOrder): boolean {
     // Only delay for refunded/reversed orders to show transition
     return order.status === 'REFUNDED' || order.status === 'REVERSED';
   }

@@ -3,8 +3,10 @@
 import React, { useState } from 'react';
 import ConditionalForm from '@/components/shared/ConditionalForm';
 
+type FormValues = Record<string, string | boolean>;
+
 export default function ConditionalFormDemo() {
-  const [lastSubmission, setLastSubmission] = useState<Record<string, any> | null>(null);
+  const [lastSubmission, setLastSubmission] = useState<FormValues | null>(null);
 
   const formFields = [
     {
@@ -30,7 +32,7 @@ export default function ConditionalFormDemo() {
         { value: '4', label: 'Table 4' },
         { value: '5', label: 'Table 5' },
       ],
-      requiredWhen: (values: Record<string, any>) => values.orderType === 'dine-in',
+      requiredWhen: (values: FormValues) => values.orderType === 'dine-in',
       errorText: 'Please select a table for dine-in orders.',
     },
     {
@@ -38,7 +40,7 @@ export default function ConditionalFormDemo() {
       label: 'Delivery Address',
       type: 'textarea' as const,
       placeholder: 'Enter your full delivery address',
-      requiredWhen: (values: Record<string, any>) => values.orderType === 'delivery',
+      requiredWhen: (values: FormValues) => values.orderType === 'delivery',
       errorText: 'Please enter an address for delivery orders.',
     },
     {
@@ -53,12 +55,12 @@ export default function ConditionalFormDemo() {
       id: 'agreeToTerms',
       label: 'I agree to the terms and conditions',
       type: 'checkbox' as const,
-      requiredWhen: (values: Record<string, any>) => values.orderType === 'delivery',
+      requiredWhen: (values: FormValues) => values.orderType === 'delivery',
       errorText: 'You must agree to terms for delivery orders.',
     },
   ];
 
-  const handleSubmit = (data: Record<string, any>) => {
+  const handleSubmit = (data: FormValues) => {
     setLastSubmission(data);
     console.log('[v0] Form submitted with data:', data);
   };
@@ -88,13 +90,13 @@ export default function ConditionalFormDemo() {
                   <strong>Order Type</strong> — Always required
                 </li>
                 <li>
-                  <strong>Table Number</strong> — Only required when "Dine In" is selected
+                  <strong>Table Number</strong> — Only required when &quot;Dine In&quot; is selected
                 </li>
                 <li>
-                  <strong>Delivery Address</strong> — Only required when "Delivery" is selected
+                  <strong>Delivery Address</strong> — Only required when &quot;Delivery&quot; is selected
                 </li>
                 <li>
-                  <strong>Terms Agreement</strong> — Only required when "Delivery" is selected
+                  <strong>Terms Agreement</strong> — Only required when &quot;Delivery&quot; is selected
                 </li>
                 <li>
                   <strong>Special Instructions</strong> — Always optional

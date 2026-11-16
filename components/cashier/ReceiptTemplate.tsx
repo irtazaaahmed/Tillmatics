@@ -63,6 +63,19 @@ interface ReceiptTemplateProps {
 /** The receipt payload — reused by the Settings → Receipt live preview. */
 export type ReceiptTemplateData = ReceiptTemplateProps['data'];
 
+function Divider() {
+  return <div style={{ borderTop: '1px dashed #000', margin: '4px 0' }} />;
+}
+
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between">
+      <span>{label}</span>
+      <span>{value}</span>
+    </div>
+  );
+}
+
 /**
  * Thermal receipt template (288px / 80mm class).
  * Rendered inline as a hidden print target, or as a responsive preview
@@ -124,15 +137,6 @@ export function ReceiptTemplate({
       onPrintComplete?.();
     }, 1500);
   };
-
-  const Divider = () => <div style={{ borderTop: '1px dashed #000', margin: '4px 0' }} />;
-
-  const Row = ({ label, value }: { label: string; value: string }) => (
-    <div className="flex justify-between">
-      <span>{label}</span>
-      <span>{value}</span>
-    </div>
-  );
 
   /** Any sub-total row on screen — keeps TOTAL's divider from doubling up. */
   const totalRowsVisible =

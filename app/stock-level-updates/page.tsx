@@ -9,9 +9,13 @@ import {
   applyCorrection,
   batchOnHand,
   batchAvailableQty,
-  type StockLedgerState,
+  type LedgerState,
   type PipelineResult,
-  type ItemBalance,
+  type ItemLocationBalance,
+  type RestockRequest,
+  type StockItem,
+  type StockBatch,
+  type StockTransaction,
 } from '@/lib/stock-level-updates';
 
 const STEP_TONE: Record<string, string> = {
@@ -28,7 +32,7 @@ function num(n: number) {
 }
 
 export default function StockLevelUpdatesPage() {
-  const [state, setState] = useState<StockLedgerState>(() => seedLedger());
+  const [state, setState] = useState<LedgerState>(() => seedLedger());
   const [last, setLast] = useState<PipelineResult | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -538,8 +542,8 @@ function BeforeAfter({
   before,
   after,
 }: {
-  before?: ItemBalance;
-  after?: ItemBalance;
+  before?: ItemLocationBalance | null;
+  after?: ItemLocationBalance | null;
 }) {
   if (!before || !after) return null;
   const rows = [
@@ -616,8 +620,8 @@ function FulfillmentRow({
   req,
   item,
 }: {
-  req: any;
-  item?: any;
+  req: RestockRequest;
+  item?: StockItem;
 }) {
   const pct = Math.min(Math.max(req.ratio, 0), 1) * 100;
   const over = req.ratio > 1;
@@ -654,9 +658,9 @@ function TxnRow({
   items,
   batches,
 }: {
-  txn: any;
-  items: any[];
-  batches: any[];
+  txn: StockTransaction;
+  items: StockItem[];
+  batches: StockBatch[];
 }) {
   const item = items.find((i) => i.id === txn.itemId);
   const batch = batches.find((b) => b.id === txn.batchId);

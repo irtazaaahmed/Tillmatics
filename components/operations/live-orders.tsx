@@ -85,7 +85,7 @@ export function isOverTime(o: PosOrder, now: number = Date.now()): boolean {
   ) {
     return false;
   }
-  if ((o as any).reversalStatus === 'FULL' || (o as any).refundStatus === 'FULL') return false;
+  if (o.reversalStatus === 'FULL' || o.refundStatus === 'FULL') return false;
   if (o.kitchenStatus === 'served' || o.kitchenStatus === 'closed') return false;
   return now - o.createdAt >= orderOvertimeMs(o.orderType);
 }
@@ -114,7 +114,7 @@ export const COMPLETED_LINGER_MS = 30 * 1000;
 export function isLiveOrder(o: PosOrder, now: number = Date.now()): boolean {
   if (o.createdAt < now - LIVE_WINDOW_MS) return false;
   if (o.status === 'PAID' || o.status === 'REVERSED' || o.status === 'REFUNDED') return false;
-  if ((o as any).reversalStatus === 'FULL' || (o as any).refundStatus === 'FULL') return false;
+  if (o.reversalStatus === 'FULL' || o.refundStatus === 'FULL') return false;
   if (o.status === 'CANCELLED') {
     // Cancelled from the cashier's over-time alert: linger briefly (struck
     // through) so staff see the ticket was cancelled, then drop off. Every other
@@ -199,12 +199,12 @@ function elapsedEnd(o: PosOrder, now: number): number {
     if (typeof o.cancelledAt === 'number') return o.cancelledAt;
     if (typeof o.cancelLingerUntil === 'number') return o.cancelLingerUntil - CANCELLED_LINGER_MS;
   }
-  if (o.status === 'REVERSED' && (o as any).reversedAt) {
-    const t = new Date((o as any).reversedAt).getTime();
+  if (o.status === 'REVERSED' && o.reversedAt) {
+    const t = new Date(o.reversedAt).getTime();
     if (!Number.isNaN(t)) return t;
   }
-  if (o.status === 'REFUNDED' && (o as any).refundedAt) {
-    const t = new Date((o as any).refundedAt).getTime();
+  if (o.status === 'REFUNDED' && o.refundedAt) {
+    const t = new Date(o.refundedAt).getTime();
     if (!Number.isNaN(t)) return t;
   }
   return now;
