@@ -131,12 +131,14 @@ export default function RootLayout({
   return (
     <html lang="en" className="bg-white" suppressHydrationWarning>
       <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@400;500;600;700&family=Rubik:wght@400;500;600;700&display=swap"
-          rel="stylesheet"
+          rel="preload"
+          href="/fonts/iJWKBXyIfDnIV7nBrXw.woff2"
+          as="font"
+          type="font/woff2"
+          crossOrigin="anonymous"
         />
+        <link rel="stylesheet" href="/fonts/fonts.css" />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
@@ -145,7 +147,7 @@ export default function RootLayout({
       <body className="font-sans antialiased bg-white text-foreground">
         <TooltipProvider>
           {children}
-          {process.env.NODE_ENV === 'production' && <Analytics />}
+          {process.env.NODE_ENV === 'production' && process.env.VERCEL === '1' && <Analytics />}
         </TooltipProvider>
       </body>
     </html>

@@ -110,6 +110,8 @@ export const DOMAINS: Domain[] = [
     label: 'Settings & Hardware',
     keys: [
       { key: 'pos:business-settings', label: 'Business settings, tax, order types, printers' },
+      { key: 'pos:notification-prefs', label: 'Notification module preferences' },
+      { key: 'pos:demo-manifest-v1', label: 'Demo-data manifest' },
       { key: 'pos:settings:profile', label: 'Brand profile' },
       { key: 'pos:settings:receipt', label: 'Receipt template' },
       { key: 'pos:kds-prefs', label: 'Kitchen Display settings and stations' },
@@ -167,9 +169,9 @@ export const MODULES: ModuleGroup[] = [
     id: 'dashboard',
     label: 'Dashboard',
     children: [
-      { id: 'overview', label: 'Overview', derived: 'Reads orders, staff and inventory at load time.' },
+      { id: 'overview', label: 'Overview', keys: ['pos:demo-manifest-v1'], derived: 'Reads orders, staff and inventory at load time.' },
       { id: 'analytics', label: 'Analytics', derived: 'Computed from the same stores.' },
-      { id: 'notifications', label: 'Notifications', keys: ['pos:notifications'] },
+      { id: 'notifications', label: 'Notifications', keys: ['pos:notifications', 'pos:notification-prefs'] },
     ],
   },
   {

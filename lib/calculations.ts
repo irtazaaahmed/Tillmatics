@@ -69,7 +69,7 @@ export const groupOrdersByDate = (orders: CompletedOrder[]): Record<string, Comp
 export const calculateDailySummary = (orders: CompletedOrder[]) => {
   const paidOrders = orders.filter(o => o.paymentStatus === 'PAID');
   const unpaidOrders = orders.filter(o => o.paymentStatus === 'UNPAID');
-  const reversedOrders = orders.filter(o => o.isReversed);
+  const reversedOrders = orders.filter(o => o.status === 'REVERSED');
 
   return {
     totalOrders: orders.length,

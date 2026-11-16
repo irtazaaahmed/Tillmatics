@@ -75,11 +75,8 @@ export function FloatingSelect({
 }: FloatingSelectProps) {
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<PanelCoords | null>(null);
-  const [mounted, setMounted] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => setMounted(true), []);
 
   const selected = options.find((o) => o.value === value) ?? null;
   const textSize = size === 'xs' ? 'text-xs' : 'text-sm';
@@ -156,7 +153,7 @@ export function FloatingSelect({
     : 'h-4 w-4 shrink-0 text-black transition-transform duration-200';
 
   const panel =
-    open && coords && mounted
+    open && coords
       ? createPortal(
           <div
             ref={panelRef}

@@ -2,6 +2,9 @@
 //   node --experimental-strip-types __tests__/held-dine-in-mirror.check.mjs
 // Fails if the new-item diff or the dine-in-only guard regresses.
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
+
+register('./ts-alias-loader.mjs', import.meta.url);
 
 const { upsertHeldDineInMirror, removeHeldDineInMirror, clearItemNewFlags, getOrders, setOrders } =
   await import('../lib/pos-store.ts');

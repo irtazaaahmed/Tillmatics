@@ -54,8 +54,8 @@ export default function InventoryPage() {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     };
-    window.addEventListener(INVENTORY_TAB_EVENT as any, onNav as EventListener);
-    return () => window.removeEventListener(INVENTORY_TAB_EVENT as any, onNav as EventListener);
+    window.addEventListener(INVENTORY_TAB_EVENT, onNav as EventListener);
+    return () => window.removeEventListener(INVENTORY_TAB_EVENT, onNav as EventListener);
   }, []);
 
   const items = useInventoryItems();

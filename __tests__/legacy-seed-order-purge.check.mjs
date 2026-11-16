@@ -4,6 +4,9 @@
 // a real sale — including a parked dine-in, which is the one live ticket that carries
 // the same time-only timestamp shape.
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
+
+register('./ts-alias-loader.mjs', import.meta.url);
 
 const { isLegacySeedOrder, upsertHeldDineInMirror, setOrders, getOrders } =
   await import('../lib/pos-store.ts');

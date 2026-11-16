@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
  import { ShoppingCart, Copy, Trash2, Clock, MoreVertical, RefreshCw, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Phone, MapPin, ShoppingBag, Eye, Bike, PackageCheck, HandPlatter, BellRing, Pause, CalendarDays, Wallet, ArrowDownToLine, ArrowUpFromLine, Receipt, Lock, TrendingUp, AlertTriangle, History, Check } from 'lucide-react';
 import { Toaster, sileo } from 'sileo';
@@ -295,10 +295,14 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const [showHeldOrdersModal, setShowHeldOrdersModal] = useState(false);
   // Backed by the shared POS store so the admin "Held Orders" page mirrors these
   // live. Cast to the cashier's existing loose shape to keep local usage intact.
+  // The till reads/writes fields beyond the declared PosHeldOrder shape (it
+  // spreads the whole unified order in), so this slice stays loosely typed.
+  /* eslint-disable @typescript-eslint/no-explicit-any -- legacy loose held-order shape */
   const [heldOrders, setHeldOrders] = usePosHeldOrdersState() as unknown as [
     any[],
     (u: any) => void,
   ];
+  /* eslint-enable @typescript-eslint/no-explicit-any */
   // Dine-in floor plan, shared with the admin "Tables" screen. Only active
   // tables are offered here, ordered by their configured sortOrder, so anything
   // added / renamed / deactivated in admin reflects in this dropdown live.
@@ -893,7 +897,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
         }
       }
       // Revert customer spend in CRM
-      const custPhone = target?.dineInPhone || (target as any)?.deliveryPhone;
+      const custPhone = target?.dineInPhone || target?.deliveryPhone;
       if (custPhone) {
         try {
           reverseCustomerOrder({
@@ -927,9 +931,13 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const [itemNotes, setItemNotes] = useState<{ [key: string]: string }>({});
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'POS' | 'ONLINE'>('ALL');
   const [historySearchTerm, setHistorySearchTerm] = useState('');
+  // Feeds `displayOrder`, a union with the loosely-typed lastCompletedOrder and
+  // the receipt's CompletedOrder boundary; kept dynamic to avoid forcing a
+  // risky refactor of the till's order model.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [selectedHistoryOrder, setSelectedHistoryOrder] = useState<any>(null);
   const [showPaymentHistoryModal, setShowPaymentHistoryModal] = useState(false);
-  const [paymentHistoryOrder, setPaymentHistoryOrder] = useState<any>(null);
+  const [paymentHistoryOrder, setPaymentHistoryOrder] = useState<(PosOrder & { index: number; pending: number }) | null>(null);
   const [historyPaymentMethod, setHistoryPaymentMethod] = useState<'cash' | 'card' | 'online' | 'split'>('cash');
   const [historyPaymentAmount, setHistoryPaymentAmount] = useState('');
   const [historySplitCash, setHistorySplitCash] = useState('');
@@ -1213,11 +1221,12 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       const seenProducts = new Set<string>();
       const productShortages: { key: string; label: string; items: typeof liveGuardPreview.shortages }[] = [];
       for (const line of liveGuardOrder.items ?? []) {
-        const key = `${line.productName ?? line.name}|${line.variant ?? ''}`;
+        const lineName = line.name ?? line.productName ?? 'Item';
+        const key = `${line.productName ?? lineName}|${line.variant ?? ''}`;
         if (seenProducts.has(key)) continue;
         seenProducts.add(key);
         const ownLines = (liveGuardOrder.items ?? []).filter(
-          (l) => `${l.productName ?? l.name}|${l.variant ?? ''}` === key,
+          (l) => `${l.productName ?? l.name ?? 'Item'}|${l.variant ?? ''}` === key,
         );
         const own = previewSaleDeduction({ ...liveGuardOrder, items: ownLines });
         if (own.hasShortage) {
@@ -1225,9 +1234,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             key,
             // `name` usually already embeds the variant ("Cheese Lover (Small)"),
             // so only suffix it when it's missing — never "(Small) (Small)".
-            label: line.variant && !line.name.toLowerCase().includes(String(line.variant).toLowerCase())
-              ? `${line.name} (${line.variant})`
-              : line.name,
+            label: line.variant && !lineName.toLowerCase().includes(String(line.variant).toLowerCase())
+              ? `${lineName} (${line.variant})`
+              : lineName,
             items: own.shortages,
           });
         }
@@ -2372,6 +2381,8 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                   <img
                     src={product.image ?? `/products/p${product.id}.png?v=11`}
                     alt={product.name}
+                    loading="lazy"
+                    decoding="async"
                     onError={(e) => {
                       // Deals created in admin have no bundled image; fall back
                       // to a generic deal image instead of showing a broken one.
@@ -2549,7 +2560,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                     {showCustomerDropdown && customerSuggestions.length > 0 && (
                       <div
                         ref={customerDropdownRef}
-                        className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl"
+                        className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-lg border border-gray-200 bg-white shadow-xl"
                       >
                         {customerSuggestions.map((c) => (
                           <button
@@ -2652,7 +2663,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                     {showCustomerDropdown && customerSuggestions.length > 0 && (
                       <div
                         ref={customerDropdownRef}
-                        className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl"
+                        className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-lg border border-gray-200 bg-white shadow-xl"
                       >
                         {customerSuggestions.map((c) => (
                           <button
@@ -2719,7 +2730,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                   {showCustomerDropdown && customerSuggestions.length > 0 && (
                     <div
                       ref={customerDropdownRef}
-                      className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl"
+                      className="absolute left-0 right-0 top-full z-50 mt-1 w-full max-h-48 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-lg border border-gray-200 bg-white shadow-xl"
                     >
                       {customerSuggestions.map((c) => (
                         <button
@@ -3105,7 +3116,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             takeawayPhone={displayOrder ? undefined : unifiedOrder.takeawayPhone}
             takeawayAddress={displayOrder ? undefined : unifiedOrder.takeawayAddress}
             items={displayOrder
-              ? (displayOrder.items ?? []).map((i: any) => ({
+              ? (displayOrder.items ?? []).map((i: { id: string; name: string; quantity: number; price: number; total: number }) => ({
                   id: i.id, name: i.name, quantity: i.quantity, price: i.price, total: i.total,
                 }))
               : unifiedOrder.orderItems.map((i) => ({
@@ -3306,10 +3317,10 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     const custNorm = normalizePhone(targetCust.phone);
     const custOrders = completedOrders
       .filter(o => {
-        const p1 = normalizePhone((o as any).dineInPhone || '');
-        const p2 = normalizePhone((o as any).deliveryPhone || '');
-        const p3 = normalizePhone((o as any).takeawayPhone || '');
-        const p4 = normalizePhone((o as any).customerPhone || '');
+        const p1 = normalizePhone(o.dineInPhone || '');
+        const p2 = normalizePhone(o.deliveryPhone || '');
+        const p3 = normalizePhone(o.takeawayPhone || '');
+        const p4 = normalizePhone(o.customerPhone || '');
         return [p1, p2, p3, p4].some(p => p && (p === custNorm || p.endsWith(custNorm) || custNorm.endsWith(p)));
       })
       .slice(0, 50);
@@ -3405,7 +3416,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               // settle it per-order via its own Pay Now button instead.
               const totalOwed = custOrders.reduce(
                 (sum, o) =>
-                  (o.status === 'UNPAID' || o.status === 'PARTIAL') && (o as any).credit !== 0
+                  (o.status === 'UNPAID' || o.status === 'PARTIAL') && o.credit !== 0
                     ? sum + owedOnOrder(o)
                     : sum,
                 0,
@@ -3454,8 +3465,8 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                       // mirroring the Order History badge rule.
                       const isCredited =
                         o.status === 'UNPAID' &&
-                        (((o as any).credit ?? 0) > 0 ||
-                          ((o as any).paidCredit ?? 0) > 0 ||
+                        ((o.credit ?? 0) > 0 ||
+                          (o.paidCredit ?? 0) > 0 ||
                           (o.paymentMethod as string) === 'credit');
                       const statusLabel = isCredited ? 'CREDITED' : o.status || '';
                       const statusCls = o.status === 'PAID' ? 'text-emerald-600 bg-emerald-50 border-emerald-200'
@@ -3476,7 +3487,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                           </div>
                           {o.items && o.items.length > 0 && (
                             <p className="text-[10px] text-gray-500 truncate">
-                              {(o.items as any[]).slice(0, 3).map((it: any) => `${it.quantity}× ${it.name}`).join(', ')}
+                              {o.items.slice(0, 3).map((it) => `${it.quantity}× ${it.name}`).join(', ')}
                               {o.items.length > 3 ? ` +${o.items.length - 3} more` : ''}
                             </p>
                           )}
@@ -3890,7 +3901,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                   ? completedOrders.find((o) => `${o.orderNumber}-${o.createdAt}` === pendingLiveKey)?.createdAt ?? Date.now()
                   : Date.now();
 
-                const completedSnapshot = {
+                const completedSnapshot: PosOrder & { status: 'PAID' | 'UNPAID' | 'PARTIAL' } = {
                   businessDate: currentDate,
                   id: deductionOrderId,
                   // Who punched it: the signed-in operator, read by Live Orders
@@ -3931,7 +3942,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                   timestamp: new Date().toLocaleString(),
                   orderNumber: finalOrderNumber,
                   tokenNumber: finalToken,
-                  orderType: unifiedOrder.orderType,
+                  orderType: unifiedOrder.orderType!,
                   paymentMethod,
                   status: totalPaid >= total
                     ? 'PAID'
@@ -4438,7 +4449,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                 </div>
         <div className="pt-2 border-t border-gray-200">
           <p className="text-[11px] text-gray-700">
-            {order.orderItems.map((item, idx) => (
+            {order.orderItems.map((item: OrderItem, idx: number) => (
               <span key={item.id}>
                 {idx > 0 && ', '}
                 ({item.quantity}x) {item.name}
@@ -4798,7 +4809,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                                     }
                                   }
                                   // Revert customer spend in CRM
-                                  const custPhone = order.dineInPhone || (order as any).deliveryPhone || (order as any).takeawayPhone || (order as any).customerPhone;
+                                  const custPhone = order.dineInPhone || order.deliveryPhone || order.takeawayPhone || order.customerPhone;
                                   if (custPhone) {
                                     try {
                                       reverseCustomerOrder({
@@ -5223,11 +5234,11 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                     if (target && pendingOf > 0) {
                       const phone =
                         target.customerPhone ||
-                        (target as any).dineInPhone ||
-                        (target as any).deliveryPhone ||
-                        (target as any).takeawayPhone ||
-                        (target as any).phone ||
-                        (target as any).customer?.phone;
+                        target.dineInPhone ||
+                        target.deliveryPhone ||
+                        target.takeawayPhone ||
+                        target.phone ||
+                        (target as { customer?: { phone?: string } }).customer?.phone;
                       if (!phone) {
                         alert('Customer phone is required for a credit sale — the Credit Ledger tracks dues per customer.');
                         return;
@@ -5254,7 +5265,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                       const updatedOrder = {
                         ...target,
                         credit: pendingOf,
-                        originalCredit: (target as any).originalCredit ?? pendingOf,
+                        originalCredit: target.originalCredit ?? pendingOf,
                       };
                       setCompletedOrders(completedOrders.map((o, i) => (i === paymentHistoryOrder.index ? updatedOrder : o)));
                       setSelectedHistoryOrder(updatedOrder);
@@ -5313,7 +5324,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
 
                       // If this ticket had credit, record the payment in CRM ledger
                       if (target && (target.credit != null && target.credit > 0) && applied > 0) {
-                        const phone = target.customerPhone || (target as any).dineInPhone || (target as any).deliveryPhone || (target as any).takeawayPhone || (target as any).phone || (target as any).customer?.phone;
+                        const phone = target.customerPhone || target.dineInPhone || target.deliveryPhone || target.takeawayPhone || target.phone || (target as { customer?: { phone?: string } }).customer?.phone;
                         if (phone) {
                           const cust = findCustomerByPhone(phone) || upsertCustomer({ phone });
                           const payTxn = cust

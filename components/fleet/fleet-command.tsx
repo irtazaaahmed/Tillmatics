@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { registerExportProvider } from "@/lib/csv-export"
-import dynamic from "next/dynamic"
 import {
   MapPin,
   Bike,
@@ -46,14 +45,7 @@ import {
 } from "./data"
 import { RANGES } from "@/lib/dashboard-filters"
 
-const FleetMap = dynamic(() => import("./fleet-map"), {
-  ssr: false,
-  loading: () => (
-    <div className="flex h-full w-full items-center justify-center bg-[#f1f3f5] text-xs text-gray-400">
-      Loading map…
-    </div>
-  ),
-})
+import FleetMap from "./fleet-map-lazy"
 
 /* ── helpers ─────────────────────────────────────────────── */
 

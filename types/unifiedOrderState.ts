@@ -1,4 +1,4 @@
-import type { OrderItem } from './cashier';
+import type { TillOrderItem } from './cashier';
 
 /**
  * Unified Order State Object
@@ -8,7 +8,7 @@ import type { OrderItem } from './cashier';
 export interface UnifiedOrderState {
   // Basic order info
   orderType: 'dine-in' | 'takeaway' | 'delivery' | null;
-  orderItems: OrderItem[];
+  orderItems: TillOrderItem[];
   
   // Customer info
   customerName: string;

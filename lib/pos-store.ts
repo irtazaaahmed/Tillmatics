@@ -13,18 +13,11 @@
 import { useSyncExternalStore } from 'react';
 import { DEFAULT_PRINTERS, type PrinterStation } from '@/lib/print-routing';
 import { logActivity } from '@/lib/audit-store';
+import type { TillOrderItem } from '@/types/cashier';
 
 /* ---------------------------------- Types --------------------------------- */
 
-export interface PosOrderItem {
-  id: string;
-  name: string;
-  category?: string;
-  price: number;
-  quantity: number;
-  total: number;
-  notes?: string;
-  dealItems?: string[];
+export interface PosOrderItem extends TillOrderItem {
   /**
    * Set on a line that arrived on an already-mirrored held ticket — new product
    * or a quantity bump — so the kitchen can see what came in late. Cleared when
@@ -49,6 +42,20 @@ export type KitchenStatus =
   | 'closed';
 
 export interface PosOrder {
+  id?: string;
+  businessDate?: string;
+  amountReceived?: number;
+  originalCredit?: number;
+  customerName?: string;
+  customerPhone?: string;
+  phone?: string;
+  dineInPhone?: string;
+  takeawayPhone?: string;
+  takeawayAddress?: string;
+  deliveryPhone?: string;
+  deliveryAddress?: string;
+  riderName?: string;
+  deliveryFee?: number;
   items: PosOrderItem[];
   total: number;
   subtotal: number;
@@ -291,6 +298,7 @@ export interface PosNotificationMeta {
   total: number;
   pending: number;
   status: 'PAID' | 'UNPAID' | 'PARTIAL';
+  tableLabel?: string;
 }
 
 export interface PosNotification {

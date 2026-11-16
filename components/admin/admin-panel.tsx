@@ -11,7 +11,6 @@ import {
   Settings,
   Plus,
   TrendingUp,
-  Receipt,
   ShoppingBag,
   ScrollText,
   ChefHat,
@@ -32,10 +31,13 @@ import {
   CreditCard,
   Clock,
   Banknote,
+  DollarSign,
+  Wallet,
+  Files,
+  Layers3,
   Percent,
   Plug,
   History,
-  DatabaseBackup,
   ShoppingCart,
   ConciergeBell,
   Landmark,
@@ -50,6 +52,7 @@ import {
 } from 'lucide-react';
 import AdminSidebar, { type AdminNavItem } from '@/components/admin/admin-sidebar';
 import { SettingsGearIcon } from '@/components/admin/settings-gear-icon';
+import OverviewDashboard from '@/components/admin/overview-dashboard';
 import CashierScreen from '@/components/cashier/cashier-screen';
 import { unreadByTab } from '@/lib/notifications';
 import { syncOutstandingAlerts } from '@/lib/notification-sync';
@@ -173,6 +176,18 @@ const NAV_ITEMS: AdminNavItem[] = [
     ],
   },
   {
+    id: 'finance',
+    label: 'Finance',
+    icon: DollarSign,
+    children: [
+      { id: 'fin-expenses', label: 'Expenses', icon: Wallet },
+      { id: 'fin-revenue', label: 'Revenue', icon: TrendingUp },
+      { id: 'fin-invoices', label: 'Invoices', icon: Files },
+      { id: 'fin-categories', label: 'Categories', icon: Layers3 },
+      { id: 'fin-tax-summary', label: 'Tax Summary', icon: Percent },
+    ],
+  },
+  {
     id: 'crm',
     label: 'CRM',
     icon: Contact,
@@ -211,7 +226,6 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'settings', label: 'Settings', icon: Settings },
       { id: 'integrations', label: 'Integrations', icon: Plug },
       { id: 'audit-log', label: 'Audit Log', icon: History },
-      { id: 'backup', label: 'Backup', icon: DatabaseBackup },
     ],
   },
 ];
@@ -254,9 +268,8 @@ const RANGE_TABS = [
  * a supplier, a staff review — so they get the banner's Export. The file is built
  * by the screen itself (see lib/csv-export.ts), which means it always contains the
  * rows the Period filter left on screen, not the whole store.
- * Deliberately absent: Backup owns an in-screen export;
- * Kitchen Display and Held-order boards are operational views, not records to
- * hand on; Settings/Integrations have no row set; and the 9 report tabs are left
+ * Deliberately absent: Kitchen Display and Held-order boards are operational views,
+ * not records to hand on; Settings/Integrations have no row set; and the 9 report tabs are left
  * out because their figures are PERIOD_FACTOR-scaled synthetic data, so a CSV
  * there would be a file of demo numbers until those screens read real orders.
  */
@@ -443,7 +456,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   }
 
   return (
-    <div className="flex h-screen bg-gray-50 text-black">
+    <div className="flex h-screen bg-[hsl(0_0%_89.8%)] text-black">
       <AdminSidebar
         items={navItems}
         footerItems={FOOTER_ITEMS}
@@ -705,8 +718,10 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
         </header>
 
         {/* Content */}
-        <main className={`scrollbar-hide flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${['stock-levels', 'purchase-orders', 'suppliers', 'payments', 'taxes', 'reconciliation', 'wastage', 'attendance', 'payroll', 'tables', 'reservations'].includes(activeTab) ? 'inv-tables ' : ''}${activeTab === 'delivery' || activeTab === 'kds-settings' ? 'overflow-hidden p-0' : activeTab === 'wastage' ? 'overflow-hidden pl-0 pr-4 py-6' : ['products', 'combos'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-6 pb-4' : 'overflow-y-auto pl-0 pr-4 py-6'}`}>
-          {activeTab === 'live-orders' ? (
+        <main className={`scrollbar-hide flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${['stock-levels', 'purchase-orders', 'suppliers', 'payments', 'taxes', 'reconciliation', 'wastage', 'attendance', 'payroll', 'tables', 'reservations'].includes(activeTab) ? 'inv-tables ' : ''}${activeTab === 'delivery' || activeTab === 'kds-settings' ? 'overflow-hidden p-0' : activeTab === 'wastage' ? 'overflow-hidden pl-0 pr-4 py-6' : ['products', 'combos'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-6 pb-4' : activeTab === 'overview' ? 'overflow-y-auto pl-0 pr-4 pt-4 pb-4' : 'overflow-y-auto pl-0 pr-4 py-6'}`}>
+          {activeTab === 'overview' ? (
+            <OverviewDashboard range={range} />
+          ) : activeTab === 'live-orders' ? (
             <LiveOrders />
           ) : activeTab === 'held-orders' ? (
             <HeldOrders range={range} />

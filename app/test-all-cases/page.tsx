@@ -75,8 +75,11 @@ export default function TestAllCasesPage() {
                     order.reversalStatus === 'NONE' &&
                     order.refundStatus === 'NONE' &&
                     'Full payment'}
-                  {order.amountReceived > 0 && order.amountReceived < order.total && 'Partial payment'}
-                  {order.amountReceived > order.total && 'Overpaid'}
+                  {order.amountReceived !== undefined &&
+                    order.amountReceived > 0 &&
+                    order.amountReceived < order.total &&
+                    'Partial payment'}
+                  {order.amountReceived !== undefined && order.amountReceived > order.total && 'Overpaid'}
                 </p>
               </div>
             ))}

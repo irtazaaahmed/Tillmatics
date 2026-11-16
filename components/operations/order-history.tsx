@@ -243,7 +243,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
     const pendingOf = target ? Math.max(0, leftToPay(target)) : 0;
     const applied = Math.min(pendingOf, paymentAmount);
     const wasUnpaidNoCredit = target && target.status === 'UNPAID' && (target.credit == null || target.credit === 0);
-    const phone = target ? ((target as any).customerPhone || (target as any).dineInPhone || (target as any).deliveryPhone || (target as any).takeawayPhone || (target as any).phone || (target as any).customer?.phone) : null;
+    const phone = target ? (target.customerPhone || target.dineInPhone || target.deliveryPhone || target.takeawayPhone || target.phone || (target as { customer?: { phone?: string } }).customer?.phone) : null;
 
     // DYNAMIC CREDIT CONVERSION: if the order is UNPAID with no credit yet
     // (created via Pay Now without amount) and has a customer phone, convert
@@ -283,7 +283,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
           card: (o.card ?? 0) + (tender.card ?? 0),
           online: (o.online ?? 0) + (tender.online ?? 0),
           credit: needsConversion ? remaining : (o.credit != null ? remaining : undefined),
-          originalCredit: needsConversion ? pendingOf : (o as any).originalCredit,
+          originalCredit: needsConversion ? pendingOf : o.originalCredit,
           paidCredit: ((o.paidCredit as number) ?? 0) + (needsConversion || o.credit != null ? applied : 0),
         };
         return settled as PosOrder;
@@ -341,7 +341,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
     }
 
     // Revert customer spend in CRM
-    const custPhone = (order as any).customerPhone || (order as any).dineInPhone || (order as any).deliveryPhone || (order as any).takeawayPhone;
+    const custPhone = o.customerPhone || o.dineInPhone || o.deliveryPhone || o.takeawayPhone;
     if (custPhone) {
       try {
         reverseCustomerOrder({
@@ -981,12 +981,12 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
                       return;
                     }
                     const phone =
-                      (target as any).customerPhone ||
-                      (target as any).dineInPhone ||
-                      (target as any).deliveryPhone ||
-                      (target as any).takeawayPhone ||
-                      (target as any).phone ||
-                      (target as any).customer?.phone ||
+                      target.customerPhone ||
+                      target.dineInPhone ||
+                      target.deliveryPhone ||
+                      target.takeawayPhone ||
+                      target.phone ||
+                      (target as { customer?: { phone?: string } }).customer?.phone ||
                       null;
                     if (!phone) {
                       alert('Customer phone is required for a credit sale — the Credit Ledger tracks dues per customer.');
@@ -1020,7 +1020,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
                           ? {
                               ...o,
                               credit: pendingOf,
-                              originalCredit: (o as any).originalCredit ?? pendingOf,
+                              originalCredit: o.originalCredit ?? pendingOf,
                             }
                           : o,
                       ),
@@ -1044,7 +1044,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
       )}
       {/* Customer Credit History Drawer */}
       {showCreditDrawer && creditDrawerOrder && (() => {
-        const orderPhone = (creditDrawerOrder as any).customerPhone || creditDrawerOrder.dineInPhone || (creditDrawerOrder as any).deliveryPhone || (creditDrawerOrder as any).takeawayPhone || '';
+        const orderPhone = creditDrawerOrder.customerPhone || creditDrawerOrder.dineInPhone || creditDrawerOrder.deliveryPhone || creditDrawerOrder.takeawayPhone || '';
         const liveCust = orderPhone ? findCustomerByPhone(orderPhone) : undefined;
         const targetCust = liveCust || creditCustomer || {
           id: 0,
@@ -1078,10 +1078,10 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
         const custNorm = normalizePhone(targetCust.phone);
         const custOrders = orders
           .filter((o) => {
-            const p1 = normalizePhone((o as any).dineInPhone || '');
-            const p2 = normalizePhone((o as any).deliveryPhone || '');
-            const p3 = normalizePhone((o as any).takeawayPhone || '');
-            const p4 = normalizePhone((o as any).customerPhone || '');
+            const p1 = normalizePhone(o.dineInPhone || '');
+            const p2 = normalizePhone(o.deliveryPhone || '');
+            const p3 = normalizePhone(o.takeawayPhone || '');
+            const p4 = normalizePhone(o.customerPhone || '');
             return [p1, p2, p3, p4].some((p) => p && (p === custNorm || p.endsWith(custNorm) || custNorm.endsWith(p)));
           })
           .slice(0, 50);
@@ -1300,7 +1300,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
                               </div>
                               {o.items && o.items.length > 0 && (
                                 <p className="truncate text-[10px] text-gray-500">
-                                  {o.items.slice(0, 3).map((it: any) => `${it.quantity}× ${it.name}`).join(', ')}
+                                  {o.items.slice(0, 3).map((it) => `${it.quantity}× ${it.name}`).join(', ')}
                                   {o.items.length > 3 ? ` +${o.items.length - 3} more` : ''}
                                 </p>
                               )}

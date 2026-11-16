@@ -5,6 +5,9 @@
 // `pos:held-orders` and the kitchen card in the `onHold` mirror row of `pos:orders`,
 // so this proves which of the two the status write actually touches.
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
+
+register('./ts-alias-loader.mjs', import.meta.url);
 
 const {
   setOrders, getOrders, setHeldOrders, upsertHeldDineInMirror,

@@ -2,11 +2,11 @@
  * Self-check: components/crm/crm-module.tsx sub-tab wiring
  *
  * The in-page pill bar was removed by request — the sidebar's CRM group is now
- * the only navigator between Segments / Customers / Credit Ledger / Feedback /
- * Complaints. This asserts the wiring that must survive:
+ * the only navigator between Segments / Customers / Credit Ledger. This asserts
+ * the wiring that must survive:
  *   1. the in-page pill bar is gone (SUB_TABS is only the SubTabId type source)
- *   2. SUB_TABS still lists the five sections
- *   3. every sub-tab id is a CRM child in admin-nav.ts (sidebar can select it)
+ *   2. SUB_TABS still lists the three sections
+ *   3. every sub-tab id is a CRM child in admin-panel.tsx (sidebar can select it)
  *   4. every sub-tab id is routed by admin-panel's CRM mount condition
  *   5. the module follows the shell-passed initialTab on sidebar navigation
  *   6. the shell passes the active id into CRMModule
@@ -19,8 +19,8 @@ import { fileURLToPath } from 'node:url';
 
 const at = (p) => fileURLToPath(new URL(`../${p}`, import.meta.url));
 const crm = readFileSync(at('components/crm/crm-module.tsx'), 'utf8');
-const nav = readFileSync(at('components/admin/admin-nav.ts'), 'utf8');
 const shell = readFileSync(at('components/admin/admin-panel.tsx'), 'utf8');
+const nav = shell;
 const store = readFileSync(at('lib/crm-store.ts'), 'utf8');
 const cashier = readFileSync(at('components/cashier/cashier-screen.tsx'), 'utf8');
 
@@ -39,7 +39,7 @@ const ids = (s) => [...s.matchAll(/id: '([^']+)'/g)].map((m) => m[1]);
 const declared = /const SUB_TABS = \[([\s\S]*?)\] as const;/.exec(crm);
 check('SUB_TABS is defined', !!declared);
 const subTabIds = ids(declared[1]);
-check('SUB_TABS lists the five CRM sections', subTabIds.length === 5, subTabIds.join(', '));
+check('SUB_TABS lists the three CRM sections', subTabIds.length === 3, subTabIds.join(', '));
 
 const crmGroup = /id: 'crm',[\s\S]*?children: \[([\s\S]*?)\n\s*\],/.exec(nav);
 check('the sidebar declares a CRM group', !!crmGroup);
@@ -68,13 +68,14 @@ check('the mount condition covers every sub-tab id', missingRoute.length === 0, 
 // 4. With the bar gone, the module must follow the shell's active tab.
 check(
   'the module follows the shell-passed initialTab',
-  /useEffect\(\(\) => setActiveTab\(initialTab\), \[initialTab\]\)/.test(crm),
+  /useState<SubTabId>\(initialTab\)/.test(crm) &&
+    /if \(initialTab !== prevInitialTab\) \{\s*setPrevInitialTab\(initialTab\);\s*setActiveTab\(initialTab\);\s*\}/.test(crm),
 );
 
 // 5. And the shell hands it the active id on every sidebar navigation.
 check(
   'the shell passes the active tab into CRMModule',
-  /<CRMModule key="crm" initialTab=\{activeTab\} \/>/.test(shell),
+  /<CRMModule key="crm" initialTab=\{activeTab\} range=\{range\} \/>/.test(shell),
 );
 
 // 5. The shell actually acts on it.
@@ -86,7 +87,7 @@ check(
 // 6. The CRM store keeps its seeding scaffold — the sub-tabs must still flow
 //    through loadState()'s seeded path, only the seed *data* is gone.
 const SEED_NAMES = ['SEED_CUSTOMERS', 'SEED_SEGMENTS', 'SEED_CREDIT', 'SEED_FEEDBACK', 'SEED_COMPLAINTS'];
-const undefinedSeeds = SEED_NAMES.filter((n) => !new RegExp(`const ${n}: \\w+\\[\\] = \\[\\]`).test(store));
+const undefinedSeeds = SEED_NAMES.filter((n) => !new RegExp(`const ${n}: \\w+\\[\\] =`).test(store));
 check('the store defines all five seed constants', undefinedSeeds.length === 0, `missing: ${undefinedSeeds}`);
 
 const unfedFallbacks = SEED_NAMES.filter((n) => (store.match(new RegExp(n, 'g')) || []).length < 2);
@@ -109,9 +110,13 @@ const DUMMY_NAMES = [
 const leftover = DUMMY_NAMES.filter((n) => store.includes(`name: '${n}'`) || crm.includes(`name: '${n}'`));
 check('no dummy customer records remain', leftover.length === 0, `still present: ${leftover}`);
 
-// 8. The five seed arrays are declared EMPTY — scaffold kept, rows gone.
-const nonEmpty = SEED_NAMES.filter((n) => !new RegExp(`const ${n}: \\w+\\[\\] = \\[\\];`).test(store));
-check('every seed array is empty', nonEmpty.length === 0, `not empty: ${nonEmpty}`);
+// 8. Record seed arrays are EMPTY; the built-in segment definitions remain real data.
+const nonEmpty = SEED_NAMES.filter((n) => n !== 'SEED_SEGMENTS' && !new RegExp(`const ${n}: \\w+\\[\\] = \\[\\];`).test(store));
+check('every record seed array is empty', nonEmpty.length === 0, `not empty: ${nonEmpty}`);
+check(
+  'the built-in segment definitions are preserved',
+  ['Lost', 'At Risk', 'VIP', 'New'].every((name) => store.includes(`name: '${name}'`)),
+);
 
 // 9. A device that already persisted the old demo rows is cleaned inside the
 //    shared load path by a ONE-TIME versioned marker (mirrors SHIFT_SEED_KEY in
@@ -209,13 +214,14 @@ const grab = (from, to) => {
   return i >= 0 && j > i ? crm.slice(i, j) : '';
 };
 const segJs = [
+  grab('function compareNumbers', '/** Evaluate a single rule'),
   grab('function matchesRule', 'function autoSegment'),
   grab('function describeRules', 'const emptySegment'),
   grab('function segmentMembers', 'function segmentMetrics'),
-  grab('function segmentMetrics', '/** Header of a segment sub-page'),
+  grab('function segmentMetrics', 'function RuleRow'),
 ]
   .join('\n')
-  .replace(/([A-Za-z_$][\w$]*)\s*:\s*(?:SegmentRule|SegmentType|Segment|Customer|string|number|boolean)(\[\])?/g, '$1')
+  .replace(/([A-Za-z_$][\w$]*)\s*:\s*(?:SegmentRule\['operator'\]|SegmentRule|SegmentType|Segment|Customer|string|number|boolean)(\[\])?/g, '$1')
   .replace(/\)\s*:\s*(?:boolean|number|string|Customer\[\])\s*\{/g, ') {')
   .replace(/\s+as\s+(?:number|string|SegmentType|Customer|SegmentRule)\b/g, '');
 

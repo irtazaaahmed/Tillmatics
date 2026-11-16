@@ -956,7 +956,7 @@ export default function KitchenScreen() {
                     <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-500">Display</label>
                     <div className="flex flex-col">
                       <label className="flex items-center justify-between rounded-lg px-2 py-2 hover:bg-gray-50">
-                        <span className="text-sm font-semibold text-gray-900">Display "Completed" Items Separately</span>
+                        <span className="text-sm font-semibold text-gray-900">Display &quot;Completed&quot; Items Separately</span>
                         <Toggle checked={settings.displayCompletedSeparately} onChange={(v) => patch('displayCompletedSeparately', v)} />
                       </label>
                       <label className="flex items-center justify-between rounded-lg px-2 py-2 hover:bg-gray-50">

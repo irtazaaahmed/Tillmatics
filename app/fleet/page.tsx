@@ -7,9 +7,9 @@ export const metadata: Metadata = {
   description: 'Live delivery fleet operations, rider dispatch, and real-time order tracking.',
 };
 
-const FONT_STYLE: React.CSSProperties = {
+const FONT_STYLE: React.CSSProperties & { '--font-rms': string } = {
   fontFamily: "'Rubik', sans-serif",
-  ['--font-rms' as any]: "'Rubik', sans-serif",
+  '--font-rms': "'Rubik', sans-serif",
 };
 
 export default function FleetPage() {

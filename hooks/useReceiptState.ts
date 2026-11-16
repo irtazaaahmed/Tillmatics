@@ -114,14 +114,14 @@ export const useReceiptState = () => {
     setReceiptState({
       items: order.items,
       subtotal: order.subtotal,
-      discountAmount: order.discountAmount,
+      discountAmount: order.discount,
       total: order.total,
-      paymentMethod: order.paymentMethod as any,
-      amountPaid: order.amountPaid,
+      paymentMethod: order.paymentMethod,
+      amountPaid: order.amountReceived ?? (order.cash ?? 0) + (order.online ?? 0) + (order.card ?? 0),
       customerName: order.customerName || '',
       orderNumber: order.orderNumber,
       status: order.status,
-      timestamp: order.timestamp || new Date().toISOString(),
+      timestamp: order.timestamp.toISOString(),
     });
   }, []);
 

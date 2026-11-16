@@ -2,6 +2,7 @@
 // Plain assertions, no framework — this file is not part of the app.
 
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
 import {
   absenceCutIndex,
   absenceDayCut,
@@ -13,7 +14,9 @@ import {
   policyForMember,
   quotaExhaustedKeys,
 } from '../lib/attendance-policy.ts';
-import { DEFAULT_ATTENDANCE_POLICY } from '../components/staff/staff-data.ts';
+
+register('./ts-alias-loader.mjs', import.meta.url);
+const { DEFAULT_ATTENDANCE_POLICY } = await import('../components/staff/staff-data.ts');
 
 let ran = 0;
 const test = (name, fn) => {

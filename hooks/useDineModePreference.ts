@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 
 type OrderType = 'dine-in' | 'takeaway' | 'delivery';
 
@@ -13,19 +13,15 @@ const DINE_MODE_STORAGE_KEY = 'dine-mode-preference';
  * - Can be reset to default
  */
 export const useDineModePreference = () => {
-  const [orderType, setOrderType] = useState<OrderType | null>(null);
-  const [isLoaded, setIsLoaded] = useState(false);
-
-  // Load from localStorage on mount
-  useEffect(() => {
+  const [orderType, setOrderType] = useState<OrderType | null>(() => {
+    if (typeof window === 'undefined') return null;
     const savedPreference = localStorage.getItem(DINE_MODE_STORAGE_KEY) as OrderType | null;
     // Default to 'dine-in' if nothing saved or invalid value
-    const preference = (savedPreference && ['dine-in', 'takeaway', 'delivery'].includes(savedPreference)) 
-      ? savedPreference 
+    return savedPreference && ['dine-in', 'takeaway', 'delivery'].includes(savedPreference)
+      ? savedPreference
       : 'dine-in';
-    setOrderType(preference);
-    setIsLoaded(true);
-  }, []);
+  });
+  const [isLoaded] = useState(() => typeof window !== 'undefined');
 
   // Save to localStorage whenever preference changes
   const updatePreference = (newType: OrderType) => {

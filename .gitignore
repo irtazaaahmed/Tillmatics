@@ -75,3 +75,8 @@ deepseek-harness/
 /_val-dev*.log
 /.tmp-*.mjs
 
+# One-off visual probe scripts and their screenshots
+/probe-*
+/.probe-*
+/dev-logs/
+

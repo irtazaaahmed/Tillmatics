@@ -438,7 +438,7 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
                 {mode === 'dedicated' && dedicatedManager
                   ? `Dedicated manager: ${dedicatedManager.name}. Only their PIN will be accepted.`
                   : window_?.managerId
-                    ? `${fullName(staff.find((s) => s.id === window_.managerId) ?? { firstName: 'Assigned', lastName: '' } as { firstName: string; lastName: string })} must approve opening this shift.`
+                    ? `${fullName(staff.find((s) => s.id === window_.managerId) ?? { firstName: 'Assigned', lastName: '' })} must approve opening this shift.`
                     : onLeave
                       ? 'This cashier is on leave — manager approval required.'
                       : outsideShift

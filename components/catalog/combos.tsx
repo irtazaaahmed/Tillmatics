@@ -18,6 +18,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronDown,
+  Eye,
 } from 'lucide-react';
 import { Panel, StatCard, currency } from '@/components/reports/report-ui';
 import { StatusBadge } from '@/components/operations/operations-ui';
