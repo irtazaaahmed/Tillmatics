@@ -586,6 +586,7 @@ export default function Suppliers() {
                       </td>
                       <td className="text-[12px] font-normal px-3 py-3">
                         <div className="flex items-center justify-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100 [&>*]:shrink-0">
+                          <button onClick={() => setViewing({ rep: s, ids })} aria-label={`Orders placed with ${s.name}`} title="Orders" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"><Eye className="h-[15px] w-[15px]" /></button>
                           <button onClick={() => setReceiptFor({ name: s.name, ids, billed: balance.billed, paid: balance.paid, outstanding })} aria-label={`Joint receipt for ${s.name}`} title="Joint receipt" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"><ReceiptIcon className="h-[15px] w-[15px]" /></button>
                           {/* §18 Return to supplier — only shows when this
                               supplier still has unused (available) batch stock

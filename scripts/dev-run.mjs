@@ -20,6 +20,10 @@
  *   PORT            – preferred port (default 3000). The runner binds the first
  *                     free port starting at PORT (3000, else 3001, …).
  *   --no-open       – start the server without opening the browser (testing).
+ *   --prod          – serve the production build (`next start`) instead of the
+ *                     dev server, rebuilding first when any source file is
+ *                     newer than the last build. Same port, same origin, so
+ *                     `localStorage` till data is unchanged.
  */
 import { createRequire } from 'node:module';
 import { spawn, execFile } from 'node:child_process';
@@ -27,12 +31,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import net from 'node:net';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 
 const cwd = process.cwd();
 const PREFERRED_PORT = Number(process.env.PORT ?? 3000);
 const NO_OPEN = process.argv.includes('--no-open');
+const PROD = process.argv.includes('--prod');
 const IS_WIN = process.platform === 'win32';
 
 const execFileP = promisify(execFile);
@@ -170,6 +176,50 @@ async function replacePreviousInstanceIfNeeded(port) {
   return false;
 }
 
+/* ─────────────────────── production build freshness ─────────────────────── */
+
+// A production build is only ever as good as its age against the source, so the
+// launcher rebuilds whenever any tracked path is newer than `.next/BUILD_ID`.
+// ponytail: mtime compare over a full source tree walk; upgrade path is a hash
+// of file contents if a tool ever writes back mtimes without changing files.
+const BUILD_ID = path.join(cwd, '.next', 'BUILD_ID');
+const SOURCE_PATHS = [
+  'app', 'components', 'lib', 'services', 'hooks', 'types', 'public', 'electron',
+  'next.config.mjs', 'postcss.config.mjs', 'tsconfig.json', 'package.json', 'pnpm-lock.yaml',
+];
+
+function newestMtime(target) {
+  let best = 0;
+  try {
+    const stat = fsSync.statSync(target);
+    if (!stat.isDirectory()) return stat.mtimeMs;
+    for (const entry of fsSync.readdirSync(target, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+      best = Math.max(best, newestMtime(path.join(target, entry.name)));
+    }
+  } catch {
+    /* a missing path simply never counts as newer */
+  }
+  return best;
+}
+
+function buildIsStale() {
+  const built = newestMtime(BUILD_ID);
+  if (!built) return true;
+  return SOURCE_PATHS.some((p) => newestMtime(path.join(cwd, p)) > built);
+}
+
+function runNext(args) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [nextBin, ...args], {
+      cwd,
+      env: { ...process.env },
+      stdio: 'inherit',
+    });
+    child.on('exit', (code) => resolve(typeof code === 'number' ? code : 1));
+  });
+}
+
 /* ─────────────────────────────── main ─────────────────────────────── */
 
 // Stop a leftover dev server of this project if it holds the preferred port.
@@ -178,9 +228,20 @@ await replacePreviousInstanceIfNeeded(PREFERRED_PORT);
 // Bind the first free port starting at PREFERRED_PORT (3000, else 3001, …).
 // Note: if an unrelated process owns the preferred port this simply moves on.
 const PORT = await findFreePort(PREFERRED_PORT);
+
+if (PROD && buildIsStale()) {
+  console.log('[dev-run] The production build is older than the source — building…');
+  const t = Date.now();
+  const code = await runNext(['build', '--webpack']);
+  if (code !== 0) process.exit(code);
+  console.log(`[dev-run] Built in ${((Date.now() - t) / 1000).toFixed(1)}s.`);
+}
+
 const child = spawn(
   process.execPath,
-  [nextBin, 'dev', '--webpack', '-p', String(PORT)],
+  PROD
+    ? [nextBin, 'start', '-p', String(PORT)]
+    : [nextBin, 'dev', '--webpack', '-p', String(PORT)],
   {
     cwd,
     env: { ...process.env },

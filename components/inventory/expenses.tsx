@@ -69,9 +69,9 @@ import { businessDateOf, formatMoney, usePosOrders } from '@/lib/pos-store';
 import { creditOf, discountOf, grossOf } from '@/lib/finance-rollup';
 import { downloadCsv } from '@/lib/csv-export';
 import {
-  EXPENSE_CATEGORIES,
   deleteExpense,
   saveExpense,
+  useExpenseCategories,
   useExpenses,
   useSuppliers,
   useTransactions,
@@ -494,11 +494,14 @@ export default function Expenses() {
   const [actQuery, setActQuery] = useState('');
   const [actFilter, setActFilter] = useState('all');
 
+  /** The managed picklist, plus any name already on a line, so history never
+   *  loses its own label — including a category retired in Finance ▸ Categories. */
+  const categoryDefs = useExpenseCategories();
   const categories = useMemo(() => {
-    const set = new Set<string>(EXPENSE_CATEGORIES as readonly string[]);
+    const set = new Set<string>(categoryDefs.filter((c) => c.active).map((c) => c.name));
     for (const l of lines) set.add(l.category);
     return [...set].sort();
-  }, [lines]);
+  }, [lines, categoryDefs]);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -1221,7 +1224,7 @@ export default function Expenses() {
         )}
       </div>
 
-      {edit && <ExpenseModal expense={edit === 'new' ? null : edit} onClose={() => setEdit(null)} canWrite={mayWrite} />}
+      {edit && <ExpenseModal expense={edit === 'new' ? null : edit} onClose={() => setEdit(null)} canWrite={mayWrite} categories={categories} />}
       {confirmId !== null && <DeletePin id={confirmId} pin={pin} setPin={setPin} onDone={() => { setConfirmId(null); setPin(''); }} onCancel={() => { setConfirmId(null); setPin(''); }} />}
     </div>
   );
@@ -1243,7 +1246,7 @@ function Required({ children }: { children: ReactNode }) {
   );
 }
 
-function ExpenseModal({ expense, onClose, canWrite }: { expense: Expense | null; onClose: () => void; canWrite: boolean }) {
+function ExpenseModal({ expense, onClose, canWrite, categories }: { expense: Expense | null; onClose: () => void; canWrite: boolean; categories: string[] }) {
   const suppliers = useSuppliers();
   const session = useSession();
   const [form, setForm] = useState({
@@ -1301,7 +1304,7 @@ function ExpenseModal({ expense, onClose, canWrite }: { expense: Expense | null;
           <label className="flex flex-col gap-1">
             <Required>Category</Required>
             <select value={form.category} onChange={(e) => set('category', e.target.value as ExpenseCategory)} className={FIELD}>
-              {EXPENSE_CATEGORIES.map((c) => (
+              {categories.map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>

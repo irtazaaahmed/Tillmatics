@@ -56,6 +56,7 @@ export const DOMAINS: Domain[] = [
       { key: 'pos:deals', label: 'Deals' },
       { key: 'pos:discounts', label: 'Discounts' },
       { key: 'pos:tables', label: 'Tables and areas' },
+      { key: 'pos:allergens', label: 'Allergen list' },
     ],
   },
   {
@@ -219,6 +220,7 @@ export const MODULES: ModuleGroup[] = [
       { id: 'categories', label: 'Categories', keys: ['pos:categories'] },
       { id: 'products', label: 'Products', keys: ['pos:catalog-products'] },
       { id: 'combos', label: 'Combos', keys: ['pos:deals', 'pos:discounts'] },
+      { id: 'allergens', label: 'Allergens', keys: ['pos:allergens'] },
     ],
   },
   {

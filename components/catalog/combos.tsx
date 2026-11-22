@@ -330,7 +330,7 @@ export default function Combos() {
                         src="/products/cart-bag.png"
                         alt=""
                         aria-hidden="true"
-                        className="pointer-events-none h-10 w-10 object-contain"
+                        className="pointer-events-none h-10 w-10 object-contain dark:invert"
                       />
                     </div>
                   </div>
@@ -437,7 +437,7 @@ function DealCardPreview({
           <div aria-hidden="true" className="absolute -bottom-[3px] left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 rounded-[2px] bg-white" />
         </div>
         <div>
-          <img src="/products/cart-bag.png" alt="" aria-hidden="true" className="pointer-events-none h-10 w-10 object-contain" />
+          <img src="/products/cart-bag.png" alt="" aria-hidden="true" className="pointer-events-none h-10 w-10 object-contain dark:invert" />
         </div>
       </div>
     </div>

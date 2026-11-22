@@ -605,7 +605,7 @@ export default function FleetCommand({ heightClass = "h-screen" }: { heightClass
         </aside>
 
         {/* COLUMN 2 — MAP */}
-        <section className="relative hidden overflow-hidden bg-[#f1f3f5] md:block">
+        <section className="relative hidden overflow-hidden bg-[#f1f3f5] md:block dark:bg-[#1c1c1c]">
           <FleetMap
             riders={riders}
             orders={orders}

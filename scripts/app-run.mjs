@@ -15,6 +15,9 @@
  *
  * Environment:
  *   PORT – preferred dev-server port, forwarded to dev-run.mjs (default 3000).
+ * Flags:
+ *   --prod – serve the production build (rebuilt first when the source is
+ *      newer). Loads ~40x faster than the dev compiler; no hot reload.
  */
 import { createRequire } from 'node:module';
 import { spawn, execFile } from 'node:child_process';
@@ -26,6 +29,7 @@ import process from 'node:process';
 
 const cwd = process.cwd();
 const IS_WIN = process.platform === 'win32';
+const PROD = process.argv.includes('--prod');
 const execFileP = promisify(execFile);
 
 const req = createRequire(path.join(cwd, 'package.json'));
@@ -87,7 +91,7 @@ async function killPreviousShells() {
 
 await killPreviousShells();
 
-const server = spawn(process.execPath, [DEV_RUNNER, '--no-open'], {
+const server = spawn(process.execPath, [DEV_RUNNER, '--no-open', ...(PROD ? ['--prod'] : [])], {
   cwd,
   env: { ...process.env },
   stdio: ['ignore', 'pipe', 'pipe'],

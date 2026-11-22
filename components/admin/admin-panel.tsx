@@ -49,6 +49,24 @@ import {
   Download,
   Lock,
   Unlock,
+  ClipboardList,
+  ArrowLeftRight,
+  PackageCheck,
+  BookOpen,
+  Scale,
+  Building2,
+  Star,
+  Ticket,
+  Megaphone,
+  MapPin,
+  ShieldCheck,
+  Briefcase,
+  UserPlus,
+  BadgeCheck,
+  Thermometer,
+  Wrench,
+  RefreshCw,
+  Upload,
 } from 'lucide-react';
 import AdminSidebar, { type AdminNavItem } from '@/components/admin/admin-sidebar';
 import { SettingsGearIcon } from '@/components/admin/settings-gear-icon';
@@ -67,6 +85,9 @@ import Categories from '@/components/catalog/categories';
 import Products from '@/components/catalog/products';
 import Combos from '@/components/catalog/combos';
 import Recipes, { type RecipeSeed } from '@/components/catalog/recipes';
+import MenuEngineering from '@/components/catalog/menu-engineering';
+import PricingRules from '@/components/catalog/pricing-rules';
+import Allergens from '@/components/catalog/allergens';
 import FleetCommand from '@/components/fleet/fleet-command';
   import Tables from '@/components/foh/tables';
 import KitchenScreen from '@/components/foh/kitchen-screen';
@@ -74,6 +95,13 @@ import StaffManagement from '@/components/staff/staff-management';
 import UnifiedShifts from '@/components/operations/unified-shifts';
 import CRMModule from '@/components/crm/crm-module';
 import StockLevels from '@/components/inventory/stock-levels';
+import StockMovements from '@/components/inventory/stock-movements';
+import Batches from '@/components/inventory/batches';
+import ParLevels from '@/components/inventory/par-levels';
+import Receiving from '@/components/inventory/receiving';
+import StockCount from '@/components/inventory/stock-count';
+import StockTransfer from '@/components/inventory/stock-transfer';
+import Production from '@/components/inventory/production';
 import Suppliers from '@/components/inventory/suppliers';
 import Wastage from '@/components/inventory/wastage';
 import PaymentsCredit from '@/components/inventory/payments';
@@ -83,8 +111,18 @@ import AuditLog from '@/components/admin/audit-log';
 import ReservationsTab from '@/components/admin/reservations-tab';
 import TaxesScreen from '@/components/finance/taxes-screen';
 import ReconciliationScreen from '@/components/finance/reconciliation-screen';
+import Expenses from '@/components/inventory/expenses';
+import RegisterShifts from '@/components/operations/register-shifts';
+import RevenueScreen from '@/components/finance/revenue-screen';
+import PayablesScreen from '@/components/finance/payables-screen';
+import ReceivablesScreen from '@/components/finance/receivables-screen';
+import InvoicesScreen from '@/components/finance/invoices-screen';
+import ExpenseCategoriesScreen from '@/components/finance/expense-categories-screen';
+import PettyCashScreen from '@/components/finance/petty-cash-screen';
+import SettlementScreen from '@/components/finance/settlement-screen';
 import { useAdminSidebarPreference } from '@/hooks/useAdminSidebarPreference';
 import SettingsScreen from '@/components/admin/settings-screen';
+import ThemeToggle from '@/components/admin/theme-toggle';
 import { RANGES, type RangeId } from '@/lib/dashboard-filters';
 import { hasExport, runExport, subscribeToExports } from '@/lib/csv-export';
 import { FloatingSelect } from '@/components/cashier/floating-select';
@@ -125,6 +163,7 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
       { id: 'analytics', label: 'Analytics', icon: TrendingUp },
       { id: 'notifications', label: 'Notifications', icon: Bell },
+      { id: 'actions', label: 'Actions', icon: ClipboardList },
     ],
   },
   {
@@ -141,6 +180,12 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'rpt-staff', label: 'Staff', icon: Users },
       { id: 'rpt-customer', label: 'Customers', icon: Contact },
       { id: 'rpt-discounts', label: 'Discounts', icon: Undo2 },
+      { id: 'rpt-foodcost', label: 'Food Cost', icon: Calculator },
+      { id: 'rpt-ledger', label: 'Ledger', icon: BookOpen },
+      { id: 'rpt-labour', label: 'Labour', icon: Users },
+      { id: 'rpt-waste', label: 'Waste', icon: Trash2 },
+      { id: 'rpt-vendor', label: 'Vendors', icon: Truck },
+      { id: 'rpt-pack', label: 'Executive', icon: Download },
     ],
   },
   {
@@ -148,9 +193,12 @@ const NAV_ITEMS: AdminNavItem[] = [
     label: 'Orders',
     icon: ShoppingCart,
     children: [
-      { id: 'live-orders', label: 'Live Orders', icon: ScrollText },
-      { id: 'held-orders', label: 'Held Orders', icon: PauseCircle },
-      { id: 'order-history', label: 'Order History', icon: History },
+      { id: 'live-orders', label: 'Live', icon: ScrollText },
+      { id: 'held-orders', label: 'Held', icon: PauseCircle },
+      { id: 'order-history', label: 'History', icon: History },
+      { id: 'waiter-console', label: 'Waiter', icon: UtensilsCrossed },
+      { id: 'rider-console', label: 'Rider', icon: Truck },
+      { id: 'reprint-log', label: 'Reprints', icon: History },
     ],
   },
   {
@@ -161,6 +209,9 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'categories', label: 'Categories', icon: TagsIcon },
       { id: 'products', label: 'Products', icon: ShoppingBag },
       { id: 'combos', label: 'Combos', icon: Gift },
+      { id: 'menu-engineering', label: 'Menu', icon: Gauge },
+      { id: 'pricing-rules', label: 'Pricing', icon: Percent },
+      { id: 'allergens', label: 'Allergens', icon: AlertTriangle },
     ],
   },
   {
@@ -169,8 +220,15 @@ const NAV_ITEMS: AdminNavItem[] = [
     icon: Boxes,
     dot: true,
     children: [
-      { id: 'stock-levels', label: 'Stock Levels', icon: Boxes },
+      { id: 'stock-levels', label: 'Stock', icon: Boxes },
+      { id: 'stock-movements', label: 'Movements', icon: ArrowLeftRight },
       { id: 'purchase-orders', label: 'Procurement', icon: ShoppingCart },
+      { id: 'receiving', label: 'Receiving', icon: PackageCheck },
+      { id: 'stock-count', label: 'Counts', icon: PackageCheck },
+      { id: 'stock-transfer', label: 'Transfers', icon: Truck },
+      { id: 'production', label: 'Production', icon: ChefHat },
+      { id: 'batches-expiry', label: 'Batches', icon: CalendarClock },
+      { id: 'par-levels', label: 'Par Levels', icon: ClipboardList },
       { id: 'suppliers', label: 'Suppliers', icon: Truck },
       { id: 'wastage', label: 'Wastage', icon: Trash2 },
     ],
@@ -184,7 +242,27 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'fin-revenue', label: 'Revenue', icon: TrendingUp },
       { id: 'fin-invoices', label: 'Invoices', icon: Files },
       { id: 'fin-categories', label: 'Categories', icon: Layers3 },
-      { id: 'fin-tax-summary', label: 'Tax Summary', icon: Percent },
+      { id: 'fin-tax-summary', label: 'Tax', icon: Percent },
+      { id: 'payables', label: 'Payables', icon: HandCoins },
+      { id: 'receivables', label: 'Receivables', icon: DollarSign },
+      { id: 'register-cashup', label: 'Cash-up', icon: Calculator },
+      { id: 'petty-cash', label: 'Petty Cash', icon: Wallet },
+      { id: 'bank-settlement', label: 'Settlement', icon: Landmark },
+    ],
+  },
+  {
+    id: 'accounting',
+    label: 'Accounting',
+    icon: Landmark,
+    children: [
+      { id: 'chart-of-accounts', label: 'Accounts', icon: Layers3 },
+      { id: 'journal', label: 'Journal', icon: BookOpen },
+      { id: 'general-ledger', label: 'Ledger', icon: FileBarChart },
+      { id: 'trial-balance', label: 'Trial', icon: Scale },
+      { id: 'pnl', label: 'P&L', icon: TrendingUp },
+      { id: 'balance-sheet', label: 'Balance', icon: Scale },
+      { id: 'fixed-assets', label: 'Assets', icon: Building2 },
+      { id: 'cost-centres', label: 'Cost Centres', icon: LayoutGrid },
     ],
   },
   {
@@ -194,7 +272,22 @@ const NAV_ITEMS: AdminNavItem[] = [
     children: [
       { id: 'segments', label: 'Segments', icon: LayoutGrid },
       { id: 'customers', label: 'Customers', icon: Users },
-      { id: 'credit-ledger', label: 'Credit Ledger', icon: HandCoins },
+      { id: 'credit-ledger', label: 'Credit', icon: HandCoins },
+      { id: 'loyalty', label: 'Loyalty', icon: Star },
+      { id: 'gift-cards', label: 'Gift Cards', icon: Gift },
+      { id: 'coupons', label: 'Coupons', icon: Ticket },
+      { id: 'feedback', label: 'Feedback', icon: Contact },
+    ],
+  },
+  {
+    id: 'marketing',
+    label: 'Marketing',
+    icon: Megaphone,
+    children: [
+      { id: 'campaigns', label: 'Campaigns', icon: Megaphone },
+      { id: 'offers', label: 'Deals', icon: Gift },
+      { id: 'channels', label: 'Channels', icon: ShoppingCart },
+      { id: 'commissions', label: 'Commissions', icon: Percent },
     ],
   },
   {
@@ -203,8 +296,23 @@ const NAV_ITEMS: AdminNavItem[] = [
     icon: ConciergeBell,
     children: [
       { id: 'tables', label: 'Tables', icon: Table2 },
-      { id: 'reservations', label: 'Reservations', icon: ReservationIcon },
-      { id: 'kds-settings', label: 'Kitchen Display', icon: MonitorSmartphone },
+      { id: 'reservations', label: 'Bookings', icon: ReservationIcon },
+      { id: 'kds-settings', label: 'Kitchen', icon: MonitorSmartphone },
+      { id: 'delivery', label: 'Delivery', icon: Truck },
+      { id: 'waitlist', label: 'Waitlist', icon: ClipboardList },
+      { id: 'floor-plan', label: 'Floor Plan', icon: LayoutGrid },
+      { id: 'catering', label: 'Catering', icon: ChefHat },
+    ],
+  },
+  {
+    id: 'fleet',
+    label: 'Fleet',
+    icon: Truck,
+    children: [
+      { id: 'riders', label: 'Riders', icon: Users },
+      { id: 'live-map', label: 'Map', icon: MapPin },
+      { id: 'rider-payouts', label: 'Payouts', icon: Banknote },
+      { id: 'zones-fees', label: 'Zones', icon: DollarSign },
     ],
   },
   {
@@ -212,10 +320,28 @@ const NAV_ITEMS: AdminNavItem[] = [
     label: 'Staff',
     icon: Users,
     children: [
-      { id: 'team', label: 'Employees', icon: Users },
-      { id: 'shift-windows', label: 'Shift Windows', icon: CalendarClock },
+      { id: 'team', label: 'Team', icon: Users },
+      { id: 'shift-windows', label: 'Shifts', icon: CalendarClock },
       { id: 'attendance', label: 'Attendance', icon: Clock },
       { id: 'payroll', label: 'Payroll', icon: Banknote },
+      { id: 'roles', label: 'Roles', icon: ShieldCheck },
+      { id: 'contracts', label: 'Contracts', icon: Briefcase },
+      { id: 'onboarding', label: 'Onboarding', icon: UserPlus },
+      { id: 'expense-claims', label: 'Claims', icon: FileBarChart },
+      { id: 'reviews', label: 'Reviews', icon: Star },
+      { id: 'certifications', label: 'Training', icon: BadgeCheck },
+    ],
+  },
+  {
+    id: 'compliance',
+    label: 'Compliance & Quality',
+    icon: ShieldCheck,
+    children: [
+      { id: 'haccp', label: 'HACCP', icon: Thermometer },
+      { id: 'lot-recall', label: 'Recall', icon: AlertTriangle },
+      { id: 'fbr', label: 'E-Invoice', icon: FileBarChart },
+      { id: 'equipment', label: 'Equipment', icon: Wrench },
+      { id: 'documents', label: 'Licences', icon: Files },
     ],
   },
   {
@@ -226,6 +352,9 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'settings', label: 'Settings', icon: Settings },
       { id: 'integrations', label: 'Integrations', icon: Plug },
       { id: 'audit-log', label: 'Audit Log', icon: History },
+      { id: 'outlets', label: 'Outlets', icon: Building2 },
+      { id: 'offline-sync', label: 'Offline', icon: RefreshCw },
+      { id: 'api', label: 'API', icon: Plug },
     ],
   },
 ];
@@ -261,6 +390,15 @@ const RANGE_TABS = [
   'customers',
   'segments',
   'team',
+  'menu-engineering',
+  'stock-movements',
+  'fin-revenue',
+  'fin-invoices',
+  'payables',
+  'receivables',
+  'fin-categories',
+  'petty-cash',
+  'bank-settlement',
 ];
 
 /**
@@ -290,11 +428,22 @@ const EXPORT_TABS = [
   'tables',
   'categories',
   'combos',
+  'menu-engineering',
+  'stock-movements',
   'segments',
   'delivery',
   'team',
   'attendance',
   'payroll',
+  'batches-expiry',
+  'par-levels',
+  'fin-revenue',
+  'fin-invoices',
+  'payables',
+  'receivables',
+  'fin-categories',
+  'petty-cash',
+  'bank-settlement',
 ];
 
 const TAB_CAPTIONS: Record<string, string> = {
@@ -333,6 +482,17 @@ function findNavItem(id: string): AdminNavItem | undefined {
     if (child) return child;
   }
   return undefined;
+}
+
+/** A nav entry with no screen yet. Without this the sidebar item would open a blank page, which
+ *  reads as a crash rather than as the slot it is. */
+function TabSlot({ label }: { label: string }) {
+  return (
+    <div className="flex min-h-[320px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-200 bg-white text-center dark:border-neutral-700 dark:bg-neutral-900">
+      <p className="text-[15px] font-semibold text-black dark:text-white">{label}</p>
+      <p className="text-[12px] text-gray-500">Screen not built yet — this slot is empty</p>
+    </div>
+  );
 }
 
 export default function AdminPanel({ onLogout }: AdminPanelProps) {
@@ -456,7 +616,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   }
 
   return (
-    <div className="flex h-screen bg-[hsl(0_0%_89.8%)] text-black">
+    <div className="flex h-screen bg-[hsl(0_0%_89.8%)] text-black dark:bg-background">
       <AdminSidebar
         items={navItems}
         footerItems={FOOTER_ITEMS}
@@ -487,6 +647,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
           </div>
 
           <div className="ml-auto flex items-center gap-2">
+            <ThemeToggle />
             {showsRangeFilter && (
               <label className="inline-flex items-center gap-2 text-xs font-semibold text-white/70">
                 <span className="relative inline-flex">
@@ -694,6 +855,26 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                 Add Item
               </button>
             )}
+            {activeTab === 'stock-levels' && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('pos:stock-bulk-import'))}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:border-gray-400 hover:bg-gray-100"
+              >
+                <Upload className="h-4 w-4" />
+                Bulk Import
+              </button>
+            )}
+            {activeTab === 'purchase-orders' && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('pos:new-po'))}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
+              >
+                <Plus className="h-4 w-4" />
+                New PO
+              </button>
+            )}
             {activeTab === 'suppliers' && (
               <button
                 type="button"
@@ -718,7 +899,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
         </header>
 
         {/* Content */}
-        <main className={`scrollbar-hide flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${['stock-levels', 'purchase-orders', 'suppliers', 'payments', 'taxes', 'reconciliation', 'wastage', 'attendance', 'payroll', 'tables', 'reservations'].includes(activeTab) ? 'inv-tables ' : ''}${activeTab === 'delivery' || activeTab === 'kds-settings' ? 'overflow-hidden p-0' : activeTab === 'wastage' ? 'overflow-hidden pl-0 pr-4 py-6' : ['products', 'combos'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-6 pb-4' : activeTab === 'overview' ? 'overflow-y-auto pl-0 pr-4 pt-4 pb-4' : 'overflow-y-auto pl-0 pr-4 py-6'}`}>
+        <main className={`scrollbar-hide flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${['stock-levels', 'purchase-orders', 'suppliers', 'payments', 'taxes', 'reconciliation', 'wastage', 'attendance', 'payroll', 'tables', 'reservations', 'menu-engineering', 'stock-movements'].includes(activeTab) ? 'inv-tables ' : ''}${activeTab === 'delivery' || activeTab === 'kds-settings' ? 'overflow-hidden p-0' : activeTab === 'wastage' ? 'overflow-hidden pl-0 pr-4 pt-4 pb-6' : ['products', 'combos', 'menu-engineering'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-4 pb-4' : activeTab === 'overview' ? 'overflow-y-auto pl-0 pr-4 pt-4 pb-4' : 'overflow-y-auto pl-0 pr-4 pt-4 pb-6'}`}>
           {activeTab === 'overview' ? (
             <OverviewDashboard range={range} />
           ) : activeTab === 'live-orders' ? (
@@ -742,6 +923,12 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             />
           ) : activeTab === 'combos' ? (
             <Combos />
+          ) : activeTab === 'pricing-rules' ? (
+            <PricingRules />
+          ) : activeTab === 'allergens' ? (
+            <Allergens />
+          ) : activeTab === 'menu-engineering' ? (
+            <MenuEngineering range={range} />
           ) : activeTab === 'recipes' ? (
             <Recipes seed={recipeSeed} />
           ) : activeTab === 'tables' ? (
@@ -762,8 +949,42 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <StaffManagement key="payroll" initialTab="payroll" />
           ) : activeTab === 'stock-levels' ? (
             <StockLevels range={range} />
+          ) : activeTab === 'stock-movements' ? (
+            <StockMovements range={range} />
           ) : activeTab === 'purchase-orders' ? (
             <Procurement range={range} />
+          ) : activeTab === 'receiving' ? (
+            <Receiving />
+          ) : activeTab === 'stock-count' ? (
+            <StockCount />
+          ) : activeTab === 'stock-transfer' ? (
+            <StockTransfer />
+          ) : activeTab === 'production' ? (
+            <Production />
+          ) : activeTab === 'batches-expiry' ? (
+            <Batches />
+          ) : activeTab === 'par-levels' ? (
+            <ParLevels />
+          ) : activeTab === 'fin-expenses' ? (
+            <Expenses />
+          ) : activeTab === 'fin-revenue' ? (
+            <RevenueScreen range={range} />
+          ) : activeTab === 'fin-invoices' ? (
+            <InvoicesScreen range={range} />
+          ) : activeTab === 'fin-tax-summary' ? (
+            <TaxesScreen />
+          ) : activeTab === 'payables' ? (
+            <PayablesScreen range={range} />
+          ) : activeTab === 'receivables' ? (
+            <ReceivablesScreen range={range} />
+          ) : activeTab === 'register-cashup' ? (
+            <RegisterShifts />
+          ) : activeTab === 'fin-categories' ? (
+            <ExpenseCategoriesScreen range={range} />
+          ) : activeTab === 'petty-cash' ? (
+            <PettyCashScreen range={range} />
+          ) : activeTab === 'bank-settlement' ? (
+            <SettlementScreen range={range} />
           ) : activeTab === 'suppliers' ? (
             <Suppliers />
           ) : activeTab === 'wastage' ? (
@@ -784,6 +1005,8 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <ReconciliationScreen />
           ) : activeTab === 'reservations' ? (
             <ReservationsTab range={range} />
+          ) : activeItem ? (
+            <TabSlot label={activeItem.label} />
           ) : null}
         </main>
       </div>

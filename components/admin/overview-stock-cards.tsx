@@ -18,7 +18,7 @@ function StockCard({ icon: Icon, title, caption, children }: { icon: LucideIcon;
         <CardTitle className="text-[13px] font-bold text-black dark:text-white">{title}</CardTitle>
       </CardHeader>
       <CardContent className="px-0 pb-0">{children}</CardContent>
-      <p className="bg-[#fff3eb] px-4 py-2 text-[10px] text-gray-500">{caption}</p>
+      <p className="bg-[#fff3eb] px-4 py-2 text-[10px] text-gray-500 dark:bg-[#2b2119]">{caption}</p>
     </Card>
   );
 }

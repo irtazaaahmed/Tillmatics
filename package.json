@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "app": "node scripts/app-run.mjs",
+    "app:prod": "node scripts/app-run.mjs --prod",
     "dev": "node scripts/dev-run.mjs --no-open",
     "dev:raw": "next dev --webpack",
     "dev:turbo": "next dev",
