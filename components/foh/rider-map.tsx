@@ -138,7 +138,7 @@ export default function RiderMap({
       zoomControl={false}
       attributionControl={false}
       className="h-full w-full"
-      style={{ background: '#eef1f4' }}
+      style={{ background: 'var(--muted)' }}
     >
       <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
 

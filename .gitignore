@@ -80,3 +80,7 @@ deepseek-harness/
 /.probe-*
 /dev-logs/
 
+
+# Dark-mode audit output (screenshots + findings JSON)
+/dark-audit*/
+!/scripts/dark-audit-tabs.json

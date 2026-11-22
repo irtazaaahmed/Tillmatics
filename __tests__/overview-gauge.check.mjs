@@ -9,16 +9,20 @@ import { register } from 'node:module';
 register('./ts-alias-loader.mjs', import.meta.url);
 
 const {
+  ARC,
   CAPSULE,
   DIAL,
   GAUGE,
+  PAY,
   angleFor,
+  arcSectorPath,
   clampPercent,
   dialAngleFor,
   dialPillAt,
   isDialFilled,
   isPillFilled,
   needlePoints,
+  paySegmentPath,
   pillAt,
   pointAt,
 } = await import('../lib/gauge-geometry.ts');
@@ -224,4 +228,79 @@ assert.equal(segsArr.map((s) => s[0]).join(''), 'MLQLQLAZ', 'path grammar: side,
 //     the bottom trim, and group 12 asserts it again.
 assert.ok(Math.abs(DIAL.rimRadius * SCALE - 3.2256) < 0.3, `corner ${(DIAL.rimRadius * SCALE).toFixed(2)}px vs rounded-md 3.2256px`);
 
-console.log('overview-dial: 30 tapered capsules, 270° sweep, 9° pitch, 2.41° of daylight, ring lifted to 255.7px with 24px of air below it, all assertions passed');
+// 17. The Order Status half-donut, now a filled sector instead of a 24-unit stroke, because
+//     `stroke-linecap="round"` rounds an end to half the band — 12 units, six times `rounded-md`.
+//     The fill has to cover exactly the band the stroke covered, the corners have to land on the
+//     token at the 260px box this svg renders at, and a segment too short for two corners has to
+//     shed radius instead of folding over itself.
+{
+  const ARC_SCALE = 260 / 200; // max-w-[260px] over a 200-unit viewBox
+  assert.ok(Math.abs(ARC.corner * ARC_SCALE - 3.2256) < 0.01, `corner ${(ARC.corner * ARC_SCALE).toFixed(4)}px vs rounded-md 3.2256px`);
+  assert.equal(ARC.rOuter - ARC.rInner, 24, 'the fill spans the 24-unit band the stroke painted');
+  assert.equal(ARC.rMid, (ARC.rInner + ARC.rOuter) / 2, 'the gap is measured on the radius the stroke ran along');
+
+  const track = arcSectorPath(Math.PI, 2 * Math.PI);
+  assert.equal(track.match(/[MLQAZ]/g).join(''), 'MAQLQAQLQZ', 'path grammar: edge, corner, side, corner, edge, corner, side, corner');
+  assert.ok(track.includes('A 90 90 0 0 1') && track.includes('A 66 66 0 0 0'), 'outer edge clockwise, inner edge back, on the two painted radii');
+  const radii = vertices({ d: track }).map(([x, y]) => Math.hypot(x - ARC.cx, y - ARC.cy));
+  assert.ok(
+    radii.every((r) => r >= ARC.rInner - 1e-9 && r <= ARC.rOuter + 1e-9),
+    `every vertex stays inside the band (${Math.min(...radii).toFixed(2)}..${Math.max(...radii).toFixed(2)} vs ${ARC.rInner}..${ARC.rOuter})`,
+  );
+
+  // The radial side is the band minus one corner at each end; read it back off the path.
+  const side = (d) => {
+    const v = vertices({ d });
+    return Math.hypot(v[3][0] - v[2][0], v[3][1] - v[2][1]);
+  };
+  assert.ok(Math.abs(side(track) - (24 - 2 * ARC.corner)) < 1e-6, `side ${side(track).toFixed(4)} units = band less two corners`);
+  const sliver = arcSectorPath(Math.PI, Math.PI + 0.01); // 0.66 units of arc at rInner, under two corners
+  const shedCorner = (0.01 * ARC.rInner) / 2;
+  assert.ok(shedCorner < ARC.corner, `a sliver can only afford a ${shedCorner.toFixed(3)}-unit corner`);
+  assert.ok(Math.abs(side(sliver) - (24 - 2 * shedCorner)) < 1e-6, 'the sliver sheds radius rather than crossing itself');
+}
+
+// 18. The Payment Distribution ring, painted from a 28-unit dasharray stroke to filled segments that
+//     carry the same rounded-md corners as the Order Status band above it. Two properties must hold:
+//     the daylight between neighbours keeps ONE width from hub to rim (a dasharray gap is a wedge —
+//     4.78 units at the outer edge against 3.22 at the inner), and the corners render the token. The
+//     mid-ring position must not move either, or the labels that hang off the boundaries would be
+//     describing a ring that shifted.
+{
+  const a0 = -Math.PI / 2 + 2 * Math.PI * 0.1;
+  const a1 = a0 + 2 * Math.PI * 0.6;
+  const d = paySegmentPath(a0, a1);
+  const v = vertices({ d });
+  const half = PAY.slot / 2;
+  assert.equal(d.match(/[MLQAZ]/g).join(''), 'MAQLQAQLQZ', 'same grammar as the Order Status band');
+  assert.ok(d.includes('A 84 84 0 1 1') && d.includes('A 60 60 0 1 0'), 'outer edge clockwise, inner edge back, on the painted 60..84 band');
+  assert.ok(Math.abs(PAY.corner * (277.9 / 200) - 3.2256) < 0.01, `corner ${(PAY.corner * (277.9 / 200)).toFixed(4)}px vs rounded-md 3.2256px`);
+
+  // Signed distance of a point from the radius line at theta. Both endpoints of a face must share
+  // one value, which is what makes the two faces of a gap parallel and the slot untapered.
+  const off = (theta, [x, y]) => (x - PAY.cx) * -Math.sin(theta) + (y - PAY.cy) * Math.cos(theta);
+  near(off(a1, v[2]) + half, 0, 'end face, outer end on its chord');
+  near(off(a1, v[3]) + half, 0, 'end face, inner end on the SAME chord');
+  near(off(a0, v[6]) - half, 0, 'start face, inner end on its chord');
+  near(off(a0, v[7]) - half, 0, 'start face, outer end on the SAME chord');
+
+  // The old dash started 2 units of arc after the boundary at r=72; the chord starts asin(2/72)
+  // after it — the same place to within a thousandth of a unit.
+  const drift = PAY.rMid * (Math.asin(half / PAY.rMid) - half / PAY.rMid);
+  assert.ok(drift < 0.01, `the segment start moves ${drift.toFixed(5)} units at the mid radius`);
+
+  // Daylight across one boundary, between the two neighbours' faces: exactly slot at both edges.
+  const next = vertices({ d: paySegmentPath(a1, a1 + 2 * Math.PI * 0.25) });
+  near(off(a1, next[6]) - off(a1, v[2]), PAY.slot, 'daylight between neighbours at the inner edge');
+  near(off(a1, next[7]) - off(a1, v[3]), PAY.slot, 'and the same at the outer edge');
+
+  // What the corners cost, on the record: the white gap measured point-to-point is the slot plus one
+  // corner trimmed off each neighbour, and it costs the same at both edges because the faces are
+  // parallel. The Order Status band above reads 8.70px the same way.
+  const rim = Math.hypot(next[0][0] - v[1][0], next[0][1] - v[1][1]);
+  const hub = Math.hypot(next[5][0] - v[4][0], next[5][1] - v[4][1]);
+  assert.ok(Math.abs(rim - hub) < 0.02, `corners cost the same at both edges: rim ${rim.toFixed(2)} vs hub ${hub.toFixed(2)} units`);
+  assert.ok(rim > PAY.slot && rim < PAY.slot + 2 * PAY.corner + 0.05, `rim daylight ${rim.toFixed(2)} units = slot plus one corner each side`);
+}
+
+console.log('overview-dial: 30 tapered capsules, 270° sweep, 9° pitch, 2.41° of daylight, ring lifted to 255.7px with 24px of air below it, Order Status corners at rounded-md, all assertions passed');

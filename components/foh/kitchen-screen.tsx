@@ -566,7 +566,7 @@ export default function KitchenScreen() {
 
   return (
     <div
-      className={`flex h-full w-full flex-col overflow-hidden bg-[#f8f9fa] font-sans select-none text-slate-900 ${
+      className={`flex h-full w-full flex-col overflow-hidden bg-[#f8f9fa] font-sans select-none text-slate-900 dark:bg-[#141414] ${
         // Full Menu carries the inset the admin wrapper used to own; Partial sits flush
         // against the banner, which is the whole point of the one-screen-per-menu view.
         settings.menuType === 'partial' ? '' : 'pt-6'
@@ -583,7 +583,7 @@ export default function KitchenScreen() {
           // squeezing two half-boards onto the wall. `snap-x` lands on a pane
           // boundary. Scrolling stays fully working; the bar itself is hidden, like
           // every other scroller in the KDS.
-          <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-6 overflow-x-auto scrollbar-hide bg-[#f1f3f5]">
+          <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-6 overflow-x-auto scrollbar-hide bg-[#f1f3f5] dark:bg-[#1c1c1c]">
             {shownPanes.map((menu, i) => (
               <section
                 key={menu.id}
@@ -1362,11 +1362,11 @@ function KdsBoard({
       </div>
 
       {/* Main Kanban Content Area */}
-      <main className={`grid min-h-0 flex-1 gap-3 bg-[#f1f3f5] ${laneCols} ${laneRows} ${settings.separateScrolling ? 'overflow-hidden' : 'overflow-y-auto scrollbar-hide'}`}>
+      <main className={`grid min-h-0 flex-1 gap-3 bg-[#f1f3f5] dark:bg-[#1c1c1c] ${laneCols} ${laneRows} ${settings.separateScrolling ? 'overflow-hidden' : 'overflow-y-auto scrollbar-hide'}`}>
         {columns.map((col) => (
           <div
             key={col.key}
-            className="flex min-h-0 flex-col overflow-hidden rounded-b-xl border-2 border-black bg-[#eef1f4]"
+            className="flex min-h-0 flex-col overflow-hidden rounded-b-xl border-2 border-black bg-[#eef1f4] dark:border-neutral-600 dark:bg-[#242424]"
           >
             {/* Lanes sit side by side, so each always scrolls its own overflow —
                 letting one lane's content set the row height is what made Completed

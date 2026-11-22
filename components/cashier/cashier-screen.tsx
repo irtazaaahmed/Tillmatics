@@ -2437,7 +2437,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                         src="/products/cart-bag.png"
                         alt=""
                         aria-hidden="true"
-                        className="pointer-events-none h-10 w-10 object-contain"
+                        className="pointer-events-none h-10 w-10 object-contain dark:invert"
                       />
                     </div>
                   </div>
@@ -2784,7 +2784,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
         <div className="flex-1 flex flex-col overflow-y-auto">
           <div className="flex items-center justify-between mb-3 border-t-2 border-b-2 border-black px-4 py-2 w-full">
             <div className="flex items-center gap-2">
-              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/BCart-HtTIC7DEBxHkifZROvV3DeCzygdjyQ.png" alt="Order" className="w-8 h-8" />
+              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/BCart-HtTIC7DEBxHkifZROvV3DeCzygdjyQ.png" alt="Order" className="w-8 h-8 dark:invert" />
               <div>
                 <h3 className="font-semibold text-[10px] text-gray-900">Current Order</h3>
                 <p className="text-gray-600 text-[10px]">{unifiedOrder.orderItems.length} items</p>
@@ -3058,7 +3058,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                 disabled={unifiedOrder.orderItems.length === 0 || total <= 0 || guardBlocked || (unifiedOrder.orderType === 'dine-in' && (!unifiedOrder.waiterName || !unifiedOrder.tableNumber)) || (unifiedOrder.orderType === 'delivery' && (!unifiedOrder.riderName || !unifiedOrder.deliveryPhone || !unifiedOrder.deliveryAddress))}
                 className={`flex-1 py-2 rounded-lg font-semibold transition-colors ${
                   unifiedOrder.orderItems.length === 0 || total <= 0 || guardBlocked || (unifiedOrder.orderType === 'dine-in' && (!unifiedOrder.waiterName || !unifiedOrder.tableNumber)) || (unifiedOrder.orderType === 'delivery' && (!unifiedOrder.riderName || !unifiedOrder.deliveryPhone || !unifiedOrder.deliveryAddress))
-                    ? 'bg-gray-400 text-gray-600 cursor-not-allowed'
+                    ? 'bg-gray-400 text-gray-600 dark:bg-neutral-800 dark:text-neutral-500 cursor-not-allowed'
                     : 'bg-black text-white hover:bg-gray-900'
                 }`} 
                 style={{ fontSize: '13px' }}
@@ -3196,8 +3196,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       onClick={() => setSaleBlockNotice(null)}
     >
       <div
-        className="relative w-full max-w-sm overflow-hidden rounded-2xl shadow-2xl"
-        style={{ background: '#fff' }}
+        className="relative w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-2xl"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="sale-blocked-title"
@@ -3217,10 +3216,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
           {/* Icon + title row */}
           <div className="flex items-center gap-3 mb-3">
             <div
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xl"
-              style={{
-                background: saleBlockNotice.reason === 'recipe' ? '#fef3c7' : '#fee2e2',
-              }}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xl ${
+                saleBlockNotice.reason === 'recipe' ? 'bg-amber-100' : 'bg-red-100'
+              }`}
             >
               {saleBlockNotice.reason === 'recipe' ? '📋' : '📦'}
             </div>
@@ -3240,8 +3238,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             {saleBlockNotice.items.map((label) => (
               <li
                 key={label}
-                className="flex items-center gap-2.5 rounded-lg px-3 py-2"
-                style={{ background: saleBlockNotice.reason === 'recipe' ? '#fffbeb' : '#fef2f2' }}
+                className={`flex items-center gap-2.5 rounded-lg px-3 py-2 ${
+                  saleBlockNotice.reason === 'recipe' ? 'bg-amber-50' : 'bg-red-50'
+                }`}
               >
                 <span
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -5986,7 +5985,7 @@ function ReservationPanel({ tables, held, holdsToday, onClose }: {
             onClick={save}
             disabled={!ready}
             className={`flex-1 rounded-lg py-2 font-semibold transition-colors ${
-              ready ? 'bg-black text-white hover:bg-gray-900' : 'bg-gray-400 text-gray-600 cursor-not-allowed'
+              ready ? 'bg-black text-white hover:bg-gray-900' : 'bg-gray-400 text-gray-600 dark:bg-neutral-800 dark:text-neutral-500 cursor-not-allowed'
             }`}
             style={{ fontSize: '13px' }}
           >

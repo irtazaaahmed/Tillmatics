@@ -11,14 +11,18 @@ import { RANGE_OPTIONS } from '@/lib/dashboard-filters';
 import { usedBytes } from '@/lib/backup-store';
 import { allowanceLeft, allowancePercent, CLOUD_ALLOWANCE_LABEL, dialFillPercent, formatBytes } from '@/lib/storage-figures';
 import { rollupByDay, sumRows, windowDays, type FinanceDayRow } from '@/lib/finance-rollup';
-import { DIAL, dialPillAt, isDialFilled } from '@/lib/gauge-geometry';
+import { ARC, DIAL, PAY, arcSectorPath, dialPillAt, isDialFilled, paySegmentPath } from '@/lib/gauge-geometry';
 import { PAYROLL_EXPENSE_PREFIX } from '@/lib/staff-store';
-import { businessDateOf, formatMoney, getCurrency, orderTypeIconSrc, usePosHeldOrders, usePosOrders, usePosTables, type PosOrder } from '@/lib/pos-store';
+import { businessDateOf, formatMoney, getCurrency, orderTypeIconSrc, usePosHeldOrders, usePosNotifications, usePosOrders, usePosTables, type PosNotification, type PosOrder } from '@/lib/pos-store';
+import { resolveKind, type NotificationPriority } from '@/lib/notifications';
+import { relativeTime } from '@/lib/pos-analytics';
 import { dayShort, pctChange } from '@/lib/expense-model';
-import { useExpenses, useInventoryItems } from '@/lib/inventory-store';
+import { useExpenses, useInventoryItems, useInventoryLocations, useSuppliers, useTransactions, type InventoryItem } from '@/lib/inventory-store';
+import { lowStockRows, movementDirection, movementLocation, recentMovements } from '@/lib/overview-stock-cards';
 import { INITIAL_ORDERS, INITIAL_RIDERS } from '@/components/fleet/data';
 
 import FleetMap from '@/components/fleet/fleet-map-lazy';
+import MenuQuadrantsCard from '@/components/admin/menu-quadrants-card';
 import { effectiveKitchenStatus, ORDER_TYPE_LABEL } from '@/components/operations/operations-ui';
 
 /** The 270° dial arc the card below the strip uses: 30 capsules — round at the hub, nearly
@@ -337,10 +341,10 @@ function OrderStatusCard({ orders, inWindow }: { orders: PosOrder[]; inWindow: S
   }, [orders, inWindow]);
   const total = counts.reduce((sum, count) => sum + count, 0);
   const statuses = [
-    { label: 'Completed', color: '#171717', tint: '#e5e5e5', detail: 'Served or closed orders' },
-    { label: 'Preparing', color: '#404040', tint: '#ebebeb', detail: 'In the kitchen or preparing' },
-    { label: 'Pending', color: '#737373', tint: '#f0f0f0', detail: 'New orders or ready to be served' },
-    { label: 'Cancelled', color: '#a3a3a3', tint: '#f2f2f2', detail: 'Cancelled orders' },
+    { label: 'Completed', color: 'light-dark(#171717, #e5e5e5)', tint: 'light-dark(#e5e5e5, #262626)', detail: 'Served or closed orders' },
+    { label: 'Preparing', color: 'light-dark(#404040, #d4d4d4)', tint: 'light-dark(#ebebeb, #2a2a2a)', detail: 'In the kitchen or preparing' },
+    { label: 'Pending', color: 'light-dark(#737373, #a3a3a3)', tint: 'light-dark(#f0f0f0, #2e2e2e)', detail: 'New orders or ready to be served' },
+    { label: 'Cancelled', color: '#a3a3a3', tint: 'light-dark(#f2f2f2, #303030)', detail: 'Cancelled orders' },
   ];
   let offset = 0;
 
@@ -354,29 +358,22 @@ function OrderStatusCard({ orders, inWindow }: { orders: PosOrder[]; inWindow: S
       </CardHeader>
       <CardContent className="px-3 pb-3">
         <svg viewBox="0 0 200 104" role="img" aria-label={`Order status distribution, ${total} orders`} className="mx-auto block w-full max-w-[260px]">
-          <path d="M 22 90 A 78 78 0 0 1 178 90" fill="none" stroke="#ebebeb" strokeWidth="24" />
+          <path d={arcSectorPath(Math.PI, 2 * Math.PI)} fill="#ebebeb" />
           {statuses.map((status, index) => {
             const fraction = total ? counts[index] / total : 0;
             const start = Math.PI + offset * Math.PI;
             offset += fraction;
-            const end = Math.PI + offset * Math.PI;
             if (!fraction) return null;
-            return (
-              <path
-                key={status.label}
-                d={`M ${100 + 78 * Math.cos(start)} ${90 + 78 * Math.sin(start)} A 78 78 0 0 1 ${100 + 78 * Math.cos(end)} ${90 + 78 * Math.sin(end)}`}
-                fill="none"
-                stroke={status.color}
-                strokeWidth="24"
-                strokeDasharray={fraction < 1 ? `${Math.max(0, fraction * Math.PI * 78 - 1.5)} 1000` : undefined}
-              />
-            );
+            // The daylight each segment leaves before the next, as an angle on the radius the old
+            // stroke ran along. A lone status keeps the whole sweep, as its dasharray did.
+            const end = Math.PI + offset * Math.PI - (fraction < 1 ? ARC.gap / ARC.rMid : 0);
+            return <path key={status.label} d={arcSectorPath(start, end)} fill={status.color} />;
           })}
         </svg>
         <div className="grid grid-cols-4 gap-1">
           {statuses.map((status, index) => (
             <div key={status.label} title={status.detail} className="flex min-w-0 flex-col items-center gap-2 rounded-md px-0.5 py-2.5" style={{ backgroundColor: status.tint }}>
-              <span className="flex items-center gap-1 text-[11px] font-bold tabular-nums" style={{ color: index === 3 ? '#525252' : status.color }}>
+              <span className="flex items-center gap-1 text-[11px] font-bold tabular-nums" style={{ color: index === 3 ? 'light-dark(#525252, #a3a3a3)' : status.color }}>
                 <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: status.color }} />
                 {total ? Math.round(counts[index] / total * 100) : 0}%
               </span>
@@ -407,7 +404,9 @@ function PaymentDistributionCard({ orders, inWindow }: { orders: PosOrder[]; inW
     { key: 'split', name: 'Split', color: '#0ea5e9' },
   ] as const;
   const total = methods.reduce((sum, m) => sum + counts[m.key], 0);
-  const circumference = 2 * Math.PI * 72;
+  // Boundaries as angles: fraction 0 at the top, running clockwise — what the circle's
+  // rotate(-90 100 90) did to a dasharray measured from 3 o'clock.
+  const payAngle = (f: number) => -Math.PI / 2 + 2 * Math.PI * f;
   let sweep = 0;
   const segments = methods.map((method, slot) => {
     const fraction = total ? counts[method.key] / total : 0;
@@ -415,11 +414,11 @@ function PaymentDistributionCard({ orders, inWindow }: { orders: PosOrder[]; inW
     sweep += fraction;
     return { ...method, slot, fraction, start, pct: Math.round(fraction * 100) };
   });
-  // Elbow connectors: rim (86 units) -> 93 -> 8.8 across, in the ring svg's own
+  // Elbow connectors: rim (PAY.rOuter) -> 93 -> 8.8 across, in the ring svg's own
   // units; the label hangs off the elbow end in painted px. The reach is tuned so
   // growing the ring does NOT move the labels — the square stays the same size.
-  const VB_X = 269.9 / 200;
-  const VB_Y = 238.8 / 180;
+  const VB_X = 277.9 / 200;
+  const VB_Y = 242.8 / 180;
   // With real tickets only the slices that exist get a label — a 0-count method
   // would land on its neighbour's boundary and stack. With nothing settled all
   // four sit at the quarter angles so the card still reads as a labelled donut.
@@ -433,7 +432,7 @@ function PaymentDistributionCard({ orders, inWindow }: { orders: PosOrder[]; inW
     const sin = Math.sin(angle);
     const side = cos >= 0 ? 1 : -1;
     const near = Math.abs(cos) < 0.2;
-    const p1 = { x: 100 + 86 * cos, y: 90 + 86 * sin };
+    const p1 = { x: 100 + PAY.rOuter * cos, y: 90 + PAY.rOuter * sin };
     // A straight-up/down label has no room to grow: the card ends right there, so
     // only the two-part elbows get the longer reach.
     const reach = near ? 91.1 : 95.1;
@@ -457,7 +456,7 @@ function PaymentDistributionCard({ orders, inWindow }: { orders: PosOrder[]; inW
   });
 
   return (
-    <Card className="col-span-2 h-[340.7px] gap-1 pt-0 pb-0 xl:col-start-4">
+    <Card className="col-span-2 h-[300.7px] gap-1 pt-0 pb-0 xl:col-start-4">
       <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
         <div className="grid gap-1.5">
           <CardTitle className="text-[13px] font-semibold text-black dark:text-white">Payment Distribution</CardTitle>
@@ -469,21 +468,23 @@ function PaymentDistributionCard({ orders, inWindow }: { orders: PosOrder[]; inW
           <div className="text-[19.6px] font-extrabold leading-none text-black dark:text-white">{total}</div>
           <div className="mt-1 text-[12px] leading-none text-neutral-500">orders</div>
         </div>
-        <svg viewBox="0 0 200 180" preserveAspectRatio="none" role="img" aria-label={`Payment distribution, ${total} settled orders`} className="mx-auto block h-[238.8px] w-full max-w-[269.9px] -translate-y-[1.75px] overflow-visible">
-          {total === 0 && <circle cx="100" cy="90" r="72" fill="none" stroke="#dedede" strokeWidth="28" />}
+        <svg viewBox="0 0 200 180" preserveAspectRatio="none" role="img" aria-label={`Payment distribution, ${total} settled orders`} className="mx-auto block h-[242.8px] w-full max-w-[277.9px] -translate-y-[1.75px] overflow-visible">
+          {total === 0 && (
+            <circle
+              cx="100"
+              cy="90"
+              r={PAY.rMid}
+              fill="none"
+              stroke="#dedede"
+              strokeWidth={PAY.rOuter - PAY.rInner}
+            />
+          )}
           {segments.map((s) =>
             s.fraction ? (
-              <circle
+              <path
                 key={s.key}
-                cx="100"
-                cy="90"
-                r="72"
-                fill="none"
-                stroke={s.color}
-                strokeWidth="28"
-                strokeDasharray={`${Math.max(0, s.fraction * circumference - 4)} ${circumference}`}
-                strokeDashoffset={-(s.start * circumference + 2)}
-                transform="rotate(-90 100 90)"
+                d={paySegmentPath(payAngle(s.start), payAngle(s.start + s.fraction))}
+                fill={s.color}
               />
             ) : null,
           )}
@@ -513,6 +514,210 @@ function PaymentDistributionCard({ orders, inWindow }: { orders: PosOrder[]; inW
             </div>
           ))}
         </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * The five most recent inventory movements inside the selected period. The row logic is the one
+ * already written for the old dashboard (`recentMovements` newest-first, `movementDirection` from
+ * the signed quantity, `movementLocation` resolving a seed row's name-as-id as well as a live
+ * slug), so this card only supplies the Overview shell and the window filter every other card on
+ * this page already respects.
+ */
+function StockMovementsCard({
+  txns,
+  inWindow,
+  locations,
+}: {
+  txns: Parameters<typeof recentMovements>[0];
+  inWindow: Set<string>;
+  locations: { id: string; name: string }[];
+}) {
+  const rows = useMemo(() => recentMovements(txns.filter((t) => inWindow.has(t.timestamp.slice(0, 10)))), [txns, inWindow]);
+  return (
+    <Card className="col-span-2 h-[300.7px] gap-0 pt-0 pb-0 md:col-span-3 xl:col-span-3 xl:col-start-1">
+      <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
+        <div className="grid gap-1.5">
+          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">Stock Movements</CardTitle>
+          <span className="text-[11px] text-gray-400">Latest inventory in and out</span>
+        </div>
+      </CardHeader>
+      <CardContent className="px-0 pb-0">
+        <table className="w-full">
+          <thead>
+            <tr className="border-b border-gray-100 text-left text-[11px] font-semibold text-gray-500 dark:text-gray-400">
+              <th className="px-4 py-2">Date</th>
+              <th className="px-3 py-2">Product</th>
+              <th className="px-3 py-2">Type</th>
+              <th className="px-3 py-2">Qty</th>
+              <th className="px-4 py-2 text-right">Location</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((t) => {
+              const dir = movementDirection(t);
+              return (
+                <tr key={t.id} className="border-b border-gray-100 text-[12px] text-gray-700 last:border-0 dark:text-gray-300">
+                  <td className="whitespace-nowrap px-4 py-2">
+                    {new Date(t.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                  </td>
+                  <td className="px-3 py-2 font-medium text-black dark:text-white">{t.itemName}</td>
+                  <td className="px-3 py-2">
+                    <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${dir === 'In' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}>
+                      {dir}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 tabular-nums">
+                    {Math.abs(t.quantity)}
+                    <span className="ml-1 text-gray-400">{t.unit}</span>
+                  </td>
+                  <td className="px-4 py-2 text-right">{movementLocation(t, locations)}</td>
+                </tr>
+              );
+            })}
+            {!rows.length && (
+              <tr>
+                <td colSpan={5} className="px-4 py-6 text-center text-[11px] text-gray-400">
+                  No stock movements in this period
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * The items that need ordering, ranked by how far under their reorder point they sit — the
+ * `lowStockRows` rule already written for the old dashboard, so the ranking matches what that page
+ * shows and the two never disagree. Stock is a point-in-time readout, so this card deliberately
+ * ignores the period filter: a par level does not age with the window.
+ *
+ * `Order qty` is par level less on hand and `Est. cost` that quantity at the item's own unit cost —
+ * both derived here, from fields the store already carries, and nothing is written anywhere.
+ */
+function ReorderQueueCard({
+  items,
+  suppliers,
+}: {
+  items: InventoryItem[];
+  suppliers: { id: number; name: string }[];
+}) {
+  const rows = useMemo(() => lowStockRows(items), [items]);
+  return (
+    <Card className="col-span-2 h-[300.7px] gap-0 pt-0 pb-0 md:col-span-3 xl:col-span-3 xl:col-start-6">
+      <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
+        <div className="grid gap-1.5">
+          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">Reorder Queue</CardTitle>
+          <span className="text-[11px] text-gray-400">Items at or under their reorder point</span>
+        </div>
+      </CardHeader>
+      <CardContent className="px-0 pb-0">
+        {/* table-fixed plus a percentage budget: without it a long supplier name wraps to three
+            lines and the five rows measure 358px against the card's 240px of content. */}
+        <table className="w-full table-fixed">
+          <thead>
+            <tr className="border-b border-gray-100 text-left text-[11px] font-semibold text-gray-500 dark:text-gray-400">
+              <th className="w-[27%] px-4 py-2">Item</th>
+              <th className="w-[13%] px-3 py-2 text-right">On hand</th>
+              <th className="w-[9%] px-3 py-2 text-right">Par</th>
+              <th className="w-[25%] px-3 py-2">Supplier</th>
+              <th className="w-[13%] px-3 py-2 text-right">Order qty</th>
+              <th className="w-[13%] px-4 py-2 text-right">Est. cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((i) => {
+              const orderQty = Math.max(0, i.parLevel - i.currentStock);
+              const supplier = suppliers.find((s) => s.id === i.preferredSupplierId)?.name ?? '—';
+              return (
+                <tr key={i.id} className="border-b border-gray-100 text-[12px] text-gray-700 last:border-0 dark:text-gray-300">
+                  <td className="truncate px-4 py-2 font-medium text-black dark:text-white" title={i.name}>{i.name}</td>
+                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+                    {i.currentStock}
+                    <span className="ml-1 text-gray-400">{i.unit}</span>
+                  </td>
+                  <td className="px-3 py-2 text-right tabular-nums text-gray-500">{i.parLevel}</td>
+                  <td className="truncate px-3 py-2" title={supplier}>{supplier}</td>
+                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+                    {orderQty}
+                    <span className="ml-1 text-gray-400">{i.unit}</span>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2 text-right tabular-nums">{formatMoney(orderQty * i.unitCost)}</td>
+                </tr>
+              );
+            })}
+            {!rows.length && (
+              <tr>
+                <td colSpan={6} className="px-4 py-6 text-center text-[11px] text-gray-400">
+                  Nothing below its reorder level
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** The dot carries the priority the alert registry assigns, so this card and the Notifications tab
+ *  cannot disagree about how urgent something is. */
+const PRIORITY_DOT: Record<NotificationPriority, string> = {
+  critical: 'bg-red-500',
+  warning: 'bg-amber-500',
+  info: 'bg-blue-500',
+  success: 'bg-emerald-500',
+};
+
+/**
+ * The alert feed as a card: newest first, unread in bold, the age from the same `relativeTime` the
+ * analytics page uses. Read-only on purpose — marking an alert read belongs to the tab that owns
+ * it, not to a glance at the dashboard, so nothing here writes to the store.
+ */
+function NotificationsCard({ notifications }: { notifications: PosNotification[] }) {
+  const rows = useMemo(() => [...notifications].sort((a, b) => b.timestamp - a.timestamp), [notifications]);
+  const unread = useMemo(() => rows.filter((n) => !n.read).length, [rows]);
+  return (
+    <Card className="col-span-2 h-[300.7px] gap-0 pt-0 pb-0 md:col-span-3 xl:col-span-3 xl:col-start-1">
+      <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
+        <div className="grid gap-1.5">
+          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">Notifications</CardTitle>
+          <span className="text-[11px] text-gray-400">Alerts raised by the system, newest first</span>
+        </div>
+        {unread > 0 && (
+          <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-600">
+            {unread} new
+          </span>
+        )}
+      </CardHeader>
+      <CardContent className="min-h-0 flex-1 overflow-y-auto px-0 pb-0">
+        <ul>
+          {rows.map((n) => {
+            const kind = resolveKind(n.type);
+            return (
+              <li key={n.id} className="flex items-start gap-2.5 border-b border-gray-100 px-4 py-2 last:border-0">
+                <span className={`mt-[6px] h-2 w-2 shrink-0 rounded-full ${PRIORITY_DOT[kind.priority]}`} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2">
+                    <p className={`truncate text-[12px] ${n.read ? 'font-semibold text-gray-600 dark:text-gray-300' : 'font-bold text-gray-900 dark:text-white'}`}>
+                      {n.title}
+                    </p>
+                    <span className="ml-auto shrink-0 text-[11px] tabular-nums text-gray-400">{relativeTime(n.timestamp)}</span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[11px] text-gray-500">{n.message}</p>
+                </div>
+              </li>
+            );
+          })}
+          {!rows.length && (
+            <li className="px-4 py-6 text-center text-[11px] text-gray-400">Nothing needs you right now</li>
+          )}
+        </ul>
       </CardContent>
     </Card>
   );
@@ -556,6 +761,10 @@ export default function OverviewDashboard({ range = '7d' }: { range?: RangeId })
   const orders = usePosOrders();
   const expenses = useExpenses();
   const items = useInventoryItems();
+  const txns = useTransactions();
+  const locations = useInventoryLocations();
+  const suppliers = useSuppliers();
+  const notifications = usePosNotifications();
 
   /** Live localStorage footprint. Null until the first client read; re-measured whenever a
    *  store the backup packs changes, so the figure cannot go stale under a growing board. */
@@ -618,6 +827,16 @@ export default function OverviewDashboard({ range = '7d' }: { range?: RangeId })
         <DeliveryMapCard />
         {/* col-start-4 drops it to a fresh row directly under Order Status. */}
         <PaymentDistributionCard orders={orders} inWindow={inWindow} />
+        {/* col-start-1 fills the row-4 slot left of Payment Distribution. */}
+        <StockMovementsCard txns={txns} inWindow={inWindow} locations={locations} />
+        {/* col-start-6 fills the last empty slot, right of Payment Distribution. */}
+        <ReorderQueueCard items={items} suppliers={suppliers} />
+        {/* Row 5: the alert feed. col-start-1 keeps the left edge aligned with the three-wide
+            cards stacked above it. */}
+        <NotificationsCard notifications={notifications} />
+        {/* Row 6: the menu-engineering plot, full width. Appended last so no card above
+            it moves — the grid cursor is already on a fresh row after Notifications. */}
+        <MenuQuadrantsCard range={range} />
       </div>
     </div>
   );

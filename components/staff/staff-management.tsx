@@ -2156,7 +2156,7 @@ const ATT_ROLL: Record<AttendanceStatus, { short: string; cell: string }> = {
   'on-time': { short: 'P', cell: 'bg-emerald-700 text-white' },
   late: { short: 'L', cell: 'bg-amber-700 text-white' },
   'half-day': { short: '½', cell: 'bg-sky-700 text-white' },
-  leave: { short: 'LV', cell: 'bg-yellow-400 text-gray-900' },
+  leave: { short: 'LV', cell: 'bg-yellow-400 text-gray-900 dark:text-gray-900' },
   absent: { short: 'A', cell: 'bg-rose-700 text-white' },
   holiday: { short: 'H', cell: 'bg-gray-700 text-white' },
 };

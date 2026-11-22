@@ -143,7 +143,7 @@ export default function FleetMap({
       zoom={14}
       zoomControl={false}
       attributionControl={false}
-      style={{ height: "100%", width: "100%", background: "#f1f3f5" }}
+      style={{ height: "100%", width: "100%", background: "var(--muted)" }}
     >
       <TileLayer url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png" />
       <ZoomBridge zoomSignal={zoomSignal} />
@@ -169,9 +169,9 @@ export default function FleetMap({
         <Popup>
           <div style={{ minWidth: 160 }}>
             <div style={{ fontWeight: 700, fontSize: 13 }}>{RESTAURANT.name}</div>
-            <div style={{ fontSize: 11, color: "#6b7280" }}>{RESTAURANT.address}</div>
-            <div style={{ fontSize: 11, color: "#6b7280" }}>{RESTAURANT.phone}</div>
-            <div style={{ fontSize: 10, color: "#9ca3af", marginTop: 4, textTransform: "uppercase", letterSpacing: 1 }}>
+            <div style={{ fontSize: 11, color: "var(--muted-foreground)" }}>{RESTAURANT.address}</div>
+            <div style={{ fontSize: 11, color: "var(--muted-foreground)" }}>{RESTAURANT.phone}</div>
+            <div style={{ fontSize: 10, color: "light-dark(#9ca3af, #d4d4d4)", marginTop: 4, textTransform: "uppercase", letterSpacing: 1 }}>
               Base Kitchen
             </div>
           </div>
@@ -189,20 +189,20 @@ export default function FleetMap({
                       width: 32,
                       height: 32,
                       borderRadius: 9999,
-                      background: "#e5e7eb",
+                      background: "light-dark(#e5e7eb, #3f3f46)",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
                       fontWeight: 700,
                       fontSize: 12,
-                      color: "#374151",
+                      color: "light-dark(#374151, #e4e4e7)",
                     }}
                   >
                     {r.initials}
                   </div>
                   <div>
                     <div style={{ fontWeight: 700, fontSize: 13 }}>{r.name}</div>
-                    <div style={{ fontSize: 11, color: "#6b7280" }}>
+                    <div style={{ fontSize: 11, color: "var(--muted-foreground)" }}>
                       {r.vehicleType}
                       {r.licensePlate ? ` • ${r.licensePlate}` : ""}
                     </div>
@@ -238,9 +238,9 @@ export default function FleetMap({
               <div style={{ minWidth: 170 }}>
                 <div style={{ fontWeight: 700, fontSize: 13 }}>{o.orderNumber}</div>
                 <div style={{ fontSize: 12 }}>{o.customerName}</div>
-                <div style={{ fontSize: 11, color: "#6b7280" }}>{o.customerAddress}</div>
+                <div style={{ fontSize: 11, color: "var(--muted-foreground)" }}>{o.customerAddress}</div>
                 <div style={{ fontSize: 12, fontWeight: 700, marginTop: 2 }}>${o.total.toFixed(2)}</div>
-                <div style={{ fontSize: 10, color: "#6b7280", marginTop: 2 }}>{o.status}</div>
+                <div style={{ fontSize: 10, color: "var(--muted-foreground)", marginTop: 2 }}>{o.status}</div>
                 {!readOnly && (
                   <button className="fleet-pop-btn" style={{ marginTop: 6 }} onClick={() => onSelectOrder(o.id)}>
                     <Eye size={12} /> View

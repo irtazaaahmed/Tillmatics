@@ -16,6 +16,7 @@
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useThemeChoice } from '@/hooks/useThemeChoice';
 import {
   ChevronDown,
   ChevronLeft,
@@ -75,55 +76,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-
-/* ------------------------------- Theme hook ------------------------------- */
-
-type ThemeChoice = 'light' | 'dark';
-
-const THEME_KEY = 'theme';
-
-/**
- * Effective scheme = the saved override when present, otherwise the OS
- * preference. `apply` persists the choice and sets the exact classes
- * `globals.css` responds to: `.dark` forces dark, `.light` pins light even on
- * dark-scheme systems (the media fallback is `:root:not(.light)`).
- */
-function useThemeChoice(): [ThemeChoice, (choice: ThemeChoice) => void] {
-  const [theme, setTheme] = useState<ThemeChoice>('light');
-
-  useEffect(() => {
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const sync = () => {
-      try {
-        const saved = localStorage.getItem(THEME_KEY);
-        if (saved === 'light' || saved === 'dark') {
-          setTheme(saved);
-          return;
-        }
-      } catch {
-        /* private mode — fall through to the OS preference */
-      }
-      setTheme(mq.matches ? 'dark' : 'light');
-    };
-    sync();
-    mq.addEventListener('change', sync);
-    return () => mq.removeEventListener('change', sync);
-  }, []);
-
-  const apply = (choice: ThemeChoice) => {
-    try {
-      localStorage.setItem(THEME_KEY, choice);
-    } catch {
-      /* private mode — the session keeps working, it just won't persist */
-    }
-    const root = document.documentElement;
-    root.classList.toggle('dark', choice === 'dark');
-    root.classList.toggle('light', choice === 'light');
-    setTheme(choice);
-  };
-
-  return [theme, apply];
-}
 
 /* ------------------------------ Logo slots -------------------------------- */
 

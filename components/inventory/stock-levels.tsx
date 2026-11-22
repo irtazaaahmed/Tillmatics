@@ -565,6 +565,51 @@ export default function StockLevels({ range }: { range?: RangeId }) {
         </div>
 
 
+        {/* Location filter — scopes the list, the metrics and the table to one
+            storage location. 'all' keeps the aggregate view. */}
+        <div className="relative" ref={locationDropdownRef}>
+          <button
+            type="button"
+            onClick={() => setLocationDropdownOpen((o) => !o)}
+            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
+          >
+            {locationFilter === 'all' ? 'All Locations' : activeLocationName || 'All Locations'}
+            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+          </button>
+          {locationDropdownOpen && (
+            <div className="scrollbar-hide absolute top-full left-0 right-0 z-50 mt-1 max-h-60 min-w-[9rem] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setLocationFilter('all');
+                  setLocationDropdownOpen(false);
+                }}
+                className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  locationFilter === 'all' ? 'font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                All Locations
+              </button>
+              {locations.map((l) => (
+                <button
+                  key={l.id}
+                  type="button"
+                  onClick={() => {
+                    setLocationFilter(l.id);
+                    setLocationDropdownOpen(false);
+                  }}
+                  className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                    locationFilter === l.id ? 'font-semibold text-gray-900' : 'text-gray-700'
+                  }`}
+                >
+                  {l.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+
         {/* Scan toggle — matches the categories action button */}
         <button
           type="button"

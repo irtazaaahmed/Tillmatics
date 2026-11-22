@@ -1,0 +1,498 @@
+[
+ {
+  "id": "dashboard",
+  "label": "Dashboard",
+  "children": [
+   {
+    "id": "overview",
+    "label": "Overview"
+   },
+   {
+    "id": "analytics",
+    "label": "Analytics"
+   },
+   {
+    "id": "notifications",
+    "label": "Notifications"
+   },
+   {
+    "id": "actions",
+    "label": "Actions"
+   }
+  ]
+ },
+ {
+  "id": "reports",
+  "label": "Reports",
+  "children": [
+   {
+    "id": "rpt-summary",
+    "label": "BSR"
+   },
+   {
+    "id": "rpt-sales",
+    "label": "Sales"
+   },
+   {
+    "id": "rpt-items",
+    "label": "Items"
+   },
+   {
+    "id": "rpt-inventory",
+    "label": "Inventory"
+   },
+   {
+    "id": "rpt-financial",
+    "label": "Financial"
+   },
+   {
+    "id": "rpt-tax",
+    "label": "Tax"
+   },
+   {
+    "id": "rpt-staff",
+    "label": "Staff"
+   },
+   {
+    "id": "rpt-customer",
+    "label": "Customers"
+   },
+   {
+    "id": "rpt-discounts",
+    "label": "Discounts"
+   },
+   {
+    "id": "rpt-foodcost",
+    "label": "Food Cost"
+   },
+   {
+    "id": "rpt-ledger",
+    "label": "Ledger"
+   },
+   {
+    "id": "rpt-labour",
+    "label": "Labour"
+   },
+   {
+    "id": "rpt-waste",
+    "label": "Waste"
+   },
+   {
+    "id": "rpt-vendor",
+    "label": "Vendors"
+   },
+   {
+    "id": "rpt-pack",
+    "label": "Executive"
+   }
+  ]
+ },
+ {
+  "id": "pos",
+  "label": "Orders",
+  "children": [
+   {
+    "id": "live-orders",
+    "label": "Live"
+   },
+   {
+    "id": "held-orders",
+    "label": "Held"
+   },
+   {
+    "id": "order-history",
+    "label": "History"
+   },
+   {
+    "id": "waiter-console",
+    "label": "Waiter"
+   },
+   {
+    "id": "rider-console",
+    "label": "Rider"
+   },
+   {
+    "id": "reprint-log",
+    "label": "Reprints"
+   }
+  ]
+ },
+ {
+  "id": "catalog",
+  "label": "Catalog",
+  "children": [
+   {
+    "id": "categories",
+    "label": "Categories"
+   },
+   {
+    "id": "products",
+    "label": "Products"
+   },
+   {
+    "id": "combos",
+    "label": "Combos"
+   },
+   {
+    "id": "menu-engineering",
+    "label": "Menu"
+   },
+   {
+    "id": "pricing-rules",
+    "label": "Pricing"
+   },
+   {
+    "id": "allergens",
+    "label": "Allergens"
+   }
+  ]
+ },
+ {
+  "id": "inventory",
+  "label": "Inventory",
+  "children": [
+   {
+    "id": "stock-levels",
+    "label": "Stock"
+   },
+   {
+    "id": "stock-movements",
+    "label": "Movements"
+   },
+   {
+    "id": "purchase-orders",
+    "label": "Procurement"
+   },
+   {
+    "id": "receiving",
+    "label": "Receiving"
+   },
+   {
+    "id": "stock-count",
+    "label": "Counts"
+   },
+   {
+    "id": "stock-transfer",
+    "label": "Transfers"
+   },
+   {
+    "id": "production",
+    "label": "Production"
+   },
+   {
+    "id": "batches-expiry",
+    "label": "Batches"
+   },
+   {
+    "id": "par-levels",
+    "label": "Par Levels"
+   },
+   {
+    "id": "suppliers",
+    "label": "Suppliers"
+   },
+   {
+    "id": "wastage",
+    "label": "Wastage"
+   }
+  ]
+ },
+ {
+  "id": "finance",
+  "label": "Finance",
+  "children": [
+   {
+    "id": "fin-expenses",
+    "label": "Expenses"
+   },
+   {
+    "id": "fin-revenue",
+    "label": "Revenue"
+   },
+   {
+    "id": "fin-invoices",
+    "label": "Invoices"
+   },
+   {
+    "id": "fin-categories",
+    "label": "Categories"
+   },
+   {
+    "id": "fin-tax-summary",
+    "label": "Tax"
+   },
+   {
+    "id": "payables",
+    "label": "Payables"
+   },
+   {
+    "id": "receivables",
+    "label": "Receivables"
+   },
+   {
+    "id": "register-cashup",
+    "label": "Cash-up"
+   },
+   {
+    "id": "petty-cash",
+    "label": "Petty Cash"
+   },
+   {
+    "id": "bank-settlement",
+    "label": "Settlement"
+   }
+  ]
+ },
+ {
+  "id": "accounting",
+  "label": "Accounting",
+  "children": [
+   {
+    "id": "chart-of-accounts",
+    "label": "Accounts"
+   },
+   {
+    "id": "journal",
+    "label": "Journal"
+   },
+   {
+    "id": "general-ledger",
+    "label": "Ledger"
+   },
+   {
+    "id": "trial-balance",
+    "label": "Trial"
+   },
+   {
+    "id": "pnl",
+    "label": "P&L"
+   },
+   {
+    "id": "balance-sheet",
+    "label": "Balance"
+   },
+   {
+    "id": "fixed-assets",
+    "label": "Assets"
+   },
+   {
+    "id": "cost-centres",
+    "label": "Cost Centres"
+   }
+  ]
+ },
+ {
+  "id": "crm",
+  "label": "CRM",
+  "children": [
+   {
+    "id": "segments",
+    "label": "Segments"
+   },
+   {
+    "id": "customers",
+    "label": "Customers"
+   },
+   {
+    "id": "credit-ledger",
+    "label": "Credit"
+   },
+   {
+    "id": "loyalty",
+    "label": "Loyalty"
+   },
+   {
+    "id": "gift-cards",
+    "label": "Gift Cards"
+   },
+   {
+    "id": "coupons",
+    "label": "Coupons"
+   },
+   {
+    "id": "feedback",
+    "label": "Feedback"
+   }
+  ]
+ },
+ {
+  "id": "marketing",
+  "label": "Marketing",
+  "children": [
+   {
+    "id": "campaigns",
+    "label": "Campaigns"
+   },
+   {
+    "id": "offers",
+    "label": "Deals"
+   },
+   {
+    "id": "channels",
+    "label": "Channels"
+   },
+   {
+    "id": "commissions",
+    "label": "Commissions"
+   }
+  ]
+ },
+ {
+  "id": "foh",
+  "label": "Front of House",
+  "children": [
+   {
+    "id": "tables",
+    "label": "Tables"
+   },
+   {
+    "id": "reservations",
+    "label": "Bookings"
+   },
+   {
+    "id": "kds-settings",
+    "label": "Kitchen"
+   },
+   {
+    "id": "delivery",
+    "label": "Delivery"
+   },
+   {
+    "id": "waitlist",
+    "label": "Waitlist"
+   },
+   {
+    "id": "floor-plan",
+    "label": "Floor Plan"
+   },
+   {
+    "id": "catering",
+    "label": "Catering"
+   }
+  ]
+ },
+ {
+  "id": "fleet",
+  "label": "Fleet",
+  "children": [
+   {
+    "id": "riders",
+    "label": "Riders"
+   },
+   {
+    "id": "live-map",
+    "label": "Map"
+   },
+   {
+    "id": "rider-payouts",
+    "label": "Payouts"
+   },
+   {
+    "id": "zones-fees",
+    "label": "Zones"
+   }
+  ]
+ },
+ {
+  "id": "staff",
+  "label": "Staff",
+  "children": [
+   {
+    "id": "team",
+    "label": "Team"
+   },
+   {
+    "id": "shift-windows",
+    "label": "Shifts"
+   },
+   {
+    "id": "attendance",
+    "label": "Attendance"
+   },
+   {
+    "id": "payroll",
+    "label": "Payroll"
+   },
+   {
+    "id": "roles",
+    "label": "Roles"
+   },
+   {
+    "id": "contracts",
+    "label": "Contracts"
+   },
+   {
+    "id": "onboarding",
+    "label": "Onboarding"
+   },
+   {
+    "id": "expense-claims",
+    "label": "Claims"
+   },
+   {
+    "id": "reviews",
+    "label": "Reviews"
+   },
+   {
+    "id": "certifications",
+    "label": "Training"
+   }
+  ]
+ },
+ {
+  "id": "compliance",
+  "label": "Compliance & Quality",
+  "children": [
+   {
+    "id": "haccp",
+    "label": "HACCP"
+   },
+   {
+    "id": "lot-recall",
+    "label": "Recall"
+   },
+   {
+    "id": "fbr",
+    "label": "E-Invoice"
+   },
+   {
+    "id": "equipment",
+    "label": "Equipment"
+   },
+   {
+    "id": "documents",
+    "label": "Licences"
+   }
+  ]
+ },
+ {
+  "id": "administration",
+  "label": "Admin",
+  "children": [
+   {
+    "id": "settings",
+    "label": "Settings"
+   },
+   {
+    "id": "integrations",
+    "label": "Integrations"
+   },
+   {
+    "id": "audit-log",
+    "label": "Audit Log"
+   },
+   {
+    "id": "outlets",
+    "label": "Outlets"
+   },
+   {
+    "id": "offline-sync",
+    "label": "Offline"
+   },
+   {
+    "id": "api",
+    "label": "API"
+   }
+  ]
+ }
+]

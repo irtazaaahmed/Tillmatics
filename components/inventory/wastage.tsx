@@ -165,6 +165,8 @@ interface Prefill {
 export default function Wastage({ hideLogButton = false, fillHeight = false }: { hideLogButton?: boolean; fillHeight?: boolean } = {}) {
   const logs = useWastage();
   const batches = useBatches();
+  const items = useInventoryItems();
+  const [view, setView] = useState<View>('log');
   const [modal, setModal] = useState<Prefill | 'new' | null>(null);
 
   // Allow an external toolbar (e.g. the admin panel top bar) to open the
@@ -193,7 +195,36 @@ export default function Wastage({ hideLogButton = false, fillHeight = false }: {
         <StatCard label="Expiring ≤ 7 days" value={String(stats.expiringSoon)} delta="" positive={stats.expiringSoon === 0} hint="Open batches at risk" />
       </div>
 
-      <LogView logs={logs} fillHeight={fillHeight} />
+      <div className="flex shrink-0 items-center gap-1.5">
+        {VIEWS.map((v) => (
+          <button
+            key={v.key}
+            type="button"
+            onClick={() => setView(v.key)}
+            aria-pressed={view === v.key}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] transition-colors ${
+              view === v.key
+                ? 'border-black bg-black text-white shadow-sm'
+                : 'border-gray-200 bg-white text-gray-500 hover:bg-gray-100 hover:text-gray-900'
+            }`}
+          >
+            <v.icon className="h-3.5 w-3.5" />
+            {v.label}
+          </button>
+        ))}
+      </div>
+
+      {view === 'log' ? (
+        <LogView logs={logs} fillHeight={fillHeight} />
+      ) : view === 'expiring' ? (
+        <div className="scrollbar-hide min-h-0 flex-1 overflow-y-auto">
+          <ExpiringView batches={batches} items={items} onLog={setModal} />
+        </div>
+      ) : (
+        <div className="scrollbar-hide min-h-0 flex-1 overflow-y-auto">
+          <ReportView logs={logs} />
+        </div>
+      )}
 
       {modal && (
         <WastageModal

@@ -1041,7 +1041,7 @@ function FloorPlan({
 
   if (tables.length === 0) {
     return (
-      <div className="flex flex-1 items-center justify-center bg-[#f6f8fa]">
+      <div className="flex flex-1 items-center justify-center bg-[#f6f8fa] dark:bg-[#171717]">
         <p className="rounded-lg bg-white px-4 py-2 text-xs font-medium text-gray-500 shadow-sm">
           No tables match this filter.
         </p>
@@ -1050,7 +1050,7 @@ function FloorPlan({
   }
 
   return (
-    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#f6f8fa] p-3 scrollbar-hide">
+    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#f6f8fa] dark:bg-[#171717] p-3 scrollbar-hide">
       {sectionsToShow.map((section) => {
         const sectionTables = tables.filter((t) => t.section === section);
         if (sectionTables.length === 0) return null;

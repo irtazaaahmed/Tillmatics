@@ -174,3 +174,111 @@ export function dialPillAt(index: number) {
 export function isDialFilled(index: number, value: number): boolean {
   return clampPercent(value) >= (index + 0.5) * (100 / DIAL.segments);
 }
+
+/**
+ * The Order Status half-donut: a 180° band about (100, 90). It used to be one stroked arc of 24
+ * units at r=78, so its painted edges are 66 and 90 and those numbers are the contract — the band
+ * cannot move when the stroke becomes a fill.
+ *
+ * `corner` is this app's `rounded-md` (3.2256px, `--radius: 0.28rem × 0.8` at `html{font-size:90%}`)
+ * divided by the 1.3 px/unit the svg renders at inside its `max-w-[260px]` box. `gap` is the
+ * daylight each segment leaves before the next, previously a 1.5-unit dasharray trim measured on
+ * `rMid` — the radius the old stroke ran along, kept so the band's footprint is unchanged.
+ */
+export const ARC = {
+  cx: 100,
+  cy: 90,
+  rInner: 66,
+  rMid: 78,
+  rOuter: 90,
+  gap: 1.5,
+  corner: 2.4812,
+} as const;
+
+/**
+ * The Payment Distribution ring: the card paints its band at r=72, so its edges are 60 and 84 —
+ * the same 24-unit thickness as the Order Status band above it, taken off the 28 the dasharray
+ * stroke carried until 2026-11-16. `slot` is the daylight between neighbours, the 4 units the
+ * dasharray cut out of each boundary. `corner` is this app's `rounded-md` (3.2256px) divided by the
+ * 1.3895 px/unit the svg's x axis gives it in its 277.9px box; the y axis is 1.3489, so corners
+ * land between 3.17px and 3.23px across the ring — the same 0.06px the `preserveAspectRatio="none"`
+ * stretch already puts on every other radius here. Re-derived with the box on every notch, or the
+ * token drifts with it.
+ */
+export const PAY = {
+  cx: 100,
+  cy: 90,
+  rInner: 60,
+  rMid: 72,
+  rOuter: 84,
+  slot: 4,
+  corner: 2.3214,
+} as const;
+
+/**
+ * The shared shape of the Overview's two banded rings: an annulus sector with all four corners
+ * rounded. A stroked arc cannot do this — `stroke-linecap="round"` rounds an end to half the band,
+ * six times the token. Each corner is a quadratic whose control point is the sharp corner it
+ * replaces, the same trick `dialPillAt` uses at the rim, trimmed `corner` along the circular edge
+ * and the same distance along the end face. A sector shorter than two corners sheds radius rather
+ * than folding over itself, which is what a near-zero fraction produces.
+ *
+ * `slot` is the daylight at each end as arc length on `rMid`, so the gap stays centred on its
+ * boundary the way the dasharray centred it. Zero leaves the faces radial — Order Status cuts its
+ * own daylight in the caller — and a positive number turns them into PARALLEL chords `slot` apart,
+ * the only way a gap can hold one width from hub to rim. A radial slot is a wedge: 4.8 units at the
+ * Payment ring's outer edge against 3.2 at its inner.
+ */
+function bandSector(
+  b: { cx: number; cy: number; rMid: number; rInner: number; rOuter: number },
+  a0: number,
+  a1: number,
+  slot: number,
+  corner: number,
+): string {
+  const half = slot / 2;
+  // The chord whose normal is the radius at `theta`, offset `half` along the tangent, meets the
+  // circle of radius r at theta + asin(half / r) — so one face crosses both radii on the same line.
+  const face = (theta: number, r: number, sign: number) => theta + (half ? sign * Math.asin(half / r) : 0);
+  const [lo, hi] = a0 <= a1 ? [a0, a1] : [a1, a0];
+  const edges = [
+    [b.rOuter, face(lo, b.rOuter, 1)],
+    [b.rOuter, face(hi, b.rOuter, -1)],
+    [b.rInner, face(hi, b.rInner, -1)],
+    [b.rInner, face(lo, b.rInner, 1)],
+  ] as [number, number][];
+  const pt = ([r, rad]: [number, number]) => ({ x: b.cx + r * Math.cos(rad), y: b.cy + r * Math.sin(rad) });
+  const v = edges.map(pt);
+  const dist = (i: number, j: number) => Math.hypot(v[j].x - v[i].x, v[j].y - v[i].y);
+  const arcLen = (i: number, j: number) => Math.abs(edges[j][1] - edges[i][1]) * edges[i][0];
+  const c = Math.min(corner, dist(1, 2) / 2, arcLen(0, 1) / 2, arcLen(2, 3) / 2);
+  const side = (i: number, j: number) => {
+    const t = c / dist(i, j);
+    return { x: v[i].x + (v[j].x - v[i].x) * t, y: v[i].y + (v[j].y - v[i].y) * t };
+  };
+  const onArc = (i: number, dir: number) => pt([edges[i][0], edges[i][1] + (dir * c) / edges[i][0]]);
+  const large = (i: number, j: number) => (Math.abs(edges[j][1] - edges[i][1]) - (2 * c) / edges[i][0] > Math.PI ? 1 : 0);
+  const s = (p: { x: number; y: number }) => `${p.x} ${p.y}`;
+  return [
+    `M ${s(onArc(0, 1))}`,
+    `A ${b.rOuter} ${b.rOuter} 0 ${large(0, 1)} 1 ${s(onArc(1, -1))}`,
+    `Q ${s(v[1])} ${s(side(1, 2))}`,
+    `L ${s(side(2, 1))}`,
+    `Q ${s(v[2])} ${s(onArc(2, -1))}`,
+    `A ${b.rInner} ${b.rInner} 0 ${large(2, 3)} 0 ${s(onArc(3, 1))}`,
+    `Q ${s(v[3])} ${s(side(3, 0))}`,
+    `L ${s(side(0, 3))}`,
+    `Q ${s(v[0])} ${s(onArc(0, 1))}`,
+    'Z',
+  ].join(' ');
+}
+
+/** One Order Status sector: radial faces, because the caller already cut the daylight out of them. */
+export function arcSectorPath(a0: number, a1: number): string {
+  return bandSector(ARC, a0, a1, 0, ARC.corner);
+}
+
+/** One Payment segment: parallel-chord daylight, rounded at every corner like the band above it. */
+export function paySegmentPath(a0: number, a1: number): string {
+  return bandSector(PAY, a0, a1, PAY.slot, PAY.corner);
+}

@@ -122,7 +122,7 @@ function CardPreview({ name, price, description, image }: { name: string; price:
             src="/products/cart-bag.png"
             alt=""
             aria-hidden="true"
-            className="pointer-events-none h-10 w-10 object-contain"
+            className="pointer-events-none h-10 w-10 object-contain dark:invert"
           />
         </div>
       </div>
@@ -967,7 +967,7 @@ export default function Products({
                               src="/products/cart-bag.png"
                               alt=""
                               aria-hidden="true"
-                              className="pointer-events-none h-10 w-10 object-contain"
+                              className="pointer-events-none h-10 w-10 object-contain dark:invert"
                             />
                           </div>
                         </div>

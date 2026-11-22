@@ -389,6 +389,19 @@ export const EXPENSE_CATEGORIES = [
 
 export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number] | (string & {});
 
+/**
+ * A managed expense picklist entry. Retiring one hides it from the picker while
+ * every line already written against it keeps its name, so history never moves.
+ */
+export interface ExpenseCategoryDef {
+  name: string;
+  active: boolean;
+}
+
+/** The picklist a device starts with: the compile-time list, all live. */
+export const seedExpenseCategories = (): ExpenseCategoryDef[] =>
+  EXPENSE_CATEGORIES.map((name) => ({ name, active: true }));
+
 /** Payment status. Non-paid, supplier-linked expenses add to that supplier's outstanding. */
 export type ExpenseStatus = 'Paid' | 'Pending' | 'Overdue';
 
@@ -404,6 +417,52 @@ export interface Expense {
   /** Optional supplier link. Linked expenses roll into that supplier's billed / outstanding balance. */
   supplierId?: number | null;
   status: ExpenseStatus;
+}
+
+/**
+ * A movement in the petty float — the cash box, not the till drawer.
+ *
+ * A Payout also writes an ordinary Expense line, because that is the same money
+ * seen twice: the float records where the note left, the expense records what it
+ * bought. Keeping one write behind the other is what stops the P&L counting a
+ * carton of milk twice, and it is why a payout's amount is never editable here —
+ * correcting one means deleting the movement, which takes its expense line with
+ * it, and logging it again.
+ */
+export interface PettyMovement {
+  id: number;
+  date: string;
+  kind: 'Opening' | 'Top-up' | 'Payout';
+  /** Always positive; `kind` carries the direction. */
+  amount: number;
+  description: string;
+  /** Category a payout posts under; defaults to 'Petty cash'. */
+  category?: string;
+  vendor?: string;
+  by: string;
+  /** The expense line this payout posted, so deleting the movement can undo it. */
+  expenseId?: number | null;
+}
+
+/**
+ * A declared bank credit for a period's card and online volume. There is no bank
+ * feed in this app, so the credit is typed in by the owner and the screen's job
+ * is to show how far it sits from what the volume and the MDR say it should be.
+ */
+export interface BankSettlement {
+  id: number;
+  /** Inclusive ISO day window the credit covers. */
+  from: string;
+  to: string;
+  bank: string;
+  reference: string;
+  /** What the bank actually paid in. */
+  credited: number;
+  /** Merchant discount rate charged on the volume, as a percent. */
+  mdrPct: number;
+  note?: string;
+  declaredAt: string;
+  by: string;
 }
 
 export type WastageReason =
@@ -799,7 +858,8 @@ export type AuditAction =
   | 'DAMAGE_OR_REJECTION'
   | 'RETURN_TO_SUPPLIER'
   | 'CANCELLATION'
-  | 'STOCK_ADJUSTMENT';
+  | 'STOCK_ADJUSTMENT'
+  | 'PAR_LEVEL_SET';
 
 export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   RESTOCK_CREATED: 'Restock request created',
@@ -816,6 +876,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   RETURN_TO_SUPPLIER: 'Return to supplier',
   CANCELLATION: 'Cancellation',
   STOCK_ADJUSTMENT: 'Stock adjustment',
+  PAR_LEVEL_SET: 'Par / reorder level set',
 };
 
 /** What kind of record an audit event is anchored to (for cross-navigation). */
@@ -933,6 +994,12 @@ export interface InventoryState {
    * removed; a reversal is itself a new event.
    */
   auditEvents: AuditEvent[];
+  /** Managed expense picklist (Finance ▸ Categories). */
+  expenseCategories: ExpenseCategoryDef[];
+  /** Petty float movements (Finance ▸ Petty Cash). */
+  pettyMovements: PettyMovement[];
+  /** Declared bank credits for card/online volume (Finance ▸ Settlement). */
+  settlements: BankSettlement[];
 }
 
 /** Payment-terms string → number of credit days ("Net 30" → 30, "Prepaid" → 0). */
@@ -1862,6 +1929,9 @@ function buildInitialState(): InventoryState {
     transfers: [],
     productionRecipes: seedProductionRecipes(),
     productionBatches: [],
+    expenseCategories: seedExpenseCategories(),
+    pettyMovements: [],
+    settlements: [],
     auditEvents: [],
   });
 }
@@ -2768,6 +2838,76 @@ export function saveItem(input: SaveItemInput): InventoryItem {
   ];
   emit();
   return created;
+}
+
+export interface UpdateParLevelsInput {
+  itemId: number;
+  /** Target stock level (units) the shelf is restocked up to. */
+  parLevel: number;
+  /** The trigger at which the item is treated as Low Stock and reordered. */
+  reorderPoint: number;
+  reason: string;
+  user?: string;
+}
+
+/**
+ * Rule 15's metadata rule, applied to the reorder policy: `parLevel` used to be
+ * write-once at item create, so it silently froze at whatever the item was
+ * opened with. This is the only sanctioned setter for both thresholds. It moves
+ * no stock — it re-runs `deriveItem` so status/available never drift, and writes
+ * one audited event per changed field.
+ */
+export function updateItemParLevels(input: UpdateParLevelsInput): MutationResult {
+  const item = state.items.find((i) => i.id === input.itemId);
+  if (!item) return { ok: false, reason: 'Item not found' };
+  if (!input.reason?.trim()) return { ok: false, reason: 'A reason is required' };
+
+  const parLevel = +Number(input.parLevel ?? 0).toFixed(3);
+  const reorderPoint = +Number(input.reorderPoint ?? 0).toFixed(3);
+  if (!Number.isFinite(parLevel) || !Number.isFinite(reorderPoint)) {
+    return { ok: false, reason: 'Par level and reorder level must be numbers' };
+  }
+  if (parLevel < 0 || reorderPoint < 0) {
+    return { ok: false, reason: 'Par level and reorder level cannot be negative' };
+  }
+  if (reorderPoint > parLevel) {
+    return { ok: false, reason: 'The reorder level cannot sit above the par level' };
+  }
+
+  const parChanged = parLevel !== (item.parLevel ?? 0);
+  const reorderChanged = reorderPoint !== item.reorderPoint;
+  if (!parChanged && !reorderChanged) return { ok: true };
+
+  const user = input.user ?? actorName();
+  const updated = deriveItem({ ...item, parLevel, reorderPoint });
+  state.items = state.items.map((i) => (i.id === item.id ? updated : i));
+
+  if (parChanged) {
+    recordAuditEvent({
+      action: 'PAR_LEVEL_SET',
+      summary: `Par level for ${item.name}: ${item.parLevel} → ${parLevel} ${item.unit}`,
+      field: 'parLevel',
+      oldValue: item.parLevel,
+      newValue: parLevel,
+      reason: input.reason.trim(),
+      source: { type: 'item', id: item.id, ref: item.sku },
+      user,
+    });
+  }
+  if (reorderChanged) {
+    recordAuditEvent({
+      action: 'PAR_LEVEL_SET',
+      summary: `Reorder level for ${item.name}: ${item.reorderPoint} → ${reorderPoint} ${item.unit}`,
+      field: 'reorderPoint',
+      oldValue: item.reorderPoint,
+      newValue: reorderPoint,
+      reason: input.reason.trim(),
+      source: { type: 'item', id: item.id, ref: item.sku },
+      user,
+    });
+  }
+  emit();
+  return { ok: true };
 }
 
 export interface DeleteItemResult {
@@ -5012,6 +5152,221 @@ export function deleteExpense(id: number) {
   emit();
 }
 
+/* ------------------------- Finance: categories ---------------------------- */
+
+export interface SaveExpenseCategoryInput {
+  /** The name to store. Pass `previousName` to rename an existing one. */
+  name: string;
+  previousName?: string;
+  active?: boolean;
+  user?: string;
+}
+
+/**
+ * Add or rename a managed expense category.
+ *
+ * A rename rewrites every expense line carrying the old name, so the P&L never
+ * splits one real cost across two spellings. It is deliberately not available
+ * when the target name already exists — merging two categories silently would
+ * move money between lines the owner never touched, so that stays a retire plus
+ * a re-entry.
+ */
+export function saveExpenseCategory(input: SaveExpenseCategoryInput): MutationResult {
+  const name = input.name.trim();
+  if (!name) return { ok: false, reason: 'A category needs a name' };
+  const previous = (input.previousName ?? '').trim();
+  const lower = name.toLowerCase();
+  /** Another picklist entry already answers to this name, case-insensitively. */
+  const clash = (self?: ExpenseCategoryDef) =>
+    state.expenseCategories.some((c) => c !== self && c.name.toLowerCase() === lower);
+
+  if (!previous) {
+    if (clash()) return { ok: false, reason: 'That category already exists' };
+    state.expenseCategories = [...state.expenseCategories, { name, active: input.active ?? true }];
+    emit();
+    return { ok: true };
+  }
+
+  if (previous === name) return { ok: true };
+  const self = state.expenseCategories.find((c) => c.name === previous);
+  if (!self) return { ok: false, reason: `No category called ${previous}` };
+  if (clash(self)) return { ok: false, reason: 'Another category already uses that name' };
+
+  state.expenseCategories = state.expenseCategories.map((c) =>
+    c === self ? { ...c, name, active: input.active ?? c.active } : c,
+  );
+  state.expenses = state.expenses.map((e) =>
+    e.category === previous ? { ...e, category: name } : e,
+  );
+  emit();
+  return { ok: true };
+}
+
+/** Retire or restore a category. Retiring hides it from the picker only. */
+export function setExpenseCategoryActive(name: string, active: boolean): MutationResult {
+  const found = state.expenseCategories.find((c) => c.name === name);
+  if (!found) return { ok: false, reason: 'No category with that name' };
+  if (active) {
+    state.expenseCategories = state.expenseCategories.map((c) => (c.name === name ? { ...c, active: true } : c));
+    emit();
+    return { ok: true };
+  }
+  const live = state.expenseCategories.filter((c) => c.active && c.name !== name).length;
+  if (live === 0) return { ok: false, reason: 'Retire at least one category so the picker is never empty' };
+  state.expenseCategories = state.expenseCategories.map((c) => (c.name === name ? { ...c, active: false } : c));
+  emit();
+  return { ok: true };
+}
+
+/* -------------------------- Finance: petty cash --------------------------- */
+
+export interface SavePettyInput {
+  date: string;
+  kind: 'Opening' | 'Top-up' | 'Payout';
+  /** Always positive; `kind` carries the direction. */
+  amount: number;
+  description: string;
+  /** Category a payout posts under; defaults to 'Petty cash'. */
+  category?: string;
+  vendor?: string;
+  user?: string;
+}
+
+/**
+ * Log one movement of the petty float.
+ *
+ * A Payout writes an ordinary Expense line in the same call, because the float is
+ * a payment channel, not a second profit and loss: the milk has to appear in the
+ * expense report exactly once. Opening and top-up post nothing — they move money
+ * between the bank and the box, which is not a cost.
+ */
+export function savePettyMovement(input: SavePettyInput): MutationResult {
+  if (!input.date) return { ok: false, reason: 'Pick the day the money moved' };
+  const amount = +Number(input.amount ?? 0).toFixed(3);
+  if (!(amount > 0)) return { ok: false, reason: 'A float movement needs an amount above zero' };
+  const description = input.description.trim();
+  if (!description) return { ok: false, reason: 'Say what the money was for' };
+
+  if (input.kind === 'Payout') {
+    const category = (input.category || 'Petty cash').trim();
+    if (!state.expenseCategories.some((c) => c.name.toLowerCase() === category.toLowerCase())) {
+      state.expenseCategories = [...state.expenseCategories, { name: category, active: true }];
+    }
+    saveExpense({
+      date: input.date,
+      category,
+      description,
+      amount,
+      paymentMethod: 'Cash',
+      approvedBy: input.user ?? actorName(),
+      vendor: (input.vendor || 'Petty float').trim(),
+      supplierId: null,
+      status: 'Paid',
+    });
+    // saveExpense prepends, so the line it just wrote is the head of the list.
+    const posted = state.expenses[0];
+    const id = nextId(state.pettyMovements);
+    state.pettyMovements = [
+      { id, date: input.date, kind: 'Payout', amount, description, category, vendor: input.vendor?.trim() || 'Petty float', by: input.user ?? actorName(), expenseId: posted?.id ?? null },
+      ...state.pettyMovements,
+    ];
+    emit();
+    return { ok: true };
+  }
+
+  const id = nextId(state.pettyMovements);
+  state.pettyMovements = [
+    { id, date: input.date, kind: input.kind, amount, description, by: input.user ?? actorName() },
+    ...state.pettyMovements,
+  ];
+  emit();
+  return { ok: true };
+}
+
+/**
+ * Remove a float movement. A payout takes its expense line with it, so undoing a
+ * mistyped payout cannot leave an orphan cost behind in the P&L.
+ */
+export function deletePettyMovement(id: number): MutationResult {
+  const found = state.pettyMovements.find((m) => m.id === id);
+  if (!found) return { ok: false, reason: 'Movement not found' };
+  state.pettyMovements = state.pettyMovements.filter((m) => m.id !== id);
+  if (found.kind === 'Payout' && found.expenseId != null) {
+    state.expenses = state.expenses.filter((e) => e.id !== found.expenseId);
+  }
+  emit();
+  return { ok: true };
+}
+
+/* ------------------------- Finance: settlement ---------------------------- */
+
+export interface SaveSettlementInput {
+  id?: number;
+  from: string;
+  to: string;
+  bank: string;
+  reference: string;
+  /** What the bank actually credited for the window. */
+  credited: number;
+  /** Merchant discount rate as a percent of the deposited volume. */
+  mdrPct: number;
+  note?: string;
+  user?: string;
+}
+
+/** Declare (or correct) what the bank paid in for a window's card/online volume. */
+export function saveSettlement(input: SaveSettlementInput): MutationResult {
+  if (!input.from || !input.to) return { ok: false, reason: 'Pick the days the credit covers' };
+  if (input.to < input.from) return { ok: false, reason: 'The end day cannot sit before the start day' };
+  if (!input.bank.trim()) return { ok: false, reason: 'Name the bank the credit landed in' };
+  if (!input.reference.trim()) return { ok: false, reason: 'Quote the bank reference so the credit is traceable' };
+  const credited = +Number(input.credited ?? 0).toFixed(2);
+  if (!Number.isFinite(credited)) return { ok: false, reason: 'The credited amount must be a number' };
+  const mdrPct = +Number(input.mdrPct ?? 0).toFixed(3);
+  if (!(mdrPct >= 0 && mdrPct <= 100)) return { ok: false, reason: 'MDR is a percent between 0 and 100' };
+
+  if (input.id) {
+    const found = state.settlements.find((s) => s.id === input.id);
+    if (!found) return { ok: false, reason: 'Settlement not found' };
+    state.settlements = state.settlements.map((s) =>
+      s.id === input.id
+        ? { ...s, from: input.from, to: input.to, bank: input.bank.trim(), reference: input.reference.trim(), credited, mdrPct, note: input.note?.trim() || undefined }
+        : s,
+    );
+    emit();
+    return { ok: true };
+  }
+
+  const dupe = state.settlements.find((s) => s.reference.trim().toLowerCase() === input.reference.trim().toLowerCase());
+  if (dupe) return { ok: false, reason: `Reference ${dupe.reference} is already declared` };
+
+  const id = nextId(state.settlements);
+  state.settlements = [
+    {
+      id,
+      from: input.from,
+      to: input.to,
+      bank: input.bank.trim(),
+      reference: input.reference.trim(),
+      credited,
+      mdrPct,
+      note: input.note?.trim() || undefined,
+      declaredAt: new Date().toISOString(),
+      by: input.user ?? actorName(),
+    },
+    ...state.settlements,
+  ];
+  emit();
+  return { ok: true };
+}
+
+export function deleteSettlement(id: number): MutationResult {
+  if (!state.settlements.some((s) => s.id === id)) return { ok: false, reason: 'Settlement not found' };
+  state.settlements = state.settlements.filter((s) => s.id !== id);
+  emit();
+  return { ok: true };
+}
+
 interface WastageInput {
   itemId: number;
   qtyWasted: number;
@@ -6538,6 +6893,12 @@ export const usePurchaseOrders = () => useStore((s) => s.purchaseOrders);
 export const useReceipts = () => useStore((s) => s.receipts);
 export const useDeliveryAttempts = () => useStore((s) => s.deliveryAttempts);
 export const useExpenses = () => useStore((s) => s.expenses);
+/** Managed expense picklist; the Finance ▸ Categories tab is the only writer. */
+export const useExpenseCategories = () => useStore((s) => s.expenseCategories);
+/** Petty float movements — money in (opening, top-up) and out (payout). */
+export const usePettyMovements = () => useStore((s) => s.pettyMovements);
+/** Declared bank credits for card/online volume (Finance ▸ Settlement). */
+export const useSettlements = () => useStore((s) => s.settlements);
 export const useWastage = () => useStore((s) => s.wastage);
 export const useBatches = () => useStore((s) => s.batches);
 export const useMovements = () => useStore((s) => s.movements);

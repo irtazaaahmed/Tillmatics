@@ -4,7 +4,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 
 export default function RootLoading() {
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#fafafa]">
+    <div className="flex h-screen w-screen overflow-hidden bg-[#fafafa] dark:bg-[#171717]">
       {/* Sidebar Skeleton */}
       <aside className="hidden md:flex w-64 flex-col border-r border-gray-100 bg-white p-4 justify-between shrink-0">
         <div className="space-y-6">

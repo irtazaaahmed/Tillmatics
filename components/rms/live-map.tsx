@@ -139,7 +139,7 @@ export default function LiveMap({
         zoomControl={false}
         attributionControl={false}
         className="h-full w-full"
-        style={{ background: '#f8fafc' }}
+        style={{ background: 'var(--muted)' }}
       >
         <MapController onReady={setMap} />
         <TileLayer url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png" />

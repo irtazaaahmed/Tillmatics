@@ -9,7 +9,7 @@ import dynamic from 'next/dynamic'
 export default dynamic(() => import('./fleet-map'), {
   ssr: false,
   loading: () => (
-    <div className="flex h-full w-full items-center justify-center bg-[#f1f3f5] text-xs text-gray-400">
+    <div className="flex h-full w-full items-center justify-center bg-[#f1f3f5] text-xs text-gray-400 dark:bg-[#262626]">
       Loading map…
     </div>
   ),
