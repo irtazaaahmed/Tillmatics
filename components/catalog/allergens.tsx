@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, X, Plus } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import { Panel } from '@/components/reports/report-ui';
 import { StatusBadge } from '@/components/operations/operations-ui';
 
@@ -22,7 +22,7 @@ export default function Allergens() {
   const [allergens, setAllergens] = useState<Allergen[]>(() => {
     const stored = typeof window !== 'undefined' && window.localStorage.getItem('pos:allergens');
     if (stored) {
-      return JSON.parse(stored).map((a: any) => ({
+      return JSON.parse(stored).map((a: Allergen) => ({
         id: a.id,
         name: a.name,
         isActive: a.isActive !== false,
