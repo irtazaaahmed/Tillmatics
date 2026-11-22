@@ -45,7 +45,7 @@ function DialArc({ value, label, children }: { value: number; label: string; chi
             key={i}
             d={p.d}
             transform={`translate(${DIAL.cx} ${DIAL.cy}) rotate(${p.rotate})`}
-            className={isDialFilled(i, value) ? 'fill-[#000000]' : 'fill-[#EBEBEB] dark:fill-neutral-700'}
+            className={isDialFilled(i, value) ? 'fill-[#000000] dark:fill-white' : 'fill-[#EBEBEB] dark:fill-neutral-700'}
           />
         ))}
       </svg>
@@ -103,7 +103,6 @@ function StorageDial({ used }: { used: number | null }) {
   );
 }
 
-const FO_BAR_INK = '#000000';
 const FO_LINE_INK = '#dc2626';
 
 function FinancialOverviewCard({ rows, rangeLabel }: { rows: FinanceDayRow[]; rangeLabel: string }) {
@@ -130,7 +129,7 @@ function FinancialOverviewCard({ rows, rangeLabel }: { rows: FinanceDayRow[]; ra
             on a stroke for the line, so the key reads even without colour. */}
         <div className="flex items-center gap-4">
           <span className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-500 dark:text-gray-400">
-            <span className="h-3 w-2 rounded-full" style={{ background: FO_BAR_INK }} />
+            <span className="h-3 w-2 rounded-full bg-black dark:bg-white" />
             Sales
           </span>
           <span className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-500 dark:text-gray-400">
@@ -161,7 +160,7 @@ function FinancialOverviewCard({ rows, rangeLabel }: { rows: FinanceDayRow[]; ra
                   />
                 )}
               />
-              <Bar yAxisId="left" dataKey="revenue" fill={FO_BAR_INK} radius={[3.2256, 3.2256, 0, 0]} maxBarSize={32} activeBar={{ fill: FO_BAR_INK }} />
+              <Bar yAxisId="left" dataKey="revenue" fill="currentColor" radius={[3.2256, 3.2256, 0, 0]} maxBarSize={32} activeBar={{ fill: 'currentColor' }} />
               <Line
                 yAxisId="expenses"
                 type="monotone"

@@ -397,7 +397,7 @@ export default function HeldOrders({ range }: { range?: RangeId }) {
       {sorted.length === 0 ? (
           <div className="flex h-full w-full flex-col items-center justify-center rounded-xl border border-gray-200 bg-white py-16 text-center shadow-sm">
             <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-3 mt-2">
-              <Pause className="w-6 h-6 fill-gray-900 text-gray-900" aria-hidden />
+              <Pause className="w-6 h-6 fill-gray-900 text-gray-900 dark:fill-white dark:text-white" aria-hidden />
             </div>
             <h3 className="text-[16px] font-bold text-slate-900 mb-2">No held orders yet</h3>
             <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
