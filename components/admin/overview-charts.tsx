@@ -32,7 +32,9 @@ import type { InventoryItem } from '@/lib/inventory-store';
 import { ORDER_TYPE_LABEL, effectiveKitchenStatus } from '@/components/operations/operations-ui';
 import { GAUGE, angleFor, clampPercent, isPillFilled, needlePoints, pillAt, pointAt } from '@/lib/gauge-geometry';
 
-const INK = '#000000';
+// The neutral series: black ink on paper, light ink on black. A literal
+// '#000000' disappeared entirely once the dark surface became pure black.
+const INK = 'var(--foreground)';
 const RED = '#dc2626';
 const EMERALD = '#10b981';
 const AMBER = '#f59e0b';

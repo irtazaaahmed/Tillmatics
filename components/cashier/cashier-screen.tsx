@@ -4360,7 +4360,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
         {heldOrders.length === 0 ? (
           <div className="flex-1 px-8 pt-2 pb-4 flex flex-col items-center justify-center text-center h-full">
             <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-3 mt-2">
-              <Pause className="w-6 h-6 fill-gray-900 text-gray-900" aria-hidden />
+              <Pause className="w-6 h-6 fill-gray-900 text-gray-900 dark:fill-white dark:text-white" aria-hidden />
             </div>
             <h3 className="text-[16px] font-bold text-slate-900 mb-2">No held orders yet</h3>
             <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
