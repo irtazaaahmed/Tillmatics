@@ -250,7 +250,7 @@ export default function POSLogin() {
   }
 
   return (
-    <main className="flex items-center justify-center min-h-svh bg-gray-50 py-6">
+    <main className="flex items-center justify-center min-h-svh bg-gray-50 py-6 dark:bg-background">
       <div className="flex flex-col items-center gap-7">
         {/* Storefront Awning */}
         <Image
