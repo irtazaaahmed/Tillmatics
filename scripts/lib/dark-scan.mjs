@@ -106,7 +106,7 @@ export const SCAN = () =>
       return lum(`rgb(${out.r} ${out.g} ${out.b})`);
     };
 
-    const out = { ink: [], icon: [], lightSurface: [] };
+    const out = { ink: [], icon: [], lightSurface: [], paint: [] };
     const seen = new Set();
     const key = (arr, o) => {
       const k = arr + o.cls + (o.txt || '');
@@ -168,16 +168,41 @@ export const SCAN = () =>
           if (key('x', o)) out.icon.push(o);
         }
       }
+      // 4. Chart paint: the series colour of a bar/line/arc is set through the
+      //    fill/stroke attribute or CSS, not `color`, so a hardcoded black
+      //    series is invisible on a dark card and the icon test above never
+      //    sees it. Measure the geometry's own paint against what is behind it.
+      // SVG element tagName is lowercase, unlike HTML — matching 'PATH' never hits.
+      if (/^(rect|path|circle|polygon|line)$/.test(el.tagName) && el.closest('svg')) {
+        const paint = cs.fill && cs.fill !== 'none' ? cs.fill : cs.stroke && cs.stroke !== 'none' ? cs.stroke : null;
+        const pl = paint ? parse(paint) : null;
+        if (pl && pl.a > 0.6) {
+          const fg = lum(paint);
+          if (fg !== null && ratio(fg, bg) < 3) {
+            const chart = el.closest('.recharts-wrapper, [class*="chart"], svg');
+            const o = {
+              cls: `${(chart?.className?.baseVal ?? chart?.className ?? '').toString().slice(0, 40)} ${el.tagName.toLowerCase()} ${paint.slice(0, 28)}`,
+              bg: +bg.toFixed(2),
+              fg: +fg.toFixed(2),
+              cr: +ratio(fg, bg).toFixed(2),
+              sev: 'broken',
+            };
+            if (key('p', o)) out.paint.push(o);
+          }
+        }
+      }
     }
     const cap = (a) => a.slice(0, 40);
     return {
       lightSurface: cap(out.lightSurface),
       ink: cap(out.ink),
       icon: cap(out.icon),
+      paint: cap(out.paint),
       counts: {
         lightSurface: out.lightSurface.length,
         ink: out.ink.length,
         icon: out.icon.length,
+        paint: out.paint.length,
         nodes: document.querySelectorAll('body *').length,
       },
     };
