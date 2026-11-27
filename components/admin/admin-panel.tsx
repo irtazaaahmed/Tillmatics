@@ -144,6 +144,10 @@ const LoyaltyScreen = dynamic(() => import('@/components/marketing/loyalty-scree
 const GiftCardsScreen = dynamic(() => import('@/components/marketing/gift-cards-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const FinancialReport = dynamic(() => import('@/components/reports/financial-report'), { ssr: false, loading: () => <TableSkeleton /> });
 const ContractsScreen = dynamic(() => import('@/components/staff/contracts-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const OnboardingScreen = dynamic(() => import('@/components/staff/onboarding-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const CertificationsScreen = dynamic(() => import('@/components/staff/certifications-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ExpenseClaimsScreen = dynamic(() => import('@/components/staff/expense-claims-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ReviewsScreen = dynamic(() => import('@/components/staff/reviews-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -979,6 +983,14 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <StaffManagement key="roles" initialTab="roles" />
           ) : activeTab === 'contracts' ? (
             <ContractsScreen />
+          ) : activeTab === 'onboarding' ? (
+            <OnboardingScreen />
+          ) : activeTab === 'certifications' ? (
+            <CertificationsScreen />
+          ) : activeTab === 'expense-claims' ? (
+            <ExpenseClaimsScreen />
+          ) : activeTab === 'reviews' ? (
+            <ReviewsScreen />
           ) : activeTab === 'stock-levels' ? (
             <StockLevels range={range} />
           ) : activeTab === 'stock-movements' ? (
