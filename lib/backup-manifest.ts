@@ -152,6 +152,7 @@ export const DOMAINS: Domain[] = [
     label: 'Accounting',
     keys: [
       { key: 'rms:accounting', label: 'Chart of accounts, journal entries and cost centres' },
+      { key: 'rms:fixed-assets', label: 'Capital asset register' },
     ],
   },
   {
@@ -340,6 +341,8 @@ export const MODULES: ModuleGroup[] = [
       { id: 'general-ledger', label: 'Ledger', derived: 'A pure view over posted journal entries.' },
       { id: 'trial-balance', label: 'Trial', derived: 'A pure view over posted journal entries.' },
       { id: 'pnl', label: 'P&L', derived: 'A pure view over posted journal entries.' },
+      { id: 'balance-sheet', label: 'Balance', derived: 'A pure view over posted journal entries.' },
+      { id: 'fixed-assets', label: 'Assets', keys: ['rms:fixed-assets'] },
       { id: 'cost-centres', label: 'Cost Centres', derived: 'Centres live in the same register as the accounts.' },
     ],
   },

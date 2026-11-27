@@ -231,4 +231,28 @@ assert.equal(kitchen.credit, 20000, 'and so does its tagged credit');
 assert.equal(unalloc.lines, 1, 'the untagged credit shows as unallocated instead of vanishing');
 assert.equal(unalloc.credit, 10000);
 
+/* balance sheet: the same posted money read as a position — pure, additive,
+   asserted on synthetic entries so no real state is touched */
+const { balanceSheet } = await import('../lib/accounting-store.ts');
+
+const bsEmpty = balanceSheet([], new Set(['2026-12-05']));
+assert.equal(bsEmpty.hasPostings, false, 'a sheet built from nothing reports no postings instead of posing as a position');
+assert.equal(bsEmpty.difference, 0, 'and an empty ledger is not "out of balance"');
+
+const je = (date, lines) => ({ id: `chk-${date}-${lines[0].accountId}`, date, memo: 'check', source: 'manual', sourceRef: null, lines, createdBy: 'check', createdAt: 0 });
+const jl = (accountId, debit, credit) => ({ accountId, debit, credit, memo: '', costCentreId: null });
+const bsSyn = balanceSheet(
+  [je('2026-11-15', [jl('1000', 50000, 0), jl('4000', 0, 50000)]), je('2026-12-02', [jl('6100', 10000, 0), jl('1000', 0, 10000)])],
+  new Set(['2026-12-02']),
+);
+assert.equal(bsSyn.assets, 40000, 'assets are cumulative to the window end: the November takings cash plus the December rent out');
+assert.equal(bsSyn.liabilities, 0, 'nothing accrued');
+assert.equal(bsSyn.retainedForward, 50000, 'the pre-window result is carried forward, derived exactly as profitLoss computes it');
+assert.equal(bsSyn.currentResult, -10000, 'the window shows only its own movement');
+assert.equal(bsSyn.difference, 0, 'assets = liabilities + carried result + current result, to the paisa');
+
+const bsBroken = balanceSheet([je('2026-12-01', [jl('1000', 1000, 0), jl('4000', 0, 900)])], null);
+assert.equal(bsBroken.difference, 100, 'an entry hand-broken past postEntry surfaces the exact paisa gap, never rounded away');
+assert.equal(balanceSheet(getAccounting().entries, null).difference, 0, 'and the real, posted-everything store ledger balances as a position too');
+
 console.log('accounting-store: all assertions passed');
