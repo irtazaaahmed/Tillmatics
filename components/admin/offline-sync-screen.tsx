@@ -302,8 +302,8 @@ export default function OfflineSyncScreen() {
 
           {entries && unregistered.length > 0 && (
             <Panel
-              title="On the device, missing from the manifest"
-              subtitle="A snapshot would silently leave these out — the same warning the integrity scan raises."
+              title="On the device, outside the manifest"
+              subtitle="Backup will not copy these. Some belong here — a local UI preference is not data. A register that holds records belongs in the manifest."
             >
               <ul className="flex flex-col gap-1.5 p-3">
                 {unregistered.map((a) => (
