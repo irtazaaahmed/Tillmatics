@@ -21,6 +21,10 @@ const {
   creditSummary,
   rosterCounts,
   changeVs,
+  foodCostSplit,
+  wastageByDay,
+  wastageByItem,
+  cashJournal,
 } = await import('../lib/report-queries.ts');
 
 const order = (over) => ({
@@ -194,4 +198,143 @@ assert.deepEqual(changeVs(80, 100), { delta: '-20%', pct: -20 });
 assert.deepEqual(changeVs(50, 0), { delta: 'new', pct: null }, 'no baseline says new, never a fake percentage');
 assert.deepEqual(changeVs(0, 0), { delta: 'flat', pct: null });
 
-console.log('report-queries: tax rows, operator attribution, batch valuation, wastage, movement, credit and deltas all computed from stored fields only — all assertions passed');
+/* ------------------------------ foodCostSplit ------------------------------ */
+
+{
+  const out = foodCostSplit(
+    [
+      { revenue: 5000, units: 10, bucket: 'mapped' },
+      { revenue: 2000, units: 4, bucket: 'unmapped' },
+      { revenue: 1500, units: 3, bucket: 'deal' },
+      { revenue: 1000, units: 2, bucket: 'mapped' },
+    ],
+    1800,
+  );
+  assert.equal(out.mappedRevenue, 6000);
+  assert.equal(out.unmappedRevenue, 2000);
+  assert.equal(out.dealRevenue, 1500);
+  assert.equal(
+    out.mappedRevenue + out.unmappedRevenue + out.dealRevenue,
+    out.totalRevenue,
+    'the coverage split foots to total item revenue',
+  );
+  assert.deepEqual([out.mappedUnits, out.unmappedUnits, out.dealUnits], [12, 4, 3]);
+  assert.deepEqual([out.mappedLines, out.unmappedLines, out.dealLines], [2, 1, 1]);
+  assert.equal(out.pct, 30, 'ratio is booked draw over MAPPED revenue only');
+}
+
+{
+  // Unmapped-only window: there is a real revenue figure but no supportable
+  // ratio — pct must be null, never 0% dressed as "nothing wasted".
+  const out = foodCostSplit([{ revenue: 800, units: 2, bucket: 'unmapped' }], 0);
+  assert.equal(out.pct, null);
+  assert.equal(out.mappedRevenue, 0);
+  assert.equal(out.unmappedRevenue, 800);
+  // Empty sales list: everything empty, ratio null.
+  const empty = foodCostSplit([], 0);
+  assert.equal(empty.totalRevenue, 0);
+  assert.equal(empty.pct, null, 'an empty window yields no ratio, not a zero one');
+}
+
+/* ------------------------------ wastageByDay ------------------------------ */
+
+{
+  const days = ['2026-11-09', '2026-11-10', '2026-11-11'];
+  const out = wastageByDay(
+    [
+      { date: '2026-11-09', costImpact: 300, reason: 'Expired', comped: false },
+      { date: '2026-11-09', costImpact: 120, reason: 'Staff Meal', comped: true },
+      { date: '2026-11-11', costImpact: 45, reason: 'Spoilage', comped: false },
+      { date: '2026-10-30', costImpact: 9999, reason: 'Outside window', comped: false },
+    ],
+    days,
+  );
+  assert.equal(out.length, 3, 'quiet days stay in as zero rows, the chart needs the axis');
+  assert.deepEqual(out[1], { day: '2026-11-10', cost: 0, comped: 0, entries: 0 });
+  assert.deepEqual(out[0], { day: '2026-11-09', cost: 300, comped: 120, entries: 2 }, 'comps never enter cost');
+  assert.equal(out.reduce((s, r) => s + r.cost, 0), 345, 'per-day costs foot to in-window wastage');
+  assert.equal(out.reduce((s, r) => s + r.comped, 0), 120);
+  // Empty window: no rows at all — not a row of zeros claiming a finding.
+  assert.deepEqual(wastageByDay([{ date: '2026-11-09', costImpact: 1, reason: 'x', comped: false }], []), []);
+}
+
+/* ------------------------------ wastageByItem ------------------------------ */
+
+{
+  const out = wastageByItem(
+    [
+      { date: '2026-11-10', itemName: 'Tomatoes', unit: 'kg', qtyWasted: 1.5, costImpact: 600, comped: false },
+      { date: '2026-11-11', itemName: 'Tomatoes', unit: 'kg', qtyWasted: 0.25, costImpact: 100, comped: false },
+      { date: '2026-11-11', itemName: 'Burger', unit: 'pc', qtyWasted: 1, costImpact: 350, comped: true },
+      { date: '2026-01-01', itemName: 'Outside', unit: 'kg', qtyWasted: 9, costImpact: 9000, comped: false },
+    ],
+    new Set(['2026-11-10', '2026-11-11']),
+  );
+  assert.deepEqual(out, [
+    { itemName: 'Tomatoes', unit: 'kg', qty: 1.75, entries: 2, cost: 700, comped: 0 },
+    { itemName: 'Burger', unit: 'pc', qty: 1, entries: 1, cost: 0, comped: 350 },
+  ], 'windowed, grouped, comps separate, cost-descending');
+  const total = out.reduce((s, r) => s + r.cost, 0);
+  assert.equal(total, 700, 'by-item costs foot to the window total');
+  assert.deepEqual(wastageByItem([], new Set()), [], 'no logs, no rows');
+}
+
+/* -------------------------------- cashJournal -------------------------------- */
+
+{
+  const out = cashJournal({
+    sales: [
+      { day: '2026-11-11', tickets: 12, collected: 8000, onAccount: 1500 },
+      { day: '2026-11-10', tickets: 4, collected: 0, onAccount: 0 }, // no money, no row
+    ],
+    expenses: [
+      { id: 1, date: '2026-11-11', description: 'Vegetables purchase', category: 'Inventory', amount: 2000, status: 'Paid' },
+      { id: 2, date: '2026-11-10', description: 'Rent — Nov', category: 'Rent', amount: 5000, status: 'Pending' },
+      { id: 3, date: '2026-11-09', description: 'Payroll run — Oct 2026', category: 'Payroll', amount: 30000, status: 'Paid' },
+    ],
+    vendorPayments: [{ id: 7, date: '2026-11-10', amount: 1200, reference: 'SUP-7' }],
+    creditReceipts: [{ id: 9, date: '2026-11-11', amount: 900, description: 'Table 4 cleared' }],
+    refunds: [{ id: 'r1', date: '2026-11-11', amount: 500, method: 'cash', label: 'REF-12' }],
+    payrollPrefix: 'Payroll run — ',
+    pettyIds: new Set([1]),
+  });
+  const kinds = out.rows.map((r) => r.kind);
+  assert.equal(out.rows.length, 8, 'one row per recorded event; the zero-money day contributes none');
+  assert.ok(kinds.includes('payroll'), 'the payroll prefix gets its own kind');
+  assert.ok(kinds.includes('refund'), 'a completed money-moving refund is its own row');
+  const payrollRow = out.rows.find((r) => r.kind === 'payroll');
+  assert.equal(payrollRow.cashOut, 30000);
+  const billRow = out.rows.find((r) => r.kind === 'bill');
+  assert.equal(billRow.cashOut, 0, 'an unpaid bill moves paper, never cash');
+  assert.equal(billRow.memo, 5000);
+  const billedRow = out.rows.find((r) => r.kind === 'billed');
+  assert.equal(billedRow.memo, 1500);
+  assert.ok(out.rows[0].day === '2026-11-11', 'newest day first');
+  const pettyRow = out.rows.find((r) => r.kind === 'expense');
+  assert.ok(pettyRow.entry.includes('petty float'), 'a petty-posted expense says so');
+  assert.equal(out.totals.cashIn, 8000 + 900, 'collections + credit receipts');
+  assert.equal(out.totals.cashOut, 2000 + 30000 + 1200 + 500, 'paid expenses + payroll + vendor payments + refunds');
+  assert.equal(out.totals.net, out.totals.cashIn - out.totals.cashOut);
+  assert.equal(out.totals.billedOnAccount, 1500);
+  assert.equal(out.totals.unpaidBills, 5000);
+  assert.equal(
+    out.rows.reduce((s, r) => s + r.cashIn, 0),
+    out.totals.cashIn,
+    'totals foot to their own rows',
+  );
+  assert.equal(out.rows.reduce((s, r) => s + r.cashOut, 0), out.totals.cashOut);
+
+  // Empty window: an empty journal, not rows of zeros.
+  const none = cashJournal({
+    sales: [{ day: '2026-11-12', tickets: 0, collected: 0, onAccount: 0 }],
+    expenses: [],
+    vendorPayments: [],
+    creditReceipts: [],
+    payrollPrefix: 'Payroll run — ',
+  });
+  assert.deepEqual(none.rows, [], 'no records, no rows');
+  assert.equal(none.totals.cashIn, 0);
+  assert.equal(none.totals.net, 0);
+}
+
+console.log('report-queries: tax rows, operator attribution, batch valuation, wastage, movement, credit, deltas, food-cost coverage split, per-day and per-item waste, and the cash journal all computed from stored fields only — all assertions passed');

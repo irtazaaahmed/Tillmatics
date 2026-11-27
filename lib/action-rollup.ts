@@ -39,6 +39,7 @@ import {
   type ExpenseClaim,
 } from '@/lib/expense-claim-store';
 import { countOverdueReviews, type StaffReview } from '@/lib/review-store';
+import type { StaffMember } from '@/components/staff/staff-data';
 
 export type ActionGroup = 'quality' | 'people' | 'stock' | 'till';
 
@@ -74,7 +75,7 @@ export interface ActionSources {
   points: CcpPoint[];
   readings: TempReading[];
   certs: StaffCertification[];
-  staff: { id: string; role: string; status: string }[];
+  staff: Pick<StaffMember, 'id' | 'role' | 'status'>[];
   licences: StatutoryDoc[];
   recalls: RecallCase[];
   claims: ExpenseClaim[];
