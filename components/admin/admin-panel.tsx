@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo, useTransition, useSyncExternalStore } from 'react';
+import dynamic from 'next/dynamic';
 import { useLeave, usePayrollActions } from '@/lib/staff-store';
 import { DashboardSkeleton, TableSkeleton, FleetSkeleton, InventorySkeleton } from '@/components/shared/LoadingStates';
 import {
@@ -70,62 +71,68 @@ import {
 } from 'lucide-react';
 import AdminSidebar, { type AdminNavItem } from '@/components/admin/admin-sidebar';
 import { SettingsGearIcon } from '@/components/admin/settings-gear-icon';
-import OverviewDashboard from '@/components/admin/overview-dashboard';
-import CashierScreen from '@/components/cashier/cashier-screen';
 import { unreadByTab } from '@/lib/notifications';
 import { syncOutstandingAlerts } from '@/lib/notification-sync';
 import { usePosHeldOrders, usePosNotifications, usePosOrders, usePosRefunds } from '@/lib/pos-store';
-import LiveOrders from '@/components/operations/live-orders';
-import HeldOrders from '@/components/operations/held-orders';
-import OrderHistory from '@/components/operations/order-history';
-import Refunds from '@/components/operations/refunds';
-
-import OperationsDiscounts from '@/components/operations/discounts';
-import Categories from '@/components/catalog/categories';
-import Products from '@/components/catalog/products';
-import Combos from '@/components/catalog/combos';
-import Recipes, { type RecipeSeed } from '@/components/catalog/recipes';
-import MenuEngineering from '@/components/catalog/menu-engineering';
-import PricingRules from '@/components/catalog/pricing-rules';
-import Allergens from '@/components/catalog/allergens';
-import FleetCommand from '@/components/fleet/fleet-command';
-  import Tables from '@/components/foh/tables';
-import KitchenScreen from '@/components/foh/kitchen-screen';
-import StaffManagement from '@/components/staff/staff-management';
-import UnifiedShifts from '@/components/operations/unified-shifts';
-import CRMModule from '@/components/crm/crm-module';
-import StockLevels from '@/components/inventory/stock-levels';
-import StockMovements from '@/components/inventory/stock-movements';
-import Batches from '@/components/inventory/batches';
-import ParLevels from '@/components/inventory/par-levels';
-import Receiving from '@/components/inventory/receiving';
-import StockCount from '@/components/inventory/stock-count';
-import StockTransfer from '@/components/inventory/stock-transfer';
-import Production from '@/components/inventory/production';
-import Suppliers from '@/components/inventory/suppliers';
-import Wastage from '@/components/inventory/wastage';
-import PaymentsCredit from '@/components/inventory/payments';
-import Procurement from '@/components/inventory/procurement';
-import Integrations from '@/components/admin/integrations';
-import AuditLog from '@/components/admin/audit-log';
-import ReservationsTab from '@/components/admin/reservations-tab';
-import TaxesScreen from '@/components/finance/taxes-screen';
-import ReconciliationScreen from '@/components/finance/reconciliation-screen';
-import Expenses from '@/components/inventory/expenses';
-import RegisterShifts from '@/components/operations/register-shifts';
-import RevenueScreen from '@/components/finance/revenue-screen';
-import PayablesScreen from '@/components/finance/payables-screen';
-import ReceivablesScreen from '@/components/finance/receivables-screen';
-import InvoicesScreen from '@/components/finance/invoices-screen';
-import ExpenseCategoriesScreen from '@/components/finance/expense-categories-screen';
-import PettyCashScreen from '@/components/finance/petty-cash-screen';
-import SettlementScreen from '@/components/finance/settlement-screen';
+import type { RecipeSeed } from '@/components/catalog/recipes';
 import { useAdminSidebarPreference } from '@/hooks/useAdminSidebarPreference';
-import SettingsScreen from '@/components/admin/settings-screen';
 import ThemeToggle from '@/components/admin/theme-toggle';
 import { RANGES, type RangeId } from '@/lib/dashboard-filters';
 import { hasExport, runExport, subscribeToExports } from '@/lib/csv-export';
 import { FloatingSelect } from '@/components/cashier/floating-select';
+
+/**
+ * The tab chain below renders exactly one screen at a time, so none of them are
+ * needed until its tab is opened. Imported statically they all landed in one
+ * 863 KB chunk that downloaded in full on every login.
+ */
+const OverviewDashboard = dynamic(() => import('@/components/admin/overview-dashboard'), { ssr: false, loading: () => <TableSkeleton /> });
+const CashierScreen = dynamic(() => import('@/components/cashier/cashier-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const LiveOrders = dynamic(() => import('@/components/operations/live-orders'), { ssr: false, loading: () => <TableSkeleton /> });
+const HeldOrders = dynamic(() => import('@/components/operations/held-orders'), { ssr: false, loading: () => <TableSkeleton /> });
+const OrderHistory = dynamic(() => import('@/components/operations/order-history'), { ssr: false, loading: () => <TableSkeleton /> });
+const Refunds = dynamic(() => import('@/components/operations/refunds'), { ssr: false, loading: () => <TableSkeleton /> });
+const OperationsDiscounts = dynamic(() => import('@/components/operations/discounts'), { ssr: false, loading: () => <TableSkeleton /> });
+const Categories = dynamic(() => import('@/components/catalog/categories'), { ssr: false, loading: () => <TableSkeleton /> });
+const Products = dynamic(() => import('@/components/catalog/products'), { ssr: false, loading: () => <TableSkeleton /> });
+const Combos = dynamic(() => import('@/components/catalog/combos'), { ssr: false, loading: () => <TableSkeleton /> });
+const Recipes = dynamic(() => import('@/components/catalog/recipes'), { ssr: false, loading: () => <TableSkeleton /> });
+const MenuEngineering = dynamic(() => import('@/components/catalog/menu-engineering'), { ssr: false, loading: () => <TableSkeleton /> });
+const PricingRules = dynamic(() => import('@/components/catalog/pricing-rules'), { ssr: false, loading: () => <TableSkeleton /> });
+const Allergens = dynamic(() => import('@/components/catalog/allergens'), { ssr: false, loading: () => <TableSkeleton /> });
+const FleetCommand = dynamic(() => import('@/components/fleet/fleet-command'), { ssr: false, loading: () => <TableSkeleton /> });
+const Tables = dynamic(() => import('@/components/foh/tables'), { ssr: false, loading: () => <TableSkeleton /> });
+const KitchenScreen = dynamic(() => import('@/components/foh/kitchen-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const StaffManagement = dynamic(() => import('@/components/staff/staff-management'), { ssr: false, loading: () => <TableSkeleton /> });
+const UnifiedShifts = dynamic(() => import('@/components/operations/unified-shifts'), { ssr: false, loading: () => <TableSkeleton /> });
+const CRMModule = dynamic(() => import('@/components/crm/crm-module'), { ssr: false, loading: () => <TableSkeleton /> });
+const StockLevels = dynamic(() => import('@/components/inventory/stock-levels'), { ssr: false, loading: () => <TableSkeleton /> });
+const StockMovements = dynamic(() => import('@/components/inventory/stock-movements'), { ssr: false, loading: () => <TableSkeleton /> });
+const Batches = dynamic(() => import('@/components/inventory/batches'), { ssr: false, loading: () => <TableSkeleton /> });
+const ParLevels = dynamic(() => import('@/components/inventory/par-levels'), { ssr: false, loading: () => <TableSkeleton /> });
+const Receiving = dynamic(() => import('@/components/inventory/receiving'), { ssr: false, loading: () => <TableSkeleton /> });
+const StockCount = dynamic(() => import('@/components/inventory/stock-count'), { ssr: false, loading: () => <TableSkeleton /> });
+const StockTransfer = dynamic(() => import('@/components/inventory/stock-transfer'), { ssr: false, loading: () => <TableSkeleton /> });
+const Production = dynamic(() => import('@/components/inventory/production'), { ssr: false, loading: () => <TableSkeleton /> });
+const Suppliers = dynamic(() => import('@/components/inventory/suppliers'), { ssr: false, loading: () => <TableSkeleton /> });
+const Wastage = dynamic(() => import('@/components/inventory/wastage'), { ssr: false, loading: () => <TableSkeleton /> });
+const PaymentsCredit = dynamic(() => import('@/components/inventory/payments'), { ssr: false, loading: () => <TableSkeleton /> });
+const Procurement = dynamic(() => import('@/components/inventory/procurement'), { ssr: false, loading: () => <TableSkeleton /> });
+const Integrations = dynamic(() => import('@/components/admin/integrations'), { ssr: false, loading: () => <TableSkeleton /> });
+const AuditLog = dynamic(() => import('@/components/admin/audit-log'), { ssr: false, loading: () => <TableSkeleton /> });
+const ReservationsTab = dynamic(() => import('@/components/admin/reservations-tab'), { ssr: false, loading: () => <TableSkeleton /> });
+const TaxesScreen = dynamic(() => import('@/components/finance/taxes-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ReconciliationScreen = dynamic(() => import('@/components/finance/reconciliation-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const Expenses = dynamic(() => import('@/components/inventory/expenses'), { ssr: false, loading: () => <TableSkeleton /> });
+const RegisterShifts = dynamic(() => import('@/components/operations/register-shifts'), { ssr: false, loading: () => <TableSkeleton /> });
+const RevenueScreen = dynamic(() => import('@/components/finance/revenue-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const PayablesScreen = dynamic(() => import('@/components/finance/payables-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ReceivablesScreen = dynamic(() => import('@/components/finance/receivables-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const InvoicesScreen = dynamic(() => import('@/components/finance/invoices-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ExpenseCategoriesScreen = dynamic(() => import('@/components/finance/expense-categories-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const PettyCashScreen = dynamic(() => import('@/components/finance/petty-cash-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const SettlementScreen = dynamic(() => import('@/components/finance/settlement-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const SettingsScreen = dynamic(() => import('@/components/admin/settings-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
