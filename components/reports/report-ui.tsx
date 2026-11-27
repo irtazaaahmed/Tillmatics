@@ -108,22 +108,27 @@ export function StatCard({
   className?: string;
   icon?: React.ComponentType<{ className?: string }>;
 }) {
+  /** The arrow reports where the number went; `positive` only reports whether that is good.
+   *  With no baseline `pctChange` returns '' and the tile claims no direction at all. */
+  const down = delta.trim().startsWith('-');
   return (
     <div className={`flex flex-col rounded-xl border border-gray-200 bg-white shadow-sm ${compact ? 'p-3' : 'p-5'} ${className}`}>
       <div className="flex items-center justify-between">
         <p className="text-xs font-bold text-gray-900">{label}</p>
-        <span
-          className={`flex items-center gap-0.5 text-xs font-semibold ${
-            positive ? 'text-emerald-600' : 'text-red-600'
-          }`}
-        >
-          {positive ? (
-            <ArrowUpRight className="h-3.5 w-3.5" />
-          ) : (
-            <ArrowDownRight className="h-3.5 w-3.5" />
-          )}
-          {delta}
-        </span>
+        {delta.trim() ? (
+          <span
+            className={`flex items-center gap-0.5 text-xs font-semibold ${
+              positive ? 'text-emerald-600' : 'text-red-600'
+            }`}
+          >
+            {down ? (
+              <ArrowDownRight className="h-3.5 w-3.5" />
+            ) : (
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            )}
+            {delta}
+          </span>
+        ) : null}
       </div>
       <p className={`${compact ? 'mt-1.5 text-[15px]' : 'mt-3 text-xl'} font-bold text-gray-900`}>{value}</p>
       <p className={`${hintClassName ?? (compact ? 'mt-1 text-[11px]' : 'mt-2 text-xs')} text-gray-500`}>{hint}</p>

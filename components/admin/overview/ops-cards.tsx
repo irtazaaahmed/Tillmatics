@@ -110,8 +110,12 @@ export function StorageDial({ used, className }: { used?: number | null; classNa
       className={className}
     >
       <DialArc value={dialFillPercent(value, DIAL.segments)} label={`Storage ${pct.toFixed(2)} percent of the ${CLOUD_ALLOWANCE_LABEL} allowance`}>
-        <span className="text-[19.6px] leading-[28.8px] font-bold tabular-nums text-red-600">{formatBytes(allowanceLeft(value))}</span>
-        <span className="text-[12px] font-medium text-gray-500 dark:text-gray-400">Data usage limit</span>
+        {/* The caption used to call the headroom "Data usage limit" in permanent red, which read as
+            an alarm at 4 percent used. Red is reserved for the band where the allowance is tight. */}
+        <span className={`text-[19.6px] leading-[28.8px] font-bold tabular-nums ${pct >= 80 ? 'text-red-600' : 'text-black dark:text-white'}`}>
+          {formatBytes(allowanceLeft(value))}
+        </span>
+        <span className="text-[12px] font-medium text-gray-500 dark:text-gray-400">free of the {CLOUD_ALLOWANCE_LABEL} allowance</span>
       </DialArc>
     </DialCard>
   );

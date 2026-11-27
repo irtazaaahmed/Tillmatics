@@ -85,7 +85,7 @@ async function checkPeriod(view, label, count, dates, sales) {
   assert.deepEqual(Object.keys(strip), ['Sales', 'Discounts', 'Collected', 'On account', 'Expenses', 'Net position', 'Avg order value', 'Tickets'], label);
   assert.equal(strip['Sales'].value, sales, label);
   assert.equal(strip['Tickets'].value, String(count), label);
-  assert.equal(strip['Collected'].value, ({ 1: 'Rs 100', 7: 'Rs 700', 14: 'Rs 1.4K', 30: 'Rs 3K', 60: 'Rs 6K', 90: 'Rs 9K' })[count], label);
+  assert.equal(strip['Collected'].value, sales, `${label}: every ticket is settled in cash, so collected equals gross`);
   assert.equal(strip['Sales'].hint, `${label.replace(/^Last /, '')} · less Rs 0`, label);
   assert.equal(strip['Tickets'].hint, 'cancelled excluded', label);
   assert.equal(strip['Net position'].hint, 'collected − expenses, not profit', label);
@@ -124,7 +124,10 @@ try {
   await yearEnd.context.close();
 
   const empty = await openOverview(0);
-  assert.equal(await empty.chart.locator('.recharts-line-dots circle').count(), 1);
+  // A period with nothing on either scale no longer draws a one-point line pretending to be a
+  // trend: the card says the period is empty instead. The header and the money stay, the plot goes.
+  assert.equal(await empty.chart.locator('.recharts-line-dots circle').count(), 0, 'an empty period draws no trend line');
+  assert.ok((await empty.chart.innerText()).includes('No sales and no expenses in this period'));
   assert.equal(await empty.chart.locator('[data-slot="card-title"]').innerText(), 'Financial Overview');
   assert.ok(!(await empty.chart.innerHTML()).includes('NaN'));
 
