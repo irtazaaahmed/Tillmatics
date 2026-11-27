@@ -318,8 +318,8 @@ export function commissionRows(rules: CommissionRule[], ctx: CommissionInputs): 
   return rows;
 }
 
-/** Rs from an integer-paisa sum — display goes through formatMoney on this. */
-export const paisaToRs = (paisa: number): number => Math.round(paisa) / 100;
+/** Rupees from an integer-paisa sum — display goes through formatMoney on this. */
+export const paisaToRupees = (paisa: number): number => Math.round(paisa) / 100;
 
 /** Tickets no active rule could reach because their drawer has no cashier.
  *  Returned so the screen can show them; they are never assigned by guesswork. */

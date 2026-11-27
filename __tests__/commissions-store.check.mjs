@@ -127,7 +127,7 @@ assert.equal(rows.filter((x) => x.ruleId === rOff.id).length, 0, 'disabled rules
 const totalPaisa = rows.reduce((s, x) => s + x.payoutPaisa, 0);
 assert.equal(totalPaisa, 10800 + 4900 + 2500 + 1960, 'displayed total must foot to the rows exactly');
 assert.equal(Number.isInteger(totalPaisa), true, 'paisa stays integer');
-assert.equal(cm.paisaToRs(totalPaisa), 201.6);
+assert.equal(cm.paisaToRupees(totalPaisa), 201.6);
 assert.deepEqual(cm.unattributedOrders(ctx.orders, ctx.shifts).map((o) => o.id), [oC.id], 'only real tickets with no cashier drawer are unattributed');
 
 /* ---- 9. labels read the real records ---- */

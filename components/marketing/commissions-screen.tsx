@@ -51,7 +51,7 @@ import {
   addRule,
   commissionRows,
   editRule,
-  paisaToRs,
+  paisaToRupees,
   ruleTargetLabel,
   setRuleActive,
   unattributedOrders,
@@ -173,11 +173,11 @@ export default function CommissionsScreen() {
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Active rules" value={activeRules.length} hint={`${rules.length - activeRules.length} disabled rule${rules.length - activeRules.length === 1 ? '' : 's'} kept for history`} icon={Settings2} tone={activeRules.length ? 'good' : 'neutral'} />
-        <Metric label="Payout this window" value={formatMoney(paisaToRs(totalPaisa))} hint="Sum of per-ticket rows — a computation, not a payment: settle it via Staff ▸ Payroll adjustments" icon={Banknote} />
+        <Metric label="Payout this window" value={formatMoney(paisaToRupees(totalPaisa))} hint="Sum of per-ticket rows — a computation, not a payment: settle it via Staff ▸ Payroll adjustments" icon={Banknote} />
         <Metric
           label="Top earner"
           value={top ? ruleTargetLabel(top.r, { staff, deals }) : '—'}
-          hint={top ? `${formatMoney(paisaToRs(top.agg.paisa))} across ${top.agg.tickets} ticket${top.agg.tickets === 1 ? '' : 's'}` : 'No active rule has matched a ticket in this window'}
+          hint={top ? `${formatMoney(paisaToRupees(top.agg.paisa))} across ${top.agg.tickets} ticket${top.agg.tickets === 1 ? '' : 's'}` : 'No active rule has matched a ticket in this window'}
           icon={Trophy}
         />
         <Metric
@@ -238,7 +238,7 @@ export default function CommissionsScreen() {
                       </td>
                       <td className={cn(TABLE_CELL, 'tabular-nums text-foreground')}>{r.active ? agg.tickets : '—'}</td>
                       <td className={cn(TABLE_CELL, 'tabular-nums font-semibold text-foreground')}>
-                        {formatMoney(paisaToRs(agg.paisa))}
+                        {formatMoney(paisaToRupees(agg.paisa))}
                         <p className="text-[10px] font-normal text-muted-foreground">
                           {`off ${formatMoney(
                             rows.filter((row) => row.ruleId === r.id).reduce((s, row) => s + row.basisAmount, 0),
