@@ -52,15 +52,18 @@ try {
   await checkTiles(full.card, { counts: ['2', '2', '3', '2'], percentages: ['22%', '22%', '33%', '22%'] });
   assert.equal(await full.card.locator('svg path').count(), 5);
   if (process.env.POS_TEST_SCREENSHOT) await full.card.screenshot({ path: process.env.POS_TEST_SCREENSHOT });
-  const placement = await full.card.evaluate(e => {
-    const storage = Array.from(e.parentElement.children).find(el => el.textContent.includes('Data Storage'));
-    const s = storage.getBoundingClientRect();
-    const r = e.getBoundingClientRect();
-    return { x: r.x, width: r.width, y: r.y, storageX: s.x, storageWidth: s.width, storageBottom: s.bottom };
+  // Housekeeping is its own tier now, so the old "directly below the dial" geometry becomes two
+  // honest claims: the row stays even, and the whole tier sits under the money.
+  const placement = await full.card.evaluate((e) => {
+    const row = e.closest('[data-overview-grid="needs"]');
+    const storage = Array.from(row.children).find(el => el.textContent.includes('Data Storage'));
+    const money = document.querySelector('[data-overview-tier="money"]');
+    const r = e.getBoundingClientRect(), s = storage.getBoundingClientRect(), m = money.getBoundingClientRect();
+    return { top: r.top, height: r.height, storageTop: s.top, storageHeight: s.height, moneyBottom: m.bottom, opsTop: row.getBoundingClientRect().top };
   });
-  assert.ok(Math.abs(placement.x - placement.storageX) < 0.1);
-  assert.ok(Math.abs(placement.width - placement.storageWidth) < 0.1);
-  assert.ok(placement.y > placement.storageBottom);
+  assert.ok(Math.abs(placement.top - placement.storageTop) < 0.1, 'shares its row with the storage dial');
+  assert.ok(Math.abs(placement.height - placement.storageHeight) < 0.1, 'the row is one height');
+  assert.ok(placement.opsTop > placement.moneyBottom, 'service state sits below the money on purpose');
   await full.page.locator('[aria-label="Filter by period"]').click();
   await full.page.getByRole('option', { name: 'Last 30 Days', exact: true }).click();
   await full.page.waitForTimeout(2200);

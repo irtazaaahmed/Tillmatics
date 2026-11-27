@@ -94,6 +94,7 @@ export function StatCard({
   hint,
   compact = false,
   hintClassName,
+  className = '',
 }: {
   label: string;
   value: string;
@@ -103,10 +104,12 @@ export function StatCard({
   compact?: boolean;
   /** A page that packs its cards tighter can shrink the caption without moving the others. */
   hintClassName?: string;
+  /** A strip that fixes its own band height can pin the card without a wrapper element. */
+  className?: string;
   icon?: React.ComponentType<{ className?: string }>;
 }) {
   return (
-    <div className={`flex flex-col rounded-xl border border-gray-200 bg-white shadow-sm ${compact ? 'p-3' : 'p-5'}`}>
+    <div className={`flex flex-col rounded-xl border border-gray-200 bg-white shadow-sm ${compact ? 'p-3' : 'p-5'} ${className}`}>
       <div className="flex items-center justify-between">
         <p className="text-xs font-bold text-gray-900">{label}</p>
         <span
