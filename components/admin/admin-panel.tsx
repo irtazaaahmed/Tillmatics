@@ -142,6 +142,8 @@ const AnalyticsDashboard = dynamic(() => import('@/components/admin/analytics-da
 const NotificationsScreen = dynamic(() => import('@/components/admin/notifications-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const LoyaltyScreen = dynamic(() => import('@/components/marketing/loyalty-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const GiftCardsScreen = dynamic(() => import('@/components/marketing/gift-cards-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const FinancialReport = dynamic(() => import('@/components/reports/financial-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const ContractsScreen = dynamic(() => import('@/components/staff/contracts-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -975,6 +977,8 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <StaffManagement key="payroll" initialTab="payroll" />
           ) : activeTab === 'roles' ? (
             <StaffManagement key="roles" initialTab="roles" />
+          ) : activeTab === 'contracts' ? (
+            <ContractsScreen />
           ) : activeTab === 'stock-levels' ? (
             <StockLevels range={range} />
           ) : activeTab === 'stock-movements' ? (
@@ -1051,6 +1055,8 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <LoyaltyScreen />
           ) : activeTab === 'gift-cards' ? (
             <GiftCardsScreen />
+          ) : activeTab === 'rpt-financial' ? (
+            <FinancialReport period={range} />
           ) : activeItem ? (
             <TabSlot label={activeItem.label} />
           ) : null}

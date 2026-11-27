@@ -113,6 +113,7 @@ export const DOMAINS: Domain[] = [
       { key: 'rms:staff-overtime-rule', label: 'Overtime rule' },
       { key: 'rms:staff-holidays', label: 'Holidays' },
       { key: 'rms:staff-cashier-detached', label: 'Cashier view filter' },
+      { key: 'rms:staff-contracts', label: 'Employment contracts' },
       { key: 'rms:staff-demo-seeded-v1', label: 'Demo-seed marker' },
       { key: 'rms:staff-purged-dummy-v1', label: 'Dummy-purge marker' },
     ],
@@ -290,6 +291,7 @@ export const MODULES: ModuleGroup[] = [
       { id: 'shift-windows', label: 'Shift Windows', keys: ['pos:shift-windows', 'rms:staff-shifts', 'rms:staff-shift-templates', 'rms:staff-prev-shifts'] },
       { id: 'attendance', label: 'Attendance', keys: ['rms:staff-attendance', 'rms:staff-attendance-policy', 'rms:staff-lateness-rule', 'rms:staff-overtime-rule', 'rms:staff-overtime-requests', 'rms:staff-leave'] },
       { id: 'payroll', label: 'Payroll', keys: ['rms:staff-payroll-runs', 'rms:staff-payroll-paid', 'rms:staff-adjustments', 'rms:staff-salary-history'] },
+      { id: 'contracts', label: 'Contracts', keys: ['rms:staff-contracts'] },
     ],
   },
   {
