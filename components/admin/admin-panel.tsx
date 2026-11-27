@@ -134,6 +134,14 @@ const PettyCashScreen = dynamic(() => import('@/components/finance/petty-cash-sc
 const SettlementScreen = dynamic(() => import('@/components/finance/settlement-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const SettingsScreen = dynamic(() => import('@/components/admin/settings-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const HaccpScreen = dynamic(() => import('@/components/compliance/haccp-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const EInvoiceScreen = dynamic(() => import('@/components/compliance/einvoice-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const EquipmentScreen = dynamic(() => import('@/components/compliance/equipment-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const LicencesScreen = dynamic(() => import('@/components/compliance/licences-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const RecallScreen = dynamic(() => import('@/components/compliance/recall-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const AnalyticsDashboard = dynamic(() => import('@/components/admin/analytics-dashboard'), { ssr: false, loading: () => <TableSkeleton /> });
+const NotificationsScreen = dynamic(() => import('@/components/admin/notifications-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const LoyaltyScreen = dynamic(() => import('@/components/marketing/loyalty-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const GiftCardsScreen = dynamic(() => import('@/components/marketing/gift-cards-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -1025,6 +1033,22 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <ReservationsTab range={range} />
           ) : activeTab === 'haccp' ? (
             <HaccpScreen />
+          ) : activeTab === 'fbr' ? (
+            <EInvoiceScreen />
+          ) : activeTab === 'equipment' ? (
+            <EquipmentScreen />
+          ) : activeTab === 'documents' ? (
+            <LicencesScreen />
+          ) : activeTab === 'lot-recall' ? (
+            <RecallScreen />
+          ) : activeTab === 'analytics' ? (
+            <AnalyticsDashboard range={range} />
+          ) : activeTab === 'notifications' ? (
+            <NotificationsScreen range={range} onOpen={handleNavigate} />
+          ) : activeTab === 'loyalty' ? (
+            <LoyaltyScreen />
+          ) : activeTab === 'gift-cards' ? (
+            <GiftCardsScreen />
           ) : activeItem ? (
             <TabSlot label={activeItem.label} />
           ) : null}

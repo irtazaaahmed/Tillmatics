@@ -70,6 +70,17 @@ export const DOMAINS: Domain[] = [
     ],
   },
   {
+    id: 'compliance',
+    label: 'Compliance & Quality',
+    keys: [
+      { key: 'rms:haccp', label: 'Control points and the temperature trail' },
+      { key: 'rms:recall', label: 'Recall cases' },
+      { key: 'rms:einvoice', label: 'FBR e-invoice register' },
+      { key: 'rms:equipment', label: 'Assets and their service history' },
+      { key: 'rms:licences', label: 'Statutory documents register' },
+    ],
+  },
+  {
     id: 'customers',
     label: 'Customers & Credit',
     keys: [
@@ -279,6 +290,17 @@ export const MODULES: ModuleGroup[] = [
       { id: 'shift-windows', label: 'Shift Windows', keys: ['pos:shift-windows', 'rms:staff-shifts', 'rms:staff-shift-templates', 'rms:staff-prev-shifts'] },
       { id: 'attendance', label: 'Attendance', keys: ['rms:staff-attendance', 'rms:staff-attendance-policy', 'rms:staff-lateness-rule', 'rms:staff-overtime-rule', 'rms:staff-overtime-requests', 'rms:staff-leave'] },
       { id: 'payroll', label: 'Payroll', keys: ['rms:staff-payroll-runs', 'rms:staff-payroll-paid', 'rms:staff-adjustments', 'rms:staff-salary-history'] },
+    ],
+  },
+  {
+    id: 'compliance',
+    label: 'Compliance & Quality',
+    children: [
+      { id: 'haccp', label: 'HACCP', keys: ['rms:haccp'] },
+      { id: 'lot-recall', label: 'Recall', keys: ['rms:recall'] },
+      { id: 'fbr', label: 'E-Invoice', keys: ['rms:einvoice'] },
+      { id: 'equipment', label: 'Equipment', keys: ['rms:equipment'] },
+      { id: 'documents', label: 'Licences', keys: ['rms:licences'] },
     ],
   },
   {
