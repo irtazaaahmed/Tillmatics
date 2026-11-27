@@ -35,7 +35,7 @@ interface FieldDef {
   placeholder?: string;
 }
 
-interface IntegrationDef {
+export interface IntegrationDef {
   id: string;
   name: string;
   category: CategoryId;
@@ -65,7 +65,7 @@ const STORAGE_KEY = 'admin-integrations-v1';
  *   escpos  → routes tokens per station and pays a bound serial device
  *   kds     → the station list the Kitchen Display splits its board by
  */
-const HARDWARE_LIVE = new Set(['escpos', 'kds']);
+export const HARDWARE_LIVE = new Set(['escpos', 'kds']);
 
 const CATEGORY_LABELS: Record<CategoryId, string> = {
   payments: 'Payments',
@@ -76,7 +76,7 @@ const CATEGORY_LABELS: Record<CategoryId, string> = {
   data: 'Data & API',
 };
 
-const INTEGRATIONS: IntegrationDef[] = [
+export const INTEGRATIONS: IntegrationDef[] = [
   // ── Payments ──────────────────────────────────────────────────────────────
   { id: 'stripe', name: 'Stripe', category: 'payments', icon: CreditCard, description: 'Accept card payments and online orders through Stripe Checkout.', fields: [
     { key: 'publishableKey', label: 'Publishable key', type: 'text', placeholder: 'pk_live_…' },
