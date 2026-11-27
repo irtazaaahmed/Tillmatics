@@ -38,6 +38,7 @@ export const DOMAINS: Domain[] = [
       { key: 'pos:orders', label: 'Orders and tickets' },
       { key: 'pos:held-orders', label: 'Held and parked orders' },
       { key: 'pos:refunds', label: 'Refunds' },
+      { key: 'rms:reprint-log', label: 'Reprint ledger' },
       { key: 'pos:notifications', label: 'Alerts and over-time queue' },
       { key: 'pos:reservations', label: 'Reservations' },
       { key: 'pos:register-shifts', label: 'Register shifts' },
@@ -171,6 +172,15 @@ export const DOMAINS: Domain[] = [
       { key: 'rms:commissions', label: 'Commission rules' },
     ],
   },
+  {
+    id: 'fleet',
+    label: 'Fleet',
+    keys: [
+      { key: 'rms:fleet-riders', label: 'Rider register' },
+      { key: 'rms:rider-payouts', label: 'Rider payout statements' },
+      { key: 'rms:delivery-zones', label: 'Delivery zones and fees' },
+    ],
+  },
 ];
 
 export const ALL_KEYS: string[] = DOMAINS.flatMap((d) => d.keys.map((k) => k.key));
@@ -237,6 +247,7 @@ export const MODULES: ModuleGroup[] = [
       { id: 'live-orders', label: 'Live Orders', keys: ['pos:orders'] },
       { id: 'held-orders', label: 'Held Orders', keys: ['pos:held-orders'] },
       { id: 'order-history', label: 'Order History', keys: ['pos:refunds'] },
+      { id: 'reprint-log', label: 'Reprints', keys: ['rms:reprint-log'] },
       {
         id: 'terminal',
         label: 'Terminal & shift state',
@@ -286,6 +297,16 @@ export const MODULES: ModuleGroup[] = [
       { id: 'customers', label: 'Customers', keys: ['bistro_crm_state_v1', 'bistro_crm_seed'] },
       { id: 'credit-ledger', label: 'Credit Ledger', derived: 'Held inside the CRM store below.' },
       { id: 'gift-cards', label: 'Gift Cards', keys: ['pos:gift-cards'] },
+    ],
+  },
+  {
+    id: 'fleet',
+    label: 'Fleet',
+    children: [
+      { id: 'riders', label: 'Riders', keys: ['rms:fleet-riders'] },
+      { id: 'rider-payouts', label: 'Payouts', keys: ['rms:rider-payouts'] },
+      { id: 'zones-fees', label: 'Zones', keys: ['rms:delivery-zones'] },
+      { id: 'live-map', label: 'Map', derived: 'Reads live delivery orders; owns nothing.' },
     ],
   },
   {
