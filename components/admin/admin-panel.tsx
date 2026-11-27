@@ -162,6 +162,8 @@ const GeneralLedgerScreen = dynamic(() => import('@/components/accounting/genera
 const TrialBalanceScreen = dynamic(() => import('@/components/accounting/trial-balance-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const ProfitLossScreen = dynamic(() => import('@/components/accounting/pnl-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const CostCentresScreen = dynamic(() => import('@/components/accounting/cost-centres-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const BalanceSheetScreen = dynamic(() => import('@/components/accounting/balance-sheet-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const FixedAssetsScreen = dynamic(() => import('@/components/accounting/fixed-assets-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const WaitlistScreen = dynamic(() => import('@/components/foh/waitlist-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const FloorPlanScreen = dynamic(() => import('@/components/foh/floor-plan'), { ssr: false, loading: () => <TableSkeleton /> });
 const CateringScreen = dynamic(() => import('@/components/foh/catering-screen'), { ssr: false, loading: () => <TableSkeleton /> });
@@ -1020,6 +1022,10 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <ProfitLossScreen />
           ) : activeTab === 'cost-centres' ? (
             <CostCentresScreen />
+          ) : activeTab === 'balance-sheet' ? (
+            <BalanceSheetScreen />
+          ) : activeTab === 'fixed-assets' ? (
+            <FixedAssetsScreen />
           ) : activeTab === 'waitlist' ? (
             <WaitlistScreen />
           ) : activeTab === 'floor-plan' ? (

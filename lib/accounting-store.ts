@@ -483,6 +483,72 @@ export function costCentreRollup(entries: JournalEntry[], days: Set<string> | nu
   return [...rows.values(), unallocated];
 }
 
+/**
+ * Balance sheet: positions as of the newest day in the window, built ONLY from
+ * the same pure rollups the other screens use — `accountBalances` for the asset
+ * and liability sides, `profitLoss`'s exact arithmetic for the equity movement,
+ * split into what was posted before the window (carried-forward result) and
+ * inside it (current-period result). The three buckets partition the entries
+ * dated up to the cutoff, so when every posted entry balances, difference is
+ * zero paisa; a nonzero difference is a real out-of-balance ledger and screens
+ * must print it, not round it away.
+ *
+ * There are no equity accounts in the chart and no opening balances are ever
+ * seeded, so "equity" here IS the cumulative posted trading result — the honest
+ * statement of what this ledger actually holds. Nothing is estimated to fill it out.
+ */
+export interface BalanceSheetResult {
+  /** Latest business day covered — positions are cumulative to this date. */
+  cutoff: string | null;
+  /** First day of the window (null for all-time); movement before it is carried forward. */
+  windowStart: string | null;
+  assetRows: BalanceRow[];
+  liabilityRows: BalanceRow[];
+  /** Net debit paisa of asset-type rows up to the cutoff. */
+  assets: number;
+  /** Net credit paisa of liability-type rows up to the cutoff. */
+  liabilities: number;
+  /** Revenue-less-expenses posted BEFORE the window, paisa (may be negative). */
+  retainedForward: number;
+  /** The window's own result, computed exactly as profitLoss does, paisa. */
+  currentResult: number;
+  /** assets − (liabilities + retainedForward + currentResult). Must be 0. */
+  difference: number;
+  hasPostings: boolean;
+}
+
+export function balanceSheet(entries: JournalEntry[], days: Set<string> | null): BalanceSheetResult {
+  const windowList = days && days.size ? [...days].sort() : null;
+  const windowStart = windowList ? windowList[0] : null;
+  const cutoff = windowList
+    ? windowList[windowList.length - 1]
+    : entries.reduce((max, e) => (e.date > max ? e.date : max), '');
+  const upto = windowList ? entries.filter((e) => e.date <= cutoff) : entries;
+  const inWindow = (e: JournalEntry) => !!windowList && days!.has(e.date);
+  const currentEntries = windowList ? upto.filter(inWindow) : upto;
+  const beforeEntries = windowList ? upto.filter((e) => !inWindow(e)) : [];
+
+  const rows = accountBalances(upto, null);
+  const assetRows = rows.filter((r) => r.account.type === 'asset');
+  const liabilityRows = rows.filter((r) => r.account.type === 'liability');
+  const assets = assetRows.reduce((s, r) => s + r.debit - r.credit, 0);
+  const liabilities = liabilityRows.reduce((s, r) => s + r.credit - r.debit, 0);
+  const retainedForward = profitLoss(beforeEntries, null).net;
+  const currentResult = profitLoss(currentEntries, null).net;
+  return {
+    cutoff: cutoff || null,
+    windowStart,
+    assetRows,
+    liabilityRows,
+    assets,
+    liabilities,
+    retainedForward,
+    currentResult,
+    difference: assets - (liabilities + retainedForward + currentResult),
+    hasPostings: upto.length > 0,
+  };
+}
+
 /* ------------------------------ Posting bridge ------------------------------ */
 /*
  * Proposals, never writes. Each one carries the source fact it came from; the
