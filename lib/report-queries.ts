@@ -278,3 +278,354 @@ export function changeVs(cur: number, prev: number): { delta: string; pct: numbe
   const pct = Math.round(((cur - prev) / prev) * 100);
   return { delta: `${pct > 0 ? '+' : ''}${pct}%`, pct };
 }
+
+/* ============================================================================
+ * Second-wave report rollups (Food Cost, Ledger, Waste screens).
+ * Same house rules as above: pure, store-free, and every field read is one the
+ * app actually writes. Asserted in `__tests__/report-queries.check.mjs`.
+ * ========================================================================== */
+
+/** One sold menu line reduced to what the food-cost coverage split reads. */
+export interface FoodCostLineLike {
+  revenue: number;
+  units: number;
+  /**
+   * 'mapped'   — the sale books a stock draw (a recipe matches the line, or a
+   *              same-named Purchasable stock item exists), so the inventory
+   *              ledger can carry its consumption cost.
+   * 'unmapped' — no draw is ever booked for a line like this; its cost is
+   *              invisible to this ratio and must not be estimated into it.
+   * 'deal'     — a bundle whose deduction books per component, not per line,
+   *              so the line-level split cannot claim it either way.
+   */
+  bucket: 'mapped' | 'unmapped' | 'deal';
+}
+
+export interface FoodCostSplitResult {
+  mappedRevenue: number;
+  unmappedRevenue: number;
+  dealRevenue: number;
+  totalRevenue: number;
+  mappedUnits: number;
+  unmappedUnits: number;
+  dealUnits: number;
+  mappedLines: number;
+  unmappedLines: number;
+  dealLines: number;
+  /** FIFO draw cost the ledger booked for this window (`movementRows` consumed). */
+  bookedCost: number;
+  /**
+   * bookedCost ÷ mappedRevenue, as a percent — the ratio ONLY over sales that
+   * can book a draw. Null when there is no mapped revenue: an empty base reads
+   * as null on screen, never as a 0% headline.
+   */
+  pct: number | null;
+}
+
+export function foodCostSplit(lines: FoodCostLineLike[], bookedCost: number): FoodCostSplitResult {
+  let mappedRevenue = 0;
+  let unmappedRevenue = 0;
+  let dealRevenue = 0;
+  let mappedUnits = 0;
+  let unmappedUnits = 0;
+  let dealUnits = 0;
+  let mappedLines = 0;
+  let unmappedLines = 0;
+  let dealLines = 0;
+  for (const l of lines) {
+    const revenue = l.revenue || 0;
+    const units = l.units || 0;
+    if (l.bucket === 'mapped') {
+      mappedRevenue += revenue;
+      mappedUnits += units;
+      mappedLines += 1;
+    } else if (l.bucket === 'deal') {
+      dealRevenue += revenue;
+      dealUnits += units;
+      dealLines += 1;
+    } else {
+      unmappedRevenue += revenue;
+      unmappedUnits += units;
+      unmappedLines += 1;
+    }
+  }
+  const totalRevenue = mappedRevenue + unmappedRevenue + dealRevenue;
+  return {
+    mappedRevenue,
+    unmappedRevenue,
+    dealRevenue,
+    totalRevenue,
+    mappedUnits,
+    unmappedUnits,
+    dealUnits,
+    mappedLines,
+    unmappedLines,
+    dealLines,
+    bookedCost,
+    pct: mappedRevenue > 0 ? (bookedCost / mappedRevenue) * 100 : null,
+  };
+}
+
+/**
+ * Wastage cost per day for the trend chart. Comps are carried apart exactly as
+ * `wastageSummary` carries them (`comped` is Staff Meal/Comp, never wastage
+ * cost), and quiet days stay in as zero rows — same posture as `movementRows`,
+ * so a chart cannot hide the days nothing was written off.
+ */
+export function wastageByDay(
+  logs: WastageLike[],
+  days: string[],
+): { day: string; cost: number; comped: number; entries: number }[] {
+  const window = new Set(days);
+  const cost = new Map<string, number>();
+  const comped = new Map<string, number>();
+  const entries = new Map<string, number>();
+  for (const l of logs) {
+    if (!window.has(l.date)) continue;
+    entries.set(l.date, (entries.get(l.date) ?? 0) + 1);
+    if (l.comped) {
+      comped.set(l.date, (comped.get(l.date) ?? 0) + l.costImpact);
+    } else {
+      cost.set(l.date, (cost.get(l.date) ?? 0) + l.costImpact);
+    }
+  }
+  return days.map((day) => ({
+    day,
+    cost: cost.get(day) ?? 0,
+    comped: comped.get(day) ?? 0,
+    entries: entries.get(day) ?? 0,
+  }));
+}
+
+/** A wastage log reduced to what the by-item table reads; WastageLog satisfies it. */
+export interface WastageItemLike {
+  date: string;
+  itemName: string;
+  unit: string;
+  qtyWasted: number;
+  costImpact: number;
+  comped: boolean;
+}
+
+export interface WastageItemRow {
+  itemName: string;
+  unit: string;
+  qty: number;
+  entries: number;
+  cost: number;
+  comped: number;
+}
+
+/** Windowed wastage grouped by the item the log named. `cost` excludes comps,
+ *  which are totalled apart on the same row so the two never mix. */
+export function wastageByItem(logs: WastageItemLike[], days: Set<string>): WastageItemRow[] {
+  const byItem = new Map<string, WastageItemRow>();
+  for (const l of logs) {
+    if (!days.has(l.date)) continue;
+    const row = byItem.get(l.itemName) ?? {
+      itemName: l.itemName,
+      unit: l.unit,
+      qty: 0,
+      entries: 0,
+      cost: 0,
+      comped: 0,
+    };
+    row.qty += l.qtyWasted;
+    row.entries += 1;
+    if (l.comped) row.comped += l.costImpact;
+    else row.cost += l.costImpact;
+    byItem.set(l.itemName, row);
+  }
+  return Array.from(byItem.values())
+    .map((r) => ({ ...r, qty: Math.round(r.qty * 1000) / 1000 }))
+    .sort((a, b) => b.cost - a.cost || b.comped - a.comped || a.itemName.localeCompare(b.itemName));
+}
+
+/* ------------------------------ Ledger journal ------------------------------ */
+
+/** One day's takings, bucketed by the caller on the till's business day. */
+export interface JournalSaleRow {
+  day: string;
+  tickets: number;
+  collected: number;
+  onAccount: number;
+}
+
+/** An expense line as the journal reads it; Expense satisfies it. */
+export interface JournalExpenseLike {
+  id: number | string;
+  date: string;
+  description: string;
+  category?: string;
+  amount: number;
+  status: string;
+}
+
+/** A supplier payment; SupplierPayment satisfies it. */
+export interface JournalPaymentLike {
+  id: number | string;
+  date: string;
+  amount: number;
+  reference?: string;
+}
+
+/** A customer payment received against account bills; CreditTransaction does. */
+export interface JournalReceiptLike {
+  id: number | string;
+  date: string;
+  amount: number;
+  description: string;
+}
+
+/** A refund record the caller has already narrowed to the ones that moved
+ *  money (e.g. status 'completed', method 'cash'/'original'); PosRefund does. */
+export interface JournalRefundLike {
+  id: number | string;
+  date: string;
+  amount: number;
+  method: string;
+  label?: string;
+}
+
+export type JournalKind = 'collection' | 'receipt' | 'refund' | 'expense' | 'payroll' | 'vendor' | 'bill' | 'billed';
+
+export interface JournalRow {
+  key: string;
+  day: string;
+  kind: JournalKind;
+  entry: string;
+  /** Money that actually entered the till/bank/accounts this day. */
+  cashIn: number;
+  /** Money that actually left. Unpaid bills are memo rows — `cashOut` stays 0. */
+  cashOut: number;
+  /** Value that moved on paper only: billed-on-account takings, unpaid bills. */
+  memo: number;
+}
+
+const JOURNAL_ORDER: Record<JournalKind, number> = {
+  collection: 0,
+  receipt: 1,
+  refund: 2,
+  expense: 3,
+  payroll: 4,
+  vendor: 5,
+  bill: 6,
+  billed: 7,
+};
+
+/**
+ * The cash journal behind the Ledger screen: one row per event the stores
+ * actually recorded — a day's collections, a customer payment against account
+ * bills, a money-moving refund, an expense line, a supplier payment — with
+ * billed-on-account and unpaid bills carried as MEMO rows so the cash totals
+ * only ever move on money that moved. There is deliberately no running
+ * balance: the app stores no opening cash position, so a balance column would
+ * start from an invented number.
+ */
+export function cashJournal(input: {
+  sales: JournalSaleRow[];
+  expenses: JournalExpenseLike[];
+  vendorPayments: JournalPaymentLike[];
+  creditReceipts: JournalReceiptLike[];
+  refunds?: JournalRefundLike[];
+  payrollPrefix: string;
+  /** Expense ids a petty-float payout posted, so the row can say so. */
+  pettyIds?: Set<number | string>;
+}): { rows: JournalRow[]; totals: { cashIn: number; cashOut: number; net: number; billedOnAccount: number; unpaidBills: number } } {
+  const rows: JournalRow[] = [];
+  for (const s of input.sales) {
+    if (s.collected > 0) {
+      rows.push({
+        key: `coll-${s.day}`,
+        day: s.day,
+        kind: 'collection',
+        entry: `Collections — ${s.tickets} ticket${s.tickets === 1 ? '' : 's'}`,
+        cashIn: s.collected,
+        cashOut: 0,
+        memo: 0,
+      });
+    }
+    if (s.onAccount > 0) {
+      rows.push({
+        key: `acct-${s.day}`,
+        day: s.day,
+        kind: 'billed',
+        entry: `Billed on account — ${s.tickets} ticket${s.tickets === 1 ? '' : 's'}`,
+        cashIn: 0,
+        cashOut: 0,
+        memo: s.onAccount,
+      });
+    }
+  }
+  for (const t of input.creditReceipts) {
+    rows.push({
+      key: `rcpt-${t.id}`,
+      day: t.date,
+      kind: 'receipt',
+      entry: `Credit received — ${t.description || 'account payment'}`,
+      cashIn: Math.abs(t.amount),
+      cashOut: 0,
+      memo: 0,
+    });
+  }
+  for (const e of input.expenses) {
+    const payroll = e.description.startsWith(input.payrollPrefix);
+    const petty = input.pettyIds?.has(e.id) ? ' · petty float' : '';
+    if (e.status === 'Paid') {
+      rows.push({
+        key: `${payroll ? 'payr' : 'expn'}-${e.id}`,
+        day: e.date,
+        kind: payroll ? 'payroll' : 'expense',
+        entry: `${payroll ? 'Payroll run posted' : e.description || e.category || 'Expense'}${petty}`,
+        cashIn: 0,
+        cashOut: e.amount,
+        memo: 0,
+      });
+    } else {
+      rows.push({
+        key: `bill-${e.id}`,
+        day: e.date,
+        kind: 'bill',
+        entry: `Unpaid bill — ${e.description || e.category || 'Expense'}`,
+        cashIn: 0,
+        cashOut: 0,
+        memo: e.amount,
+      });
+    }
+  }
+  for (const r of input.refunds ?? []) {
+    rows.push({
+      key: `refd-${r.id}`,
+      day: r.date,
+      kind: 'refund',
+      entry: `Refund ${r.label ?? r.id} — back to ${r.method === 'cash' ? 'the drawer' : `the ${r.method} tender`}`,
+      cashIn: 0,
+      cashOut: r.amount,
+      memo: 0,
+    });
+  }
+  for (const p of input.vendorPayments) {
+    rows.push({
+      key: `vnd-${p.id}`,
+      day: p.date,
+      kind: 'vendor',
+      entry: `Vendor payment — ${p.reference || `PAY-${p.id}`}`,
+      cashIn: 0,
+      cashOut: p.amount,
+      memo: 0,
+    });
+  }
+  rows.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : JOURNAL_ORDER[a.kind] - JOURNAL_ORDER[b.kind] || a.key.localeCompare(b.key)));
+
+  const totals = rows.reduce(
+    (t, r) => ({
+      cashIn: t.cashIn + r.cashIn,
+      cashOut: t.cashOut + r.cashOut,
+      net: t.net + r.cashIn - r.cashOut,
+      billedOnAccount: t.billedOnAccount + (r.kind === 'billed' ? r.memo : 0),
+      unpaidBills: t.unpaidBills + (r.kind === 'bill' ? r.memo : 0),
+    }),
+    { cashIn: 0, cashOut: 0, net: 0, billedOnAccount: 0, unpaidBills: 0 },
+  );
+  return { rows, totals };
+}

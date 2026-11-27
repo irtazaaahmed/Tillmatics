@@ -151,6 +151,12 @@ const TaxReport = dynamic(() => import('@/components/reports/tax-report'), { ssr
 const StaffReport = dynamic(() => import('@/components/reports/staff-report'), { ssr: false, loading: () => <TableSkeleton /> });
 const CustomersReport = dynamic(() => import('@/components/reports/customers-report'), { ssr: false, loading: () => <TableSkeleton /> });
 const DiscountsReport = dynamic(() => import('@/components/reports/discounts-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const FoodCostReport = dynamic(() => import('@/components/reports/foodcost-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const LedgerReport = dynamic(() => import('@/components/reports/ledger-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const LabourReport = dynamic(() => import('@/components/reports/labour-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const WasteReport = dynamic(() => import('@/components/reports/waste-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const VendorReport = dynamic(() => import('@/components/reports/vendor-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const ExecutivePack = dynamic(() => import('@/components/reports/executive-pack'), { ssr: false, loading: () => <TableSkeleton /> });
 const ContractsScreen = dynamic(() => import('@/components/staff/contracts-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const OnboardingScreen = dynamic(() => import('@/components/staff/onboarding-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const CertificationsScreen = dynamic(() => import('@/components/staff/certifications-screen'), { ssr: false, loading: () => <TableSkeleton /> });
@@ -1156,6 +1162,18 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <CustomersReport period={range} />
           ) : activeTab === 'rpt-discounts' ? (
             <DiscountsReport period={range} />
+          ) : activeTab === 'rpt-foodcost' ? (
+            <FoodCostReport period={range} />
+          ) : activeTab === 'rpt-ledger' ? (
+            <LedgerReport period={range} />
+          ) : activeTab === 'rpt-labour' ? (
+            <LabourReport period={range} />
+          ) : activeTab === 'rpt-waste' ? (
+            <WasteReport period={range} />
+          ) : activeTab === 'rpt-vendor' ? (
+            <VendorReport period={range} />
+          ) : activeTab === 'rpt-pack' ? (
+            <ExecutivePack period={range} />
           ) : activeItem ? (
             <TabSlot label={activeItem.label} />
           ) : null}

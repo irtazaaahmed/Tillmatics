@@ -26,7 +26,8 @@ import { useSyncExternalStore } from 'react';
 import { readStored, wrap } from '@/lib/staff-storage';
 import { logActivity } from '@/lib/audit-store';
 import { roundMoney } from '@/lib/einvoice-store';
-import { getStaffSnapshot, type StaffMember } from '@/lib/staff-store';
+import { getStaffSnapshot } from '@/lib/staff-store';
+import type { StaffMember } from '@/components/staff/staff-data';
 import { getDeals } from '@/lib/pos-deals';
 import type { PosProduct } from '@/lib/pos-products';
 import type { PosOrder, PosOrderItem } from '@/lib/pos-store';
@@ -298,7 +299,9 @@ export function rulePayout(rule: CommissionRule, o: PosOrder, ctx: CommissionInp
   const basisAmount = orderBasisAmount(o, rule.basis);
   if (basisAmount <= 0) return null;
   const payoutPaisa = Math.round(roundMoney(basisAmount) * 100 * (rule.ratePercent / 100));
-  return { ruleId: rule.id, orderId: o.id, dayISO: dayKey(o), basisAmount, payoutPaisa };
+  // An in-flight ticket can still be id-less; the commission is earned either way,
+  // so the row is kept rather than dropped.
+  return { ruleId: rule.id, orderId: o.id ?? '', dayISO: dayKey(o), basisAmount, payoutPaisa };
 }
 
 /** All rows for the given rules over the given orders. Only ACTIVE rules count —

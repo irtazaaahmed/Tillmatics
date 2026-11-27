@@ -88,6 +88,7 @@ export const DOMAINS: Domain[] = [
       { key: 'bistro_crm_state_v1', label: 'Customers, credit ledger and segments' },
       { key: 'bistro_crm_seed', label: 'CRM seed marker' },
       { key: 'pos:gift-cards', label: 'Gift cards' },
+      { key: 'rms:coupons', label: 'Coupon codes and the till rules they issue' },
     ],
   },
   {
@@ -145,6 +146,7 @@ export const DOMAINS: Domain[] = [
       { key: 'rms:staff-session', label: 'Signed-in staff id', volatile: true, sensitive: true },
       { key: 'pos-backup-records', label: 'This screen’s backup history' },
       { key: 'pos-backup-policy', label: 'Schedule, retention and RPO target' },
+      { key: 'rms:outlets', label: 'Outlet register' },
       { key: 'theme', label: 'Theme choice' },
     ],
   },
@@ -297,6 +299,8 @@ export const MODULES: ModuleGroup[] = [
       { id: 'customers', label: 'Customers', keys: ['bistro_crm_state_v1', 'bistro_crm_seed'] },
       { id: 'credit-ledger', label: 'Credit Ledger', derived: 'Held inside the CRM store below.' },
       { id: 'gift-cards', label: 'Gift Cards', keys: ['pos:gift-cards'] },
+      { id: 'coupons', label: 'Coupons', keys: ['rms:coupons'] },
+      { id: 'feedback', label: 'Feedback', derived: 'Guest feedback and complaints live inside the CRM store.' },
     ],
   },
   {
@@ -393,6 +397,9 @@ export const MODULES: ModuleGroup[] = [
       { id: 'integrations', label: 'Integrations', keys: ['admin-integrations-v1'] },
       { id: 'audit-log', label: 'Audit Log', keys: ['rms:staff-activity'] },
       { id: 'backup', label: 'Backup', keys: ['pos-backup-records', 'pos-backup-policy', 'pos:orders-purged-legacy-seed-v1'] },
+      { id: 'outlets', label: 'Outlets', keys: ['rms:outlets'] },
+      { id: 'offline-sync', label: 'Sync Status', derived: 'Audits every registered store on this device; owns no key of its own.' },
+      { id: 'api', label: 'API Access', derived: 'Reads the same admin-integrations-v1 record as the Integrations tab.' },
     ],
   },
 ];
