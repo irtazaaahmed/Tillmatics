@@ -973,6 +973,8 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <StaffManagement key="attendance" initialTab="attendance" attView={attendanceView} />
           ) : activeTab === 'payroll' ? (
             <StaffManagement key="payroll" initialTab="payroll" />
+          ) : activeTab === 'roles' ? (
+            <StaffManagement key="roles" initialTab="roles" />
           ) : activeTab === 'stock-levels' ? (
             <StockLevels range={range} />
           ) : activeTab === 'stock-movements' ? (
