@@ -1,16 +1,30 @@
 'use client';
 
-import { useMemo } from 'react';
-import { getCurrency } from '@/lib/pos-store';
+/**
+ * SALES — Sales screen.
+ *
+ * Every figure is read off `pos:orders`. The daily rollup, the tender split and
+ * the channel split are computed in `lib/finance-rollup` (the same module the
+ * Financials screen uses, and the one its checks protect), so gross / discounts
+ * / refunds here mean exactly what they mean on Financials.
+ *
+ * What the screen used to print is gone: a fixed seven-day fixture array scaled
+ * by the length of the period, invented +% deltas, an "Online" order channel the
+ * till never records (it stores dine-in / takeaway / delivery), and a weekday
+ * grid relabelled with this week's dates. A quiet period now reads as quiet.
+ */
+
+import { useMemo, useState } from 'react';
+import { businessDateOf, formatMoney, usePosOrders } from '@/lib/pos-store';
 import {
-  ArrowDownRight,
-  ArrowUpRight,
-  Banknote,
-  Receipt,
-  ShoppingBag,
-  Undo2,
-  Wallet,
-} from 'lucide-react';
+  orderTypeSplit,
+  paymentSplit,
+  periodChange,
+  salesByDay,
+  sumSalesRows,
+  windowDays,
+} from '@/lib/finance-rollup';
+import { cn } from '@/lib/utils';
 import {
   Bar,
   CartesianGrid,
@@ -37,424 +51,284 @@ import {
   TOOLTIP_LINE_CURSOR,
   renderLegend,
 } from '@/components/reports/chart-ui';
+import {
+  currency,
+  Panel,
+  PERIODS,
+  ReportControls,
+  StatCard,
+  type PeriodId,
+} from '@/components/reports/report-ui';
 
-/* ------------------------------- Helpers ------------------------------- */
+/* ------------------------------ Day labels ------------------------------- */
 
-// Maps the 7 base weekday rows (Mon..Sun) to actual dates of the most recent
-// completed week, formatted like "3-AUG-26".
-const WEEKDAY_ORDER = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const weekDates = (() => {
-  const today = new Date();
-  // JS getDay(): 0=Sun..6=Sat. Convert to Monday-based index (0=Mon..6=Sun).
-  const mondayIndex = (today.getDay() + 6) % 7;
-  const monday = new Date(today);
-  monday.setDate(today.getDate() - mondayIndex);
-  const map: Record<string, string> = {};
-  WEEKDAY_ORDER.forEach((name, i) => {
-    const d = new Date(monday);
-    d.setDate(monday.getDate() + i);
-    const day = d.getDate();
-    const month = d.toLocaleString('en-US', { month: 'short' }).toUpperCase();
-    const year = String(d.getFullYear()).slice(-2);
-    map[name] = `${day}-${month}-${year}`;
+/** `Wed 30` — chart-axis label for an ISO business day. Noon so the date can
+ *  never fall before the owner's business-day cut-off and shift buckets. */
+const shortDay = (iso: string) =>
+  new Date(`${iso}T12:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit' });
+
+/** `Wed, 30 Sep 2026` — the table's full label. */
+const longDay = (iso: string) =>
+  new Date(`${iso}T12:00:00`).toLocaleDateString('en-GB', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
   });
-  return map;
-})();
 
-const currency = (n: number) => {
-  const abs = Math.abs(n);
-  const sign = n < 0 ? '-' : '';
-  const compact = (v: number, suffix: string) =>
-    `${getCurrency().symbol} ${sign}${v.toFixed(1).replace(/\.0$/, '')}${suffix}`;
-  if (abs >= 1e9) return compact(abs / 1e9, 'B');
-  if (abs >= 1e6) return compact(abs / 1e6, 'M');
-  if (abs >= 1e3) return compact(abs / 1e3, 'K');
-  return `${getCurrency().symbol} ${sign}${abs.toLocaleString('en-PK', { maximumFractionDigits: 0 })}`;
-};
-
-// Date-filter definitions are generated dynamically in report-ui and re-exported
-// here so the existing admin filter and every report share one source of truth.
-import { PERIODS, PERIOD_FACTOR, generateDateFilters, CHECKPOINTS } from '@/components/reports/report-ui';
-import type { PeriodId, PeriodOption, PeriodType } from '@/components/reports/report-ui';
-export { PERIODS, PERIOD_FACTOR, generateDateFilters, CHECKPOINTS };
-export type { PeriodId, PeriodOption, PeriodType };
-
-/* --------------------------------- Data -------------------------------- */
-
-type DayRow = {
-  day: string;
-  gross: number;
-  refunds: number;
-  discount: number;
-  tax: number;
-  orders: number;
-};
-
-// Base 7-day sales dataset. Other periods are scaled from this.
-const BASE_DAYS: DayRow[] = [
-  { day: 'Mon', gross: 184300, refunds: 4200, discount: 8600, tax: 27600, orders: 312 },
-  { day: 'Tue', gross: 172800, refunds: 2100, discount: 7400, tax: 25900, orders: 288 },
-  { day: 'Wed', gross: 205600, refunds: 5600, discount: 9800, tax: 30800, orders: 341 },
-  { day: 'Thu', gross: 221400, refunds: 3300, discount: 11200, tax: 33200, orders: 366 },
-  { day: 'Fri', gross: 298700, refunds: 6100, discount: 15400, tax: 44800, orders: 472 },
-  { day: 'Sat', gross: 342100, refunds: 7800, discount: 18900, tax: 51300, orders: 528 },
-  { day: 'Sun', gross: 276500, refunds: 4900, discount: 13600, tax: 41400, orders: 431 },
-];
-
-const orderTypeMix = [
-  { name: 'Dine-in', value: 46 },
-  { name: 'Takeaway', value: 27 },
-  { name: 'Delivery', value: 19 },
-  { name: 'Online', value: 8 },
-];
-
-const paymentMix = [
-  { name: 'Cash', value: 41 },
-  { name: 'Card', value: 33 },
-  { name: 'Wallet', value: 18 },
-  { name: 'Credit', value: 8 },
-];
-
-/* ------------------------------ Component ------------------------------ */
+/* ------------------------------ Component -------------------------------- */
 
 export default function SalesReport({ period = '7d' }: { period?: PeriodId }) {
-  const factor = PERIOD_FACTOR[period];
+  // The admin shell hands down an opening period; switching buckets re-reads the
+  // live orders — it no longer re-scales a baseline.
+  const [range, setRange] = useState<PeriodId>(period);
+  const orders = usePosOrders();
 
-  const days = useMemo(
-    () =>
-      BASE_DAYS.map((d) => ({
-        ...d,
-        gross: Math.round(d.gross * factor),
-        refunds: Math.round(d.refunds * factor),
-        discount: Math.round(d.discount * factor),
-        tax: Math.round(d.tax * factor),
-        orders: Math.round(d.orders * factor),
-        net: Math.round((d.gross - d.refunds - d.discount) * factor),
-      })),
-    [factor],
+  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
+  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
+  const inWindow = useMemo(() => new Set(days), [days]);
+
+  // Cancelled tickets are dropped exactly as Financials and the dashboard drop
+  // them, so no two screens disagree about what a sale was worth.
+  const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
+
+  const rows = useMemo(() => salesByDay(days, live), [days, live]);
+  const totals = useMemo(() => sumSalesRows(rows), [rows]);
+
+  // The equally-long window immediately before this one, so every delta on the
+  // cards is a real comparison instead of a decoration.
+  const previous = useMemo(() => {
+    const span = days.length;
+    return sumSalesRows(salesByDay(windowDays(opt.startOffset + span, opt.endOffset + span), live));
+  }, [days.length, live, opt.startOffset, opt.endOffset]);
+
+  const windowOrders = useMemo(
+    () => live.filter((o) => inWindow.has(businessDateOf(o.createdAt))),
+    [live, inWindow],
   );
+  const payMix = useMemo(() => paymentSplit(windowOrders), [windowOrders]);
+  const typeMix = useMemo(() => orderTypeSplit(windowOrders), [windowOrders]);
+  const chart = useMemo(() => rows.map((r) => ({ ...r, label: shortDay(r.day) })), [rows]);
 
-  const totals = useMemo(() => {
-    const gross = days.reduce((s, d) => s + d.gross, 0);
-    const refunds = days.reduce((s, d) => s + d.refunds, 0);
-    const discount = days.reduce((s, d) => s + d.discount, 0);
-    const tax = days.reduce((s, d) => s + d.tax, 0);
-    const orders = days.reduce((s, d) => s + d.orders, 0);
-    const net = gross - refunds - discount;
-    const aov = orders > 0 ? net / orders : 0;
-    return { gross, refunds, discount, tax, orders, net, aov };
-  }, [days]);
+  const empty = totals.tickets === 0;
+  const emptyNote = `No tickets were settled in the ${opt.label.toLowerCase()} window. Close a sale on the till and this screen fills in from it — nothing here is simulated.`;
 
-  const kpiCards = [
+  const kpis = [
     {
       label: 'Gross Sales',
       value: currency(totals.gross),
-      delta: '+12.4%',
-      positive: true,
-      hint: 'Total sales before deductions',
-      icon: Banknote,
+      ...periodChange(totals.gross, previous.gross),
+      hint: 'Items before discounts · excludes cancelled',
     },
     {
       label: 'Net Sales',
       value: currency(totals.net),
-      delta: '+9.8%',
-      positive: true,
-      hint: 'After refunds and discounts',
-      icon: Wallet,
+      ...periodChange(totals.net, previous.net),
+      hint: 'Ticket totals — after discounts, GST included',
     },
     {
       label: 'Orders',
-      value: totals.orders.toLocaleString(),
-      delta: '+6.1%',
-      positive: true,
-      hint: 'Completed orders this period',
-      icon: ShoppingBag,
+      value: totals.tickets.toLocaleString(),
+      ...periodChange(totals.tickets, previous.tickets),
+      hint: `Live tickets settled in the window`,
     },
     {
       label: 'Avg Order Value',
-      value: `${getCurrency().symbol} ${totals.aov.toFixed(0)}`,
-      delta: '+3.2%',
-      positive: true,
+      value: empty ? '—' : formatMoney(totals.aov),
+      ...periodChange(totals.aov, previous.aov),
       hint: 'Net sales per order',
-      icon: Receipt,
     },
     {
-      label: 'Refunds',
-      value: currency(totals.refunds),
-      delta: '-1.4%',
-      positive: true,
-      hint: 'Refunded this period',
-      icon: Undo2,
+      label: 'Refunded / Reversed',
+      value: currency(totals.givenBack),
+      ...periodChange(totals.givenBack, previous.givenBack),
+      // Money going back out is not a gain.
+      positive: totals.givenBack <= previous.givenBack,
+      hint: 'Give-backs recorded on these tickets',
     },
     {
       label: 'Tax Collected',
       value: currency(totals.tax),
-      delta: '+11.0%',
-      positive: true,
-      hint: 'Sales tax due for filing',
-      icon: Receipt,
+      ...periodChange(totals.tax, previous.tax),
+      hint: 'GST the till stamped at checkout',
     },
   ];
 
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-      {/* KPI cards */}
-      <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        {kpiCards.map((card) => (
-          <StatCard key={card.label} {...card} />
-        ))}
-      </div>
-      </div>
-
-      {/* Revenue trend */}
-      <Panel title="Sales Trend" subtitle="Net sales and order volume over the period" bare>
-        <div className="h-[300px] w-full">
-          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-            <ComposedChart data={days} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
-              <XAxis dataKey="day" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
-              <YAxis
-                yAxisId="left"
-                tick={AXIS_TICK}
-                axisLine={false}
-                tickLine={false}
-                width={52}
-                tickFormatter={(v) => `${Math.round(v / 1000)}k`}
-              />
-              <YAxis
-                yAxisId="right"
-                orientation="right"
-                tick={AXIS_TICK}
-                axisLine={false}
-                tickLine={false}
-                width={36}
-              />
-              <Tooltip
-                cursor={TOOLTIP_CURSOR}
-                content={(p) => (
-                  <ChartTooltip
-                    {...p}
-                    nameMap={{ net: 'Net Sales', orders: 'Orders' }}
-                    valueMap={{ net: currency }}
-                  />
-                )}
-              />
-              <Legend
-                verticalAlign="bottom"
-                height={28}
-                iconType="circle"
-                iconSize={8}
-                formatter={renderLegend({ net: 'Net Sales', orders: 'Orders' })}
-              />
-              <Bar yAxisId="left" dataKey="net" fill={CHART_INK} radius={[4, 4, 0, 0]} maxBarSize={40} />
-              <Line
-                yAxisId="right"
-                type="monotone"
-                dataKey="orders"
-                stroke={CHART_MID}
-                strokeWidth={2}
-                dot={{ r: 3, fill: CHART_MID, stroke: '#fff', strokeWidth: 2 }}
-                activeDot={{ r: 5, fill: CHART_MID, stroke: '#fff', strokeWidth: 2 }}
-              />
-            </ComposedChart>
-          </ResponsiveContainer>
+        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          {kpis.map((card) => (
+            <StatCard key={card.label} {...card} />
+          ))}
         </div>
-      </Panel>
+      </div>
 
-      {/* Breakdown charts */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Panel title="Sales by Order Type" subtitle="Share of net sales by channel" bare>
-          <div className="h-[260px] w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-              <PieChart>
-                <Pie
-                  data={orderTypeMix}
-                  dataKey="value"
-                  nameKey="name"
-                  outerRadius={92}
-                  paddingAngle={3}
-                  cornerRadius={4}
-                  stroke="#fff"
-                  strokeWidth={2}
-                >
-                  {orderTypeMix.map((entry, i) => (
-                    <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
-                  ))}
-                </Pie>
-                <Tooltip content={(p) => <ChartTooltip {...p} valueMap={{ value: (v) => `${v}%` }} />} />
-                <Legend
-                  verticalAlign="bottom"
-                  height={28}
-                  iconType="circle"
-                  iconSize={8}
-                  formatter={renderLegend()}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-        </Panel>
+      <ReportControls
+        description="Daily sales, deductions and tender mix, counted off the live order ledger for the window you pick."
+        period={range}
+        onPeriodChange={setRange}
+      />
 
-        <Panel title="Sales by Payment Method" subtitle="Share of collected payments" bare>
-          <div className="h-[260px] w-full">
+      <Panel title="Sales Trend" subtitle="Net sales and ticket volume per business day">
+        {empty ? (
+          <p className="py-10 text-center text-sm text-gray-400">{emptyNote}</p>
+        ) : (
+          <div className="h-[300px] w-full">
             <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-              <ComposedChart
-                data={paymentMix}
-                layout="vertical"
-                margin={{ top: 8, right: 16, left: 8, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} horizontal={false} />
-                <XAxis
-                  type="number"
-                  tick={AXIS_TICK}
-                  axisLine={AXIS_LINE}
-                  tickLine={false}
-                  tickFormatter={(v) => `${v}%`}
-                />
+              <ComposedChart data={chart} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
+                <XAxis dataKey="label" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
                 <YAxis
-                  type="category"
-                  dataKey="name"
-                  width={70}
+                  yAxisId="left"
                   tick={AXIS_TICK}
                   axisLine={false}
                   tickLine={false}
+                  width={52}
+                  tickFormatter={(v) => `${Math.round(v / 1000)}k`}
                 />
+                <YAxis yAxisId="right" orientation="right" tick={AXIS_TICK} axisLine={false} tickLine={false} width={36} />
                 <Tooltip
-                  cursor={TOOLTIP_CURSOR}
-                  content={(p) => <ChartTooltip {...p} valueMap={{ value: (v) => `${v}%` }} />}
+                  cursor={TOOLTIP_LINE_CURSOR}
+                  content={(p) => (
+                    <ChartTooltip
+                      {...p}
+                      nameMap={{ net: 'Net Sales', tickets: 'Orders' }}
+                      valueMap={{ net: currency }}
+                    />
+                  )}
                 />
-                <Bar dataKey="value" fill={CHART_INK} radius={[0, 4, 4, 0]} maxBarSize={26}>
-                  {paymentMix.map((entry, i) => (
-                    <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
-                  ))}
-                </Bar>
+                <Legend verticalAlign="bottom" height={28} iconType="circle" iconSize={8} formatter={renderLegend({ net: 'Net Sales', tickets: 'Orders' })} />
+                <Bar yAxisId="left" dataKey="net" fill={CHART_INK} radius={[4, 4, 0, 0]} maxBarSize={40} />
+                <Line
+                  yAxisId="right"
+                  type="monotone"
+                  dataKey="tickets"
+                  stroke={CHART_MID}
+                  strokeWidth={2}
+                  dot={{ r: 3, fill: CHART_MID, stroke: '#fff', strokeWidth: 2 }}
+                  activeDot={{ r: 5, fill: CHART_MID, stroke: '#fff', strokeWidth: 2 }}
+                />
               </ComposedChart>
             </ResponsiveContainer>
           </div>
-        </Panel>
-      </div>
-
-      {/* Detailed table */}
-      <Panel title="Daily Sales Breakdown" subtitle="Gross, deductions, tax and net by day">
-        <div className="-mx-1 overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-gray-200 bg-black text-center text-xs font-bold uppercase tracking-wide text-gray-100">
-                <th className="px-3 py-2.5 text-center align-middle">Date</th>
-                <th className="px-3 py-2.5 text-center align-middle">Orders</th>
-                <th className="px-3 py-2.5 text-center align-middle">Gross</th>
-                <th className="px-3 py-2.5 text-center align-middle">Refunds</th>
-                <th className="px-3 py-2.5 text-center align-middle">Discounts</th>
-                <th className="px-3 py-2.5 text-center align-middle">Tax</th>
-                <th className="px-3 py-2.5 text-center align-middle">Net</th>
-              </tr>
-            </thead>
-            <tbody>
-              {days.map((d) => (
-                <tr key={d.day} className="border-b border-gray-100 hover:bg-gray-50">
-                  <td className="px-3 py-2.5 text-center align-middle font-semibold text-gray-900">
-                    {weekDates[d.day] ?? d.day}
-                  </td>
-                  <td className="px-3 py-2.5 text-center align-middle tabular-nums text-gray-700">
-                    {d.orders.toLocaleString()}
-                  </td>
-                  <td className="px-3 py-2.5 text-center align-middle tabular-nums text-gray-700">
-                    {currency(d.gross)}
-                  </td>
-                  <td className="px-3 py-2.5 text-center align-middle tabular-nums text-gray-500">
-                    -{currency(d.refunds)}
-                  </td>
-                  <td className="px-3 py-2.5 text-center align-middle tabular-nums text-gray-500">
-                    -{currency(d.discount)}
-                  </td>
-                  <td className="px-3 py-2.5 text-center align-middle tabular-nums text-gray-700">
-                    {currency(d.tax)}
-                  </td>
-                  <td className="px-3 py-2.5 text-center align-middle font-bold tabular-nums text-gray-900">
-                    {currency(d.net)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
-                <td className="px-3 py-3 text-center align-middle">Total</td>
-                <td className="px-3 py-3 text-center align-middle tabular-nums">{totals.orders.toLocaleString()}</td>
-                <td className="px-3 py-3 text-center align-middle tabular-nums">{currency(totals.gross)}</td>
-                <td className="px-3 py-3 text-center align-middle tabular-nums">-{currency(totals.refunds)}</td>
-                <td className="px-3 py-3 text-center align-middle tabular-nums">-{currency(totals.discount)}</td>
-                <td className="px-3 py-3 text-center align-middle tabular-nums">{currency(totals.tax)}</td>
-                <td className="px-3 py-3 text-center align-middle tabular-nums">{currency(totals.net)}</td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
+        )}
       </Panel>
-    </div>
-  );
-}
 
-/* ----------------------------- Small pieces ---------------------------- */
+      {!empty && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <Panel title="Sales by Order Type" subtitle="Net sales by the channel the ticket was rung up on">
+            <div className="h-[260px] w-full">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                <PieChart>
+                  <Pie data={typeMix} dataKey="net" nameKey="name" outerRadius={92} paddingAngle={3} cornerRadius={4} stroke="#fff" strokeWidth={2}>
+                    {typeMix.map((entry) => (
+                      <Cell key={entry.name} fill={CHART_SERIES[typeMix.indexOf(entry) % CHART_SERIES.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip content={(p) => <ChartTooltip {...p} valueMap={{ net: currency }} />} />
+                  <Legend verticalAlign="bottom" height={28} iconType="circle" iconSize={8} formatter={renderLegend()} />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+            <p className="mt-1 text-center text-[11px] text-gray-400">
+              {typeMix
+                .map((t) => `${t.name}: ${t.tickets} ticket${t.tickets === 1 ? '' : 's'}`)
+                .join(' · ')}
+            </p>
+          </Panel>
 
-function StatCard({
-  label,
-  value,
-  delta,
-  positive,
-  hint,
-}: {
-  label: string;
-  value: string;
-  delta: string;
-  positive: boolean;
-  hint: string;
-  icon?: React.ComponentType<{ className?: string }>;
-}) {
-  return (
-    <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-bold text-gray-900">{label}</p>
-        <span
-          className={`flex items-center gap-0.5 text-xs font-semibold ${
-            positive ? 'text-emerald-600' : 'text-red-600'
-          }`}
-        >
-          {positive ? <ArrowUpRight className="h-3.5 w-3.5" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
-          {delta}
-        </span>
-      </div>
-      <p className="mt-3 text-xl font-bold text-gray-900">{value}</p>
-      <p className="mt-2 text-xs text-gray-500">{hint}</p>
-    </div>
-  );
-}
-
-function Panel({
-  title,
-  subtitle,
-  children,
-  className = '',
-  bare = false,
-}: {
-  title: string;
-  subtitle?: string;
-  children: React.ReactNode;
-  className?: string;
-  bare?: boolean;
-}) {
-  return (
-    <div
-      className={`flex flex-col rounded-xl bg-white p-5 shadow-sm ${
-        bare ? '' : 'border border-gray-200'
-      } ${className}`}
-    >
-      <div className="mb-4 flex items-start justify-between gap-2">
-        <div>
-          <h3 className={`text-sm font-bold ${bare ? 'text-black' : 'text-gray-900'}`}>{title}</h3>
-          {subtitle && <p className="text-xs text-gray-500">{subtitle}</p>}
+          <Panel title="Sales by Payment Method" subtitle="Tender actually taken at the till">
+            <div className="h-[260px] w-full">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                <ComposedChart data={payMix} layout="vertical" margin={{ top: 8, right: 16, left: 8, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} horizontal={false} />
+                  <XAxis
+                    type="number"
+                    tick={AXIS_TICK}
+                    axisLine={AXIS_LINE}
+                    tickLine={false}
+                    tickFormatter={(v) => `${Math.round(v / 1000)}k`}
+                  />
+                  <YAxis type="category" dataKey="name" width={80} tick={AXIS_TICK} axisLine={false} tickLine={false} />
+                  <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} valueMap={{ amount: currency }} />} />
+                  <Bar dataKey="amount" fill={CHART_INK} radius={[0, 4, 4, 0]} maxBarSize={26}>
+                    {payMix.map((entry) => (
+                      <Cell key={entry.name} fill={CHART_SERIES[payMix.indexOf(entry) % CHART_SERIES.length]} />
+                    ))}
+                  </Bar>
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+            <p className="mt-1 text-center text-[11px] text-gray-400">
+              Change given back is not counted as tender; &quot;On account&quot; is credit still owed to you.
+            </p>
+          </Panel>
         </div>
-      </div>
-      {children}
+      )}
+
+      <Panel title="Daily Sales Breakdown" subtitle="Gross, deductions, tax and net per business day">
+        {empty ? (
+          <p className="py-10 text-center text-sm text-gray-400">{emptyNote}</p>
+        ) : (
+          <div className="-mx-1 overflow-x-auto">
+            <table className="w-full min-w-[720px] border-collapse text-sm [&_td]:text-center [&_th]:text-center">
+              <thead>
+                <tr className="border-b border-gray-200 bg-black text-xs font-bold uppercase tracking-wide text-gray-100">
+                  <th className="px-3 py-2.5">Date</th>
+                  <th className="px-3 py-2.5">Tickets</th>
+                  <th className="px-3 py-2.5">Gross</th>
+                  <th className="px-3 py-2.5">Discounts</th>
+                  <th className="px-3 py-2.5">Tax</th>
+                  <th className="px-3 py-2.5">Net Sales</th>
+                  <th className="px-3 py-2.5">Refunded / Reversed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((d) => (
+                  <tr key={d.day} className="border-b border-gray-100 hover:bg-gray-50">
+                    <td
+                      className="px-3 py-2.5 font-semibold text-gray-900"
+                      title={`Business day ${d.day}`}
+                    >
+                      {longDay(d.day)}
+                    </td>
+                    <td className="px-3 py-2.5 tabular-nums text-gray-700">
+                      {d.tickets || <span className="text-gray-300">—</span>}
+                    </td>
+                    <td className="px-3 py-2.5 tabular-nums text-gray-700">
+                      {d.gross ? formatMoney(d.gross) : <span className="text-gray-300">—</span>}
+                    </td>
+                    <td className="px-3 py-2.5 tabular-nums text-gray-500">
+                      {d.discounts ? `−${formatMoney(d.discounts)}` : <span className="text-gray-300">—</span>}
+                    </td>
+                    <td className="px-3 py-2.5 tabular-nums text-gray-700">
+                      {d.tax ? formatMoney(d.tax) : <span className="text-gray-300">—</span>}
+                    </td>
+                    <td className="px-3 py-2.5 font-bold tabular-nums text-gray-900">
+                      {d.net ? formatMoney(d.net) : <span className="text-gray-300">—</span>}
+                    </td>
+                    <td className={cn('px-3 py-2.5 tabular-nums', d.givenBack ? 'text-red-600' : 'text-gray-300')}>
+                      {d.givenBack ? `−${formatMoney(d.givenBack)}` : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
+                  <td className="px-3 py-3">Total · {opt.label}</td>
+                  <td className="px-3 py-3 tabular-nums">{totals.tickets.toLocaleString()}</td>
+                  <td className="px-3 py-3 tabular-nums">{formatMoney(totals.gross)}</td>
+                  <td className="px-3 py-3 tabular-nums">{totals.discounts ? `−${formatMoney(totals.discounts)}` : '—'}</td>
+                  <td className="px-3 py-3 tabular-nums">{totals.tax ? formatMoney(totals.tax) : '—'}</td>
+                  <td className="px-3 py-3 tabular-nums">{formatMoney(totals.net)}</td>
+                  <td className="px-3 py-3 tabular-nums">{totals.givenBack ? `−${formatMoney(totals.givenBack)}` : '—'}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </Panel>
     </div>
   );
 }

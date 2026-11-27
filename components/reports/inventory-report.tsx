@@ -1,7 +1,18 @@
 'use client';
 
+/**
+ * REPORTS — Inventory.
+ *
+ * Stock value, expiry exposure, wastage and movement all read the inventory
+ * store's own records: batch lots at their landed cost (the exact basis the
+ * Inventory ▸ Batches tab prints), the wastage log with comps excluded, and the
+ * transaction ledger's recorded FIFO costs — no fixture arrays, no period
+ * scaling. Figures the stores cannot answer (inventory turnover, per-item
+ * "consumed" without recipe mapping) are cut, not estimated.
+ */
+
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Boxes, PackageCheck, Trash2, TrendingDown, Warehouse } from 'lucide-react';
+import { AlertTriangle, Boxes, CalendarClock, PackageCheck, Trash2, Truck, Warehouse } from 'lucide-react';
 import {
   Bar,
   CartesianGrid,
@@ -25,142 +36,247 @@ import {
 } from '@/components/reports/chart-ui';
 import {
   currency,
-  PERIOD_FACTOR,
   Panel,
+  PERIODS,
+  ReportControls,
   StatCard,
   type PeriodId,
 } from '@/components/reports/report-ui';
+import {
+  useBatches,
+  useInventoryItems,
+  useSupplierPayments,
+  useTransactions,
+  useWastage,
+} from '@/lib/inventory-store';
+import { windowDays } from '@/lib/finance-rollup';
+import { movementRows, stockExposure, wastageSummary } from '@/lib/report-queries';
 
-type StockRow = {
-  item: string;
-  unit: string;
-  onHand: number;
-  reorder: number;
-  consumed: number;
-  wastage: number;
-  value: number;
-};
-
-const BASE_STOCK: StockRow[] = [
-  { item: 'Chicken (fresh)', unit: 'kg', onHand: 82, reorder: 60, consumed: 214, wastage: 6, value: 41000 },
-  { item: 'Basmati Rice', unit: 'kg', onHand: 140, reorder: 80, consumed: 168, wastage: 3, value: 33600 },
-  { item: 'Cooking Oil', unit: 'ltr', onHand: 34, reorder: 40, consumed: 96, wastage: 1, value: 28800 },
-  { item: 'Beef (mince)', unit: 'kg', onHand: 46, reorder: 30, consumed: 88, wastage: 4, value: 44000 },
-  { item: 'Flour (maida)', unit: 'kg', onHand: 210, reorder: 100, consumed: 132, wastage: 2, value: 15840 },
-  { item: 'Tomatoes', unit: 'kg', onHand: 24, reorder: 35, consumed: 74, wastage: 9, value: 8880 },
-  { item: 'Cheese Slices', unit: 'pkt', onHand: 18, reorder: 25, consumed: 62, wastage: 2, value: 18600 },
-];
-
-const BASE_MOVEMENT = [
-  { day: 'Mon', received: 62000, consumed: 48000 },
-  { day: 'Tue', received: 18000, consumed: 51000 },
-  { day: 'Wed', received: 74000, consumed: 59000 },
-  { day: 'Thu', received: 22000, consumed: 63000 },
-  { day: 'Fri', received: 88000, consumed: 81000 },
-  { day: 'Sat', received: 34000, consumed: 92000 },
-  { day: 'Sun', received: 46000, consumed: 77000 },
-];
+function dayLabel(iso: string): string {
+  return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' });
+}
 
 export default function InventoryReport({ period = '7d' }: { period?: PeriodId }) {
-  const factor = PERIOD_FACTOR[period];
+  const [range, setRange] = useState<PeriodId>(period);
+  const items = useInventoryItems();
+  const batches = useBatches();
+  const wastageLogs = useWastage();
+  const transactions = useTransactions();
+  const payments = useSupplierPayments();
 
-  const stock = useMemo(
-    () =>
-      BASE_STOCK.map((s) => ({
-        ...s,
-        consumed: Math.round(s.consumed * factor),
-        wastage: Math.round(s.wastage * factor),
-        low: s.onHand < s.reorder,
-      })),
-    [factor],
-  );
+  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
+  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
+  const daySet = useMemo(() => new Set(days), [days]);
 
+  // Same valuation as components/inventory/batches.tsx: open lots at landed
+  // unit cost, banded by expiryBucket — one rule, two screens, no drift.
+  const exposure = useMemo(() => stockExposure(batches), [batches]);
+  const wastage = useMemo(() => wastageSummary(wastageLogs, daySet), [wastageLogs, daySet]);
   const movement = useMemo(
+    () => movementRows(transactions, days).map((m) => ({ ...m, label: dayLabel(m.day) })),
+    [transactions, days],
+  );
+  const hasMovement = movement.some((m) => m.received > 0 || m.consumed > 0);
+
+  const attention = useMemo(
     () =>
-      BASE_MOVEMENT.map((m) => ({
-        ...m,
-        received: Math.round(m.received * factor),
-        consumed: Math.round(m.consumed * factor),
-      })),
-    [factor],
+      items
+        .filter((i) => i.status === 'Low Stock' || i.status === 'Out of Stock')
+        .sort((a, b) => (a.available ?? a.currentStock) - (b.available ?? b.currentStock)),
+    [items],
   );
 
-  const totals = useMemo(() => {
-    const value = stock.reduce((s, i) => s + i.value, 0);
-    const consumed = movement.reduce((s, m) => s + m.consumed, 0);
-    const wastageVal = stock.reduce((s, i) => s + i.wastage * (i.value / Math.max(i.onHand, 1)), 0);
-    const lowCount = stock.filter((s) => s.low).length;
-    return { value, consumed, wastageVal: Math.round(wastageVal), lowCount };
-  }, [stock, movement]);
+  const windowPayments = useMemo(() => payments.filter((p) => daySet.has(p.date)), [payments, daySet]);
+  const supplierCash = windowPayments.reduce((s, p) => s + p.amount, 0);
+
+  const dueSoonValue =
+    exposure.buckets.find((b) => b.bucket === 'Expired')!.value +
+    exposure.buckets.find((b) => b.bucket === 'Due ≤7 days')!.value;
 
   const kpis = [
-    { label: 'Stock Value', value: currency(totals.value), delta: '+2.1%', positive: true, hint: 'Current inventory valuation', icon: Warehouse },
-    { label: 'Consumed', value: currency(totals.consumed), delta: '+8.7%', positive: true, hint: 'Ingredient cost used', icon: Boxes },
-    { label: 'Wastage', value: currency(totals.wastageVal), delta: '-4.2%', positive: true, hint: 'Value lost to wastage', icon: Trash2 },
-    { label: 'Low Stock', value: String(totals.lowCount), delta: `${totals.lowCount}`, positive: totals.lowCount === 0, hint: 'Items below reorder level', icon: AlertTriangle },
-    { label: 'SKUs Tracked', value: String(stock.length), delta: '0', positive: true, hint: 'Active inventory items', icon: PackageCheck },
-    { label: 'Turnover', value: '4.6x', delta: '+0.3x', positive: true, hint: 'Inventory turnover ratio', icon: TrendingDown },
+    { label: 'Stock Value', value: currency(exposure.value), delta: `${exposure.lots} lots`, positive: true, hint: 'qty remaining × landed unit cost, as on the Batches tab', icon: Warehouse },
+    { label: 'Expiry Exposure', value: currency(dueSoonValue), delta: `${exposure.buckets.find((b) => b.bucket === 'Expired')!.lots} expired`, positive: dueSoonValue === 0, hint: 'Lots already past or due within 7 days', icon: CalendarClock },
+    { label: 'Wastage', value: currency(wastage.cost), delta: `${wastage.entries} entries`, positive: wastage.entries === 0, hint: `${currency(wastage.comped)} staff meals/comps tracked apart`, icon: Trash2 },
+    { label: 'Low / Out of Stock', value: String(attention.length), delta: `${items.length} SKUs`, positive: attention.length === 0, hint: 'Current status, not windowed', icon: AlertTriangle },
+    { label: 'SKUs Tracked', value: String(items.length), delta: `${batches.length} lots`, positive: true, hint: 'Items on the inventory register', icon: PackageCheck },
+    { label: 'Supplier Cash', value: currency(supplierCash), delta: `${windowPayments.length} payments`, positive: true, hint: 'Paid to vendors in the window', icon: Truck },
   ];
 
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-      <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        {kpis.map((c) => (
-          <StatCard key={c.label} {...c} />
-        ))}
-      </div>
+        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          {kpis.map((c) => (
+            <StatCard key={c.label} {...c} />
+          ))}
+        </div>
       </div>
 
-      <Panel title="Stock Movement" subtitle="Goods received vs consumption over the period">
-        <div className="h-[300px] w-full">
-          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-            <ComposedChart data={movement} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
-              <XAxis dataKey="day" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
-              <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} width={52} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
-              <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} nameMap={{ received: 'Received', consumed: 'Consumed' }} valueMap={{ received: currency, consumed: currency }} />} />
-              <Legend verticalAlign="bottom" height={28} iconType="circle" iconSize={8} formatter={renderLegend({ received: 'Received', consumed: 'Consumed' })} />
-              <Bar dataKey="received" fill={CHART_INK} radius={[4, 4, 0, 0]} maxBarSize={30} />
-              <Line type="monotone" dataKey="consumed" stroke={CHART_MID} strokeWidth={2} dot={{ r: 3, fill: CHART_MID, stroke: '#fff', strokeWidth: 2 }} activeDot={{ r: 5, fill: CHART_MID, stroke: '#fff', strokeWidth: 2 }} />
-            </ComposedChart>
-          </ResponsiveContainer>
-        </div>
+      <ReportControls
+        description="What the store is worth at cost, what is expiring, what was wasted and what moved — read from the batch ledger, the wastage log and the inventory transaction ledger."
+        period={range}
+        onPeriodChange={setRange}
+      />
+
+      <Panel
+        title="Stock Movement"
+        subtitle="Goods received vs recipe/sale consumption, at the FIFO costs the ledger recorded"
+      >
+        {!hasMovement ? (
+          <p className="py-10 text-center text-sm text-gray-400">
+            No receipts or consumption booked in this window. Receiving stock (GRN) and deducting sales
+            against recipes will fill this in.
+          </p>
+        ) : (
+          <div className="h-[300px] w-full">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+              <ComposedChart data={movement} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
+                <XAxis dataKey="label" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
+                <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} width={52} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+                <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} nameMap={{ received: 'Received', consumed: 'Consumed' }} valueMap={{ received: currency, consumed: currency }} />} />
+                <Legend verticalAlign="bottom" height={28} iconType="circle" iconSize={8} formatter={renderLegend({ received: 'Received', consumed: 'Consumed' })} />
+                <Bar dataKey="received" fill={CHART_INK} radius={[4, 4, 0, 0]} maxBarSize={30} />
+                <Line type="monotone" dataKey="consumed" stroke={CHART_MID} strokeWidth={2} dot={{ r: 3, fill: CHART_MID, stroke: '#fff', strokeWidth: 2 }} activeDot={{ r: 5, fill: CHART_MID, stroke: '#fff', strokeWidth: 2 }} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+        <p className="mt-2 text-[11px] text-gray-400">
+          Assumption on the screen, not hidden in it: consumption only covers items mapped to recipes —
+          a sale of an unmapped item books no draw and shows as zero cost.
+        </p>
       </Panel>
 
-      <Panel title="Stock Levels" subtitle="On-hand quantities, consumption, wastage and valuation">
-        <div className="-mx-1 overflow-x-auto">
-          <table className="w-full min-w-[700px] border-collapse text-sm [&_td]:text-center [&_th]:text-center">
-            <thead>
-              <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
-                <th className="px-3 py-2.5">Item</th>
-                <th className="px-3 py-2.5 text-right">On Hand</th>
-                <th className="px-3 py-2.5 text-right">Reorder</th>
-                <th className="px-3 py-2.5 text-right">Consumed</th>
-                <th className="px-3 py-2.5 text-right">Wastage</th>
-                <th className="px-3 py-2.5 text-right">Value</th>
-                <th className="px-3 py-2.5 text-right">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {stock.map((s) => (
-                <tr key={s.item} className="border-b border-gray-100 hover:bg-gray-50">
-                  <td className="px-3 py-2.5 font-semibold text-gray-900">{s.item}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{s.onHand} {s.unit}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums text-gray-500">{s.reorder} {s.unit}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{s.consumed} {s.unit}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums text-gray-500">{s.wastage} {s.unit}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{currency(s.value)}</td>
-                  <td className="px-3 py-2.5 text-right">
-                    <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${s.low ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                      {s.low ? 'Low' : 'OK'}
-                    </span>
-                  </td>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Panel title="Shelf-life Exposure" subtitle="Open lots and their value at cost, per expiry band">
+          {exposure.lots === 0 ? (
+            <p className="py-10 text-center text-sm text-gray-400">
+              No open lots on hand. Receive stock against a purchase order and valuation starts here.
+            </p>
+          ) : (
+            <div className="-mx-1 overflow-x-auto">
+              <table className="w-full min-w-[360px] border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
+                    <th className="px-3 py-2.5">Band</th>
+                    <th className="px-3 py-2.5 text-right">Lots</th>
+                    <th className="px-3 py-2.5 text-right">Value at cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {exposure.buckets.map((b) => (
+                    <tr key={b.bucket} className="border-b border-gray-100 hover:bg-gray-50">
+                      <td className="px-3 py-2.5 font-semibold text-gray-900">{b.bucket}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{b.lots || <span className="text-gray-300">—</span>}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-gray-900">{b.value ? currency(b.value) : <span className="text-gray-300">—</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
+                    <td className="px-3 py-3">Total on hand</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{exposure.lots}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{currency(exposure.value)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+        </Panel>
+
+        <Panel title={`Wastage · ${opt.label}`} subtitle="Cost impact recorded in the wastage log, by reason">
+          {wastage.entries === 0 ? (
+            <p className="py-10 text-center text-sm text-gray-400">
+              No wastage logged in this window. Entries on Inventory ▸ Wastage appear here.
+            </p>
+          ) : (
+            <div className="-mx-1 overflow-x-auto">
+              <table className="w-full min-w-[360px] border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
+                    <th className="px-3 py-2.5">Reason</th>
+                    <th className="px-3 py-2.5 text-right">Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {wastage.reasons.map((r) => (
+                    <tr key={r.reason} className="border-b border-gray-100 hover:bg-gray-50">
+                      <td className="px-3 py-2.5 font-semibold text-gray-900">{r.reason}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-gray-900">{currency(r.cost)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
+                    <td className="px-3 py-3">Wastage total</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{currency(wastage.cost)}</td>
+                  </tr>
+                  <tr className="text-gray-500">
+                    <td className="px-3 py-2 text-left text-xs">Staff meals / comps (excluded above)</td>
+                    <td className="px-3 py-2 text-right text-xs tabular-nums">{currency(wastage.comped)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      <Panel
+        title="Needs Reordering"
+        subtitle="Items currently flagged Low Stock or Out of Stock against their reorder point"
+      >
+        {attention.length === 0 ? (
+          <p className="py-10 text-center text-sm text-gray-400">
+            Nothing is below its reorder point right now.
+          </p>
+        ) : (
+          <div className="-mx-1 overflow-x-auto">
+            <table className="w-full min-w-[640px] border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
+                  <th className="px-3 py-2.5 text-left">Item</th>
+                  <th className="px-3 py-2.5 text-right">On hand</th>
+                  <th className="px-3 py-2.5 text-right">Available</th>
+                  <th className="px-3 py-2.5 text-right">Reorder pt</th>
+                  <th className="px-3 py-2.5 text-right">Par</th>
+                  <th className="px-3 py-2.5 text-right">Value at cost</th>
+                  <th className="px-3 py-2.5">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {attention.map((i) => (
+                  <tr key={i.id} className="border-b border-gray-100 hover:bg-gray-50">
+                    <td className="px-3 py-2.5 text-left">
+                      <p className="font-semibold text-gray-900" title={i.name}>{i.name}</p>
+                      <p className="text-[11px] text-gray-400">{i.sku} · {i.category}</p>
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{i.currentStock} {i.unit}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{i.available ?? i.currentStock} {i.unit}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-500">{i.reorderPoint} {i.unit}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-500">{i.parLevel} {i.unit}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-900">{currency(i.currentStock * i.unitCost)}</td>
+                    <td className="px-3 py-2.5">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold ${
+                          i.status === 'Out of Stock' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        <Boxes className="h-3 w-3" />
+                        {i.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="mt-3 text-[11px] text-gray-400">
+          Status is the store's live flag; “value at cost” uses the item's last recorded unit cost.
+          Lot-level valuation lives above — this column is an item-level convenience, not a second ledger.
+        </p>
       </Panel>
     </div>
   );

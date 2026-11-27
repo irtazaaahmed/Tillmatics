@@ -143,11 +143,25 @@ const NotificationsScreen = dynamic(() => import('@/components/admin/notificatio
 const LoyaltyScreen = dynamic(() => import('@/components/marketing/loyalty-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const GiftCardsScreen = dynamic(() => import('@/components/marketing/gift-cards-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const FinancialReport = dynamic(() => import('@/components/reports/financial-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const SummaryReport = dynamic(() => import('@/components/reports/summary-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const SalesReport = dynamic(() => import('@/components/reports/sales-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const ItemsReport = dynamic(() => import('@/components/reports/items-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const InventoryReport = dynamic(() => import('@/components/reports/inventory-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const TaxReport = dynamic(() => import('@/components/reports/tax-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const StaffReport = dynamic(() => import('@/components/reports/staff-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const CustomersReport = dynamic(() => import('@/components/reports/customers-report'), { ssr: false, loading: () => <TableSkeleton /> });
+const DiscountsReport = dynamic(() => import('@/components/reports/discounts-report'), { ssr: false, loading: () => <TableSkeleton /> });
 const ContractsScreen = dynamic(() => import('@/components/staff/contracts-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const OnboardingScreen = dynamic(() => import('@/components/staff/onboarding-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const CertificationsScreen = dynamic(() => import('@/components/staff/certifications-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const ExpenseClaimsScreen = dynamic(() => import('@/components/staff/expense-claims-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const ReviewsScreen = dynamic(() => import('@/components/staff/reviews-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ChartOfAccountsScreen = dynamic(() => import('@/components/accounting/chart-of-accounts-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const JournalScreen = dynamic(() => import('@/components/accounting/journal-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const GeneralLedgerScreen = dynamic(() => import('@/components/accounting/general-ledger-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const TrialBalanceScreen = dynamic(() => import('@/components/accounting/trial-balance-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ProfitLossScreen = dynamic(() => import('@/components/accounting/pnl-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const CostCentresScreen = dynamic(() => import('@/components/accounting/cost-centres-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -991,6 +1005,18 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <ExpenseClaimsScreen />
           ) : activeTab === 'reviews' ? (
             <ReviewsScreen />
+          ) : activeTab === 'chart-of-accounts' ? (
+            <ChartOfAccountsScreen />
+          ) : activeTab === 'journal' ? (
+            <JournalScreen />
+          ) : activeTab === 'general-ledger' ? (
+            <GeneralLedgerScreen />
+          ) : activeTab === 'trial-balance' ? (
+            <TrialBalanceScreen />
+          ) : activeTab === 'pnl' ? (
+            <ProfitLossScreen />
+          ) : activeTab === 'cost-centres' ? (
+            <CostCentresScreen />
           ) : activeTab === 'stock-levels' ? (
             <StockLevels range={range} />
           ) : activeTab === 'stock-movements' ? (
@@ -1069,6 +1095,22 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <GiftCardsScreen />
           ) : activeTab === 'rpt-financial' ? (
             <FinancialReport period={range} />
+          ) : activeTab === 'rpt-summary' ? (
+            <SummaryReport period={range} />
+          ) : activeTab === 'rpt-sales' ? (
+            <SalesReport period={range} />
+          ) : activeTab === 'rpt-items' ? (
+            <ItemsReport period={range} />
+          ) : activeTab === 'rpt-inventory' ? (
+            <InventoryReport period={range} />
+          ) : activeTab === 'rpt-tax' ? (
+            <TaxReport period={range} />
+          ) : activeTab === 'rpt-staff' ? (
+            <StaffReport period={range} />
+          ) : activeTab === 'rpt-customer' ? (
+            <CustomersReport period={range} />
+          ) : activeTab === 'rpt-discounts' ? (
+            <DiscountsReport period={range} />
           ) : activeItem ? (
             <TabSlot label={activeItem.label} />
           ) : null}

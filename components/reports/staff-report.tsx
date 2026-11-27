@@ -1,12 +1,27 @@
 'use client';
 
-import { useMemo } from 'react';
-import { Award, Clock, Receipt, ShoppingBag, TrendingUp, Users } from 'lucide-react';
+/**
+ * REPORTS — Staff.
+ *
+ * Hours, lateness and overtime come from the attendance records the clock
+ * actually wrote (`lib/staff-store`, `statsForAttendance` — the same rollup the
+ * Attendance and Payroll tabs read). Sales attribution comes from the operator
+ * name the till stamps on each settled order (`PosOrder.cashier`); orders with
+ * no stamp, or a name no longer on the roster, stay in an "Unattributed" row
+ * rather than being smeared across staff.
+ *
+ * The old screen hardcoded six people and scaled them by the period. Its
+ * "Sales / Hour" productivity figure had no source (orders were never linked to
+ * shifts), so it is cut — not re-derived. Payroll cost here is the window's
+ * FINALIZED runs, the same expense slice the Financial tab splits out.
+ */
+
+import { useMemo, useState } from 'react';
+import { Clock, Timer, UserCheck, Users } from 'lucide-react';
 import {
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -16,134 +31,250 @@ import {
   AXIS_LINE,
   AXIS_TICK,
   CHART_INK,
-  CHART_SERIES,
   ChartTooltip,
   GRID_STROKE,
   TOOLTIP_CURSOR,
 } from '@/components/reports/chart-ui';
 import {
   currency,
-  PERIOD_FACTOR,
   Panel,
+  PERIODS,
+  ReportControls,
   StatCard,
   type PeriodId,
 } from '@/components/reports/report-ui';
-
-type StaffRow = {
-  name: string;
-  role: string;
-  orders: number;
-  sales: number;
-  hours: number;
-};
-
-const BASE_STAFF: StaffRow[] = [
-  { name: 'Ahmed Raza', role: 'Cashier', orders: 412, sales: 486000, hours: 48 },
-  { name: 'Fatima Noor', role: 'Cashier', orders: 388, sales: 452000, hours: 46 },
-  { name: 'Bilal Khan', role: 'Cashier', orders: 296, sales: 341000, hours: 42 },
-  { name: 'Sana Malik', role: 'Supervisor', orders: 214, sales: 298000, hours: 50 },
-  { name: 'Usman Tariq', role: 'Cashier', orders: 258, sales: 276000, hours: 40 },
-  { name: 'Hina Sheikh', role: 'Cashier', orders: 176, sales: 198000, hours: 36 },
-];
+import { businessDateOf, usePosOrders } from '@/lib/pos-store';
+import { useExpenses } from '@/lib/inventory-store';
+import {
+  PAYROLL_EXPENSE_PREFIX,
+  statsForAttendance,
+  useAttendance,
+  useStaff,
+} from '@/lib/staff-store';
+import { STANDARD_DAY_HOURS } from '@/components/staff/staff-data';
+import { windowDays } from '@/lib/finance-rollup';
+import { attributedByOperator } from '@/lib/report-queries';
 
 export default function StaffReport({ period = '7d' }: { period?: PeriodId }) {
-  const factor = PERIOD_FACTOR[period];
+  const [range, setRange] = useState<PeriodId>(period);
+  const staff = useStaff();
+  const attendance = useAttendance();
+  const orders = usePosOrders();
+  const expenses = useExpenses();
 
-  const staff = useMemo(
+  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
+  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
+  const daySet = useMemo(() => new Set(days), [days]);
+
+  const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
+  const windowOrders = useMemo(
+    () => live.filter((o) => daySet.has(businessDateOf(o.createdAt))),
+    [live, daySet],
+  );
+
+  const attribution = useMemo(() => attributedByOperator(windowOrders, staff), [windowOrders, staff]);
+  const byStaff = useMemo(
+    () => new Map(attribution.rows.map((r) => [r.staffId, r])),
+    [attribution],
+  );
+
+  // One rollup per roster member, off their own attendance rows in the window.
+  const rows = useMemo(
     () =>
-      BASE_STAFF.map((s) => {
-        const orders = Math.round(s.orders * factor);
-        const sales = Math.round(s.sales * factor);
-        const hours = Math.round(s.hours * factor);
-        return { ...s, orders, sales, hours, perHour: hours > 0 ? Math.round(sales / hours) : 0 };
-      }).sort((a, b) => b.sales - a.sales),
-    [factor],
+      staff
+        .filter((m) => m.status !== 'inactive')
+        .map((m) => {
+          const mine = attendance.filter((a) => a.staffId === m.id && daySet.has(a.date));
+          const stats = statsForAttendance(mine);
+          const punched = byStaff.get(m.id);
+          return {
+            member: m,
+            name: `${m.firstName} ${m.lastName}`,
+            stats,
+            tickets: punched?.tickets ?? 0,
+            value: punched?.value ?? 0,
+          };
+        })
+        .sort((a, b) => b.stats.totalHours - a.stats.totalHours || b.value - a.value),
+    [staff, attendance, daySet, byStaff],
   );
 
   const totals = useMemo(() => {
-    const orders = staff.reduce((s, r) => s + r.orders, 0);
-    const sales = staff.reduce((s, r) => s + r.sales, 0);
-    const hours = staff.reduce((s, r) => s + r.hours, 0);
-    const perHour = hours > 0 ? Math.round(sales / hours) : 0;
-    return { orders, sales, hours, perHour };
-  }, [staff]);
+    const t = { days: 0, late: 0, lateMinutes: 0, absent: 0, regularHours: 0, overtimeHours: 0 };
+    for (const r of rows) {
+      t.days += r.stats.present + r.stats.halfDays;
+      t.late += r.stats.late;
+      t.lateMinutes += r.stats.lateMinutes;
+      t.absent += r.stats.absent;
+      t.regularHours += r.stats.regularHours;
+      t.overtimeHours += r.stats.overtimeHours;
+    }
+    return t;
+  }, [rows]);
 
-  const chartData = staff.map((s) => ({ name: s.name.split(' ')[0], sales: s.sales }));
+  // Payroll cost = the finalized runs posting inside this window — one expense
+  // line per run, exactly the slice the Financial tab prints.
+  const payrollInWindow = useMemo(
+    () =>
+      expenses
+        .filter((e) => daySet.has(e.date) && e.description.startsWith(PAYROLL_EXPENSE_PREFIX))
+        .reduce((s, e) => s + e.amount, 0),
+    [expenses, daySet],
+  );
+  const payrollRunsInWindow = useMemo(
+    () =>
+      expenses.filter((e) => daySet.has(e.date) && e.description.startsWith(PAYROLL_EXPENSE_PREFIX)).length,
+    [expenses, daySet],
+  );
+
+  const noAttendance = rows.every((r) => r.stats.recorded === 0);
+  const chartData = attribution.rows
+    .filter((r) => r.value > 0)
+    .slice(0, 8)
+    .map((r) => ({ name: r.name.split(' ')[0], value: Math.round(r.value) }));
 
   const kpis = [
-    { label: 'Team Sales', value: currency(totals.sales), delta: '+8.9%', positive: true, hint: 'Sales across all staff', icon: TrendingUp },
-    { label: 'Orders Handled', value: totals.orders.toLocaleString(), delta: '+6.4%', positive: true, hint: 'Total orders processed', icon: ShoppingBag },
-    { label: 'Sales / Hour', value: currency(totals.perHour), delta: '+2.7%', positive: true, hint: 'Productivity rate', icon: Clock },
-    { label: 'Active Staff', value: String(staff.length), delta: '0', positive: true, hint: 'Cashiers on shift', icon: Users },
-    { label: 'Top Performer', value: staff[0]?.name.split(' ')[0] ?? '—', delta: '+12%', positive: true, hint: `${currency(staff[0]?.sales ?? 0)} in sales`, icon: Award },
-    { label: 'Hours Logged', value: `${totals.hours}h`, delta: '+3.0%', positive: true, hint: 'Total staff hours', icon: Receipt },
+    { label: 'On Roster', value: String(rows.length), delta: `${staff.length} total`, positive: true, hint: 'Active staff visible to this report' },
+    { label: 'Days Worked', value: String(totals.days), delta: `${totals.absent} absent`, positive: totals.absent === 0, hint: 'Attendance marked in the window' },
+    { label: 'Hours Logged', value: `${Math.round(totals.regularHours + totals.overtimeHours)}h`, delta: `+${Math.round(totals.overtimeHours)}h OT`, positive: true, hint: 'From clock-in/clock-out records' },
+    { label: 'Lateness', value: String(totals.late), delta: `${Math.round(totals.lateMinutes)} min`, positive: totals.late === 0, hint: 'Late arrivals past the grace rule' },
+    { label: 'Payroll Cost', value: currency(payrollInWindow), delta: `${payrollRunsInWindow} run${payrollRunsInWindow === 1 ? '' : 's'}`, positive: true, hint: 'Finalized runs posted in window' },
+    { label: 'Tickets Rung Up', value: String(windowOrders.length), delta: `${attribution.unattributed.tickets} unattributed`, positive: attribution.unattributed.tickets === 0, hint: 'Attributed by the signed-in operator stamp' },
   ];
 
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-      <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        {kpis.map((c) => (
-          <StatCard key={c.label} {...c} />
-        ))}
-      </div>
+        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          {kpis.map((c) => (
+            <StatCard key={c.label} {...c} />
+          ))}
+        </div>
       </div>
 
-      <Panel title="Sales by Cashier" subtitle="Net sales generated per staff member" bare>
-        <div className="h-[300px] w-full">
-          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-            <BarChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
-              <XAxis dataKey="name" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
-              <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} width={52} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
-              <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} nameMap={{ sales: 'Sales' }} valueMap={{ sales: currency }} />} />
-              <Bar dataKey="sales" fill={CHART_INK} radius={[4, 4, 0, 0]} maxBarSize={44}>
-                {chartData.map((entry, i) => (
-                  <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+      <ReportControls
+        description="Attendance, overtime and finalized payroll for the people on the roster, plus the sales each operator rang up — read from the clock records and the cashier stamp on settled orders."
+        period={range}
+        onPeriodChange={setRange}
+      />
+
+      <Panel
+        title="Order Value by Operator"
+        subtitle="Settled orders attributed to the name the till stamped at checkout"
+        bare
+      >
+        {chartData.length === 0 ? (
+          <p className="py-10 text-center text-sm text-gray-400">
+            No attributed sales in this window. Orders get attributed when staff sign in on the till —
+            tickets rung up before stamping existed stay unattributed.
+          </p>
+        ) : (
+          <div className="h-[300px] w-full">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+              <BarChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
+                <XAxis dataKey="name" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
+                <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} width={52} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+                <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} nameMap={{ value: 'Order value' }} valueMap={{ value: currency }} />} />
+                <Bar dataKey="value" fill={CHART_INK} radius={[4, 4, 0, 0]} maxBarSize={44} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        )}
       </Panel>
 
-      <Panel title="Staff Performance" subtitle="Orders, sales, hours and productivity by staff member">
-        <div className="-mx-1 overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-sm [&_td]:text-center [&_th]:text-center">
-            <thead>
-              <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
-                <th className="px-3 py-2.5">Staff</th>
-                <th className="px-3 py-2.5">Role</th>
-                <th className="px-3 py-2.5 text-right">Orders</th>
-                <th className="px-3 py-2.5 text-right">Sales</th>
-                <th className="px-3 py-2.5 text-right">Hours</th>
-                <th className="px-3 py-2.5 text-right">Sales / Hr</th>
-              </tr>
-            </thead>
-            <tbody>
-              {staff.map((s) => (
-                <tr key={s.name} className="border-b border-gray-100 hover:bg-gray-50">
-                  <td className="px-3 py-2.5 font-semibold text-gray-900">{s.name}</td>
-                  <td className="px-3 py-2.5 text-gray-500">{s.role}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{s.orders.toLocaleString()}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{currency(s.sales)}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums text-gray-500">{s.hours}h</td>
-                  <td className="px-3 py-2.5 text-right font-bold tabular-nums text-gray-900">{currency(s.perHour)}</td>
+      <Panel
+        title="Staff Record"
+        subtitle="Attendance stats from the clock · order value from the cashier stamp · no figures are estimated"
+      >
+        {noAttendance && attribution.rows.length === 0 ? (
+          <p className="py-10 text-center text-sm text-gray-400">
+            Nothing to show yet: no attendance marked and no orders attributed in this window. Clock staff
+            in on the Attendance tab and sign in on the till, and their real figures will appear here.
+          </p>
+        ) : (
+          <div className="-mx-1 overflow-x-auto">
+            <table className="w-full min-w-[720px] border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
+                  <th className="px-3 py-2.5 text-left">Staff</th>
+                  <th className="px-3 py-2.5 text-left">Role</th>
+                  <th className="px-3 py-2.5 text-right">Days</th>
+                  <th className="px-3 py-2.5 text-right">Late</th>
+                  <th className="px-3 py-2.5 text-right">Reg h</th>
+                  <th className="px-3 py-2.5 text-right">OT h</th>
+                  <th className="px-3 py-2.5 text-right">Tickets</th>
+                  <th className="px-3 py-2.5 text-right">Order value</th>
                 </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
-                <td className="px-3 py-3" colSpan={2}>Total</td>
-                <td className="px-3 py-3 text-right tabular-nums">{totals.orders.toLocaleString()}</td>
-                <td className="px-3 py-3 text-right tabular-nums">{currency(totals.sales)}</td>
-                <td className="px-3 py-3 text-right tabular-nums">{totals.hours}h</td>
-                <td className="px-3 py-3 text-right tabular-nums">{currency(totals.perHour)}</td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.member.id} className="border-b border-gray-100 hover:bg-gray-50">
+                    <td className="px-3 py-2.5 text-left font-semibold text-gray-900">
+                      {r.name}
+                      {r.member.status === 'on-leave' && (
+                        <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700">On leave</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-left text-gray-500">{r.member.role}</td>
+                    {r.stats.recorded === 0 ? (
+                      <td className="px-3 py-2.5 text-right text-gray-300" colSpan={4}>
+                        no attendance marked
+                      </td>
+                    ) : (
+                      <>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{r.stats.present + r.stats.halfDays}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-amber-700">
+                          {r.stats.late ? `${r.stats.late} · ${Math.round(r.stats.lateMinutes)}m` : <span className="text-gray-300">—</span>}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{r.stats.regularHours.toFixed(1)}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{r.stats.overtimeHours ? r.stats.overtimeHours.toFixed(1) : <span className="text-gray-300">—</span>}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{r.tickets || <span className="text-gray-300">—</span>}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-gray-900">{r.value ? currency(r.value) : <span className="text-gray-300">—</span>}</td>
+                      </>
+                    )}
+                  </tr>
+                ))}
+                {attribution.unattributed.tickets > 0 && (
+                  <tr className="border-b border-gray-100 bg-gray-50">
+                    <td className="px-3 py-2.5 text-left text-gray-600" colSpan={2}>
+                      <span className="font-semibold">Unattributed tickets</span>
+                      <span className="ml-2 text-[11px] text-gray-400">no operator stamp, or the name left the roster</span>
+                    </td>
+                    <td className="px-3 py-2.5" colSpan={4} />
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{attribution.unattributed.tickets}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-900">{currency(attribution.unattributed.value)}</td>
+                  </tr>
+                )}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
+                  <td className="px-3 py-3 text-left" colSpan={2}>Total</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{totals.days}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{totals.late || '—'}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{totals.regularHours.toFixed(1)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{totals.overtimeHours.toFixed(1)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{windowOrders.length}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{currency(windowOrders.reduce((s, o) => s + (o.total || 0), 0))}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+        <p className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-400">
+          <span className="inline-flex items-center gap-1"><Clock className="h-3.5 w-3.5" /> Hours are clock-in to clock-out; the first {STANDARD_DAY_HOURS}h a day counts as regular, the rest as OT.</span>
+          <span className="inline-flex items-center gap-1"><Timer className="h-3.5 w-3.5" /> "Late" applies the venue's grace rule at punch time.</span>
+          <span className="inline-flex items-center gap-1"><UserCheck className="h-3.5 w-3.5" /> Payroll only counts FINALIZED runs — nothing here projects a salary.</span>
+        </p>
       </Panel>
+
+      {payrollInWindow === 0 && (
+        <p className="flex items-center gap-2 text-xs text-gray-500">
+          <Users className="h-3.5 w-3.5" />
+          No payroll run has been finalized inside this window, so staff cost reads zero. Finalize one
+          under Staff ▸ Payroll and it posts here and on the Financial tab as the same number.
+        </p>
+      )}
     </div>
   );
 }
