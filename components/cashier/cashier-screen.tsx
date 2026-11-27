@@ -38,6 +38,7 @@ import { fullName } from '@/components/staff/staff-data';
 import { printScreenNode, detectAndStorePrinter, expandCategoryTokenItems } from '@/components/cashier/direct-printer';
 import { routeTokensToPrinters } from '@/lib/print-routing';
 import { hasImagePrint, hasRawPrint, printRawOnDesktop } from '@/lib/print-bridge';
+import { recordReprint } from '@/lib/reprint-log-store';
 import { escPosTokenJob, writeToDevice } from '@/lib/serial-printers';
 import { getCurrency,
   usePosOrdersState,
@@ -1529,7 +1530,18 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const handlePrintReceipt = useCallback(() => {
     // Poppins on the paper only; the third screen keeps the app's own font.
     if (receiptPrintRef.current) void printScreenNode(receiptPrintRef.current, 'Receipt', undefined, undefined, 'Poppins, sans-serif');
-  }, []);
+    // Control trail: this button only exists once a ticket is settled, so every
+    // sheet it fires is logged (first recorded print = ordinal 1).
+    if (displayOrder?.orderNumber) {
+      recordReprint({
+        kind: 'receipt',
+        orderNumber: displayOrder.orderNumber,
+        orderType: displayOrder.orderType,
+        tokenNumber: displayOrder.tokenNumber ?? null,
+        tickets: 1,
+      });
+    }
+  }, [displayOrder]);
 
   // One job per CATEGORY per attached printer, awaited in order: `printViaHiddenIframeHTML`
   // removes every print iframe when it starts and the shell serialises its own spooler
@@ -1568,6 +1580,18 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
         }
         if (node) await printScreenNode(node, `Token ${cat}`, batch.printer.widthMm, batch.printer.printerName);
       }
+    }
+    // Control trail: one logged event for the stack, carrying how many tickets
+    // it routed, so a second press of this button is visible on its own line.
+    const sheets = tokenBatches.reduce((n, b) => n + b.categories.length, 0);
+    if (displayOrder?.orderNumber && sheets > 0) {
+      recordReprint({
+        kind: 'token',
+        orderNumber: displayOrder.orderNumber,
+        orderType: displayOrder.orderType,
+        tokenNumber: displayOrder.tokenNumber ?? null,
+        tickets: sheets,
+      });
     }
   };
 

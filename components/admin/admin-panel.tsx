@@ -171,6 +171,12 @@ const CampaignsScreen = dynamic(() => import('@/components/marketing/campaigns-s
 const OffersScreen = dynamic(() => import('@/components/marketing/offers-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const ChannelsScreen = dynamic(() => import('@/components/marketing/channels-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const CommissionsScreen = dynamic(() => import('@/components/marketing/commissions-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const RidersScreen = dynamic(() => import('@/components/fleet/riders-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const RiderPayoutsScreen = dynamic(() => import('@/components/fleet/rider-payouts-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const DeliveryZonesScreen = dynamic(() => import('@/components/fleet/delivery-zones-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const LiveDeliveryMapScreen = dynamic(() => import('@/components/fleet/live-delivery-map'), { ssr: false, loading: () => <TableSkeleton /> });
+const ActionsScreen = dynamic(() => import('@/components/admin/actions-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ReprintLogScreen = dynamic(() => import('@/components/admin/reprint-log-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -1044,6 +1050,18 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <ChannelsScreen />
           ) : activeTab === 'commissions' ? (
             <CommissionsScreen />
+          ) : activeTab === 'riders' ? (
+            <RidersScreen />
+          ) : activeTab === 'rider-payouts' ? (
+            <RiderPayoutsScreen />
+          ) : activeTab === 'zones-fees' ? (
+            <DeliveryZonesScreen />
+          ) : activeTab === 'live-map' ? (
+            <LiveDeliveryMapScreen />
+          ) : activeTab === 'actions' ? (
+            <ActionsScreen range={range} onOpen={handleNavigate} />
+          ) : activeTab === 'reprint-log' ? (
+            <ReprintLogScreen range={range} onOpen={handleNavigate} />
           ) : activeTab === 'stock-levels' ? (
             <StockLevels range={range} />
           ) : activeTab === 'stock-movements' ? (
