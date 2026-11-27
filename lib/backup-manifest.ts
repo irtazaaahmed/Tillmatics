@@ -147,6 +147,13 @@ export const DOMAINS: Domain[] = [
       { key: 'theme', label: 'Theme choice' },
     ],
   },
+  {
+    id: 'accounting',
+    label: 'Accounting',
+    keys: [
+      { key: 'rms:accounting', label: 'Chart of accounts, journal entries and cost centres' },
+    ],
+  },
 ];
 
 export const ALL_KEYS: string[] = DOMAINS.flatMap((d) => d.keys.map((k) => k.key));
@@ -311,6 +318,18 @@ export const MODULES: ModuleGroup[] = [
       { id: 'fbr', label: 'E-Invoice', keys: ['rms:einvoice'] },
       { id: 'equipment', label: 'Equipment', keys: ['rms:equipment'] },
       { id: 'documents', label: 'Licences', keys: ['rms:licences'] },
+    ],
+  },
+  {
+    id: 'accounting',
+    label: 'Accounting',
+    children: [
+      { id: 'chart-of-accounts', label: 'Accounts', keys: ['rms:accounting'] },
+      { id: 'journal', label: 'Journal', derived: 'Entries live in the same register as the accounts.' },
+      { id: 'general-ledger', label: 'Ledger', derived: 'A pure view over posted journal entries.' },
+      { id: 'trial-balance', label: 'Trial', derived: 'A pure view over posted journal entries.' },
+      { id: 'pnl', label: 'P&L', derived: 'A pure view over posted journal entries.' },
+      { id: 'cost-centres', label: 'Cost Centres', derived: 'Centres live in the same register as the accounts.' },
     ],
   },
   {
