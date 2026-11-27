@@ -59,7 +59,10 @@ try {
       // cannot name is never counted as a new acquisition.
       assert.deepEqual(ratios.map(r => [r.label, r.value]), [['New', '0'], ['Returning', '0'], ['Unidentified', '2']]);
       assert.equal(ratios[2].hint, 'tickets carried no phone number');
-      assert.equal(await card.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+      // Dev resolves the token to rgb, the built bundle to oklch — both are white, and the claim
+      // is about the surface, not about which notation Tailwind emitted for this build.
+      const surface = await card.evaluate(el => getComputedStyle(el).backgroundColor);
+      assert.ok(['rgb(255, 255, 255)', 'oklch(1 0 0)'].includes(surface), `the insights card keeps its white surface (${surface})`);
       assert.ok(!(await card.innerText()).includes('Cancelled'));
       assert.ok(!(await card.innerText()).includes('Old'));
     }

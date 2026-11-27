@@ -32,6 +32,9 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
     () => rows.map((r) => ({ day: r.day, revenue: Math.round(r.gross), expenses: Math.round(r.expenses) })),
     [rows],
   );
+  /** A period with nothing on either scale is not a flat line to read — it is a period with no
+   *  records, so the card says so instead of leaving one stray expense dot on an empty plot. */
+  const quiet = data.every((d) => !d.revenue && !d.expenses);
 
   return (
     <Card className={`h-[300.7px] pt-0 pb-0 ${className}`}>
@@ -64,6 +67,11 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
         </div>
       </CardHeader>
       <CardContent className="px-2 pb-2 sm:px-4">
+        {quiet ? (
+          <div className="flex h-[210px] items-center justify-center text-[12px] text-gray-400">
+            No sales and no expenses in this period
+          </div>
+        ) : (
         <div className="h-[210px] w-full">
           <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
             <ComposedChart data={data} margin={{ top: 12, right: 8, left: 8, bottom: 0 }} barCategoryGap="16%">
@@ -97,6 +105,7 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
             </ComposedChart>
           </ResponsiveContainer>
         </div>
+        )}
       </CardContent>
     </Card>
   );

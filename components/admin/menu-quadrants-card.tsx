@@ -117,12 +117,14 @@ export default function MenuQuadrantsCard({ range, className = 'col-span-12 xl:c
 
   const rangeLabel = RANGES.find((r) => r.id === range)?.label ?? '';
 
+  // The row decides its own height: the two cards beside this one size to their content, so a
+  // pinned 300.7px here used to leave the menu tier visibly unlevel.
   return (
-    <Card className={`h-[300.7px] gap-0 pt-0 pb-0 ${className}`}>
+    <Card className={`h-full gap-0 pt-0 pb-0 ${className}`}>
       <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
         <div className="grid gap-1.5">
           <CardTitle className="text-[13px] font-semibold text-black dark:text-white">
-            Menu quadrants
+            Menu Quadrants
           </CardTitle>
           <span className="text-[11px] text-gray-400">
             {plotted.length} scored item{plotted.length === 1 ? '' : 's'} · {rangeLabel} · cross at{' '}
@@ -130,7 +132,7 @@ export default function MenuQuadrantsCard({ range, className = 'col-span-12 xl:c
           </span>
         </div>
       </CardHeader>
-      <CardContent className="px-4 py-2">
+      <CardContent className="flex flex-1 items-center px-4 py-2">
         {!domains ? (
           <p className={`flex items-center justify-center text-[12px] text-gray-400 ${CHART_H}`}>
             Nothing recorded in this period.

@@ -100,7 +100,16 @@ test('the empty states the checks promise are literal strings', () => {
   assert.match(joined, /No dishes ordered in this period/);
   assert.match(joined, /Insights will appear when orders are recorded\./);
   assert.match(joined, /No orders in this period/);
+  assert.match(joined, /No sales and no expenses in this period/);
   assert.match(joined, /Nothing needs you right now/);
+});
+
+test('a tile with no previous window claims no direction', () => {
+  // pctChange returns '' when there is nothing to compare against, and the strip used to paint a
+  // green arrow anyway. The arrow must follow the number's own sign and stay hidden with no delta.
+  const ui = code(join(ROOT, 'components', 'reports', 'report-ui.tsx'));
+  assert.match(ui, /delta\.trim\(\)\.startsWith\('-'\)/, 'the arrow no longer follows the good/bad colour');
+  assert.match(ui, /delta\.trim\(\) \?/, 'an empty delta renders no trend chip');
 });
 
 test('the DOM hooks the browser checks select through are stamped on the board', () => {

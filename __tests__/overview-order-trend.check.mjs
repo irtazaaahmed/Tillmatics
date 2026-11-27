@@ -114,14 +114,14 @@ try {
     const grid = el.closest('[data-overview-grid="channels"]');
     const finance = Array.from(grid.children).find(k => k.textContent.includes('Financial Overview'));
     const ops = document.querySelector('[data-overview-grid="needs"]');
-    const a = el.getBoundingClientRect(), f = finance.getBoundingClientRect(), o = ops.getBoundingClientRect();
-    return { x: a.x, width: a.width, top: a.top, height: a.height, fx: f.x, fwidth: f.width, ftop: f.top, fheight: f.height, opsTop: o.top };
+    const a = el.getBoundingClientRect(), f = finance.getBoundingClientRect(), o = ops.getBoundingClientRect(), g = grid.getBoundingClientRect();
+    return { x: a.x, width: a.width, top: a.top, height: a.height, fx: f.x, fwidth: f.width, ftop: f.top, fheight: f.height, opsTop: o.top, gridLeft: g.left, gridRight: g.right };
   });
   assert.ok(Math.abs(place.top - place.ftop) < 0.1, 'shares its row with Financial Overview');
   assert.ok(Math.abs(place.height - place.fheight) < 0.1, 'same height as Financial Overview');
   assert.ok(place.x > place.fx, 'reads to the right of it');
   assert.ok(Math.abs(place.width - place.fwidth) < 0.1, 'the two charts split the row evenly');
-  assert.ok(place.x + place.width - place.fx < place.width + 0.1, 'and fill it without overflowing');
+  assert.ok(Math.abs(place.fx - place.gridLeft) < 0.1 && Math.abs(place.x + place.width - place.gridRight) < 0.1, 'the pair spans the row edge to edge');
   assert.ok(place.opsTop > place.top + place.height, 'service cards sit below the money on purpose');
 
   const week = await shape(card);
@@ -135,17 +135,21 @@ try {
   assert.deepEqual(week.ticks.map(t => t.text), ['05', '06', '07', '08', '09', '10', '11']);
   for (const tick of week.ticks) assert.ok(week.dots.some(d => Math.abs(d.x - tick.x) < 0.1), 'each day label sits under its point');
 
-  // The two stacked charts share one time axis: every point sits over its own Sales bar.
+  // The two charts sit side by side in one row, so the shared time axis is a claim about relative
+  // position: with the margins both cards are drawn at, day i must fall at the same share of its
+  // own plot in each. Absolute x no longer lines up, and asserting that it does would hide drift.
   const columns = await card.evaluate(el => {
     const finance = Array.from(el.parentElement.children).find(k => k.textContent.includes('Financial Overview'));
-    const centre = (node) => { const r = node.getBoundingClientRect(); return r.x + r.width / 2; };
+    const share = (node, svg) => { const r = node.getBoundingClientRect(), b = svg.getBoundingClientRect(); return (r.x + r.width / 2 - b.left) / b.width; };
+    const fsvg = finance.querySelector('svg.recharts-surface');
+    const asvg = el.querySelector('svg.recharts-surface');
     return {
-      bars: Array.from(finance.querySelectorAll('.recharts-bar-rectangles path')).map(centre),
-      points: Array.from(el.querySelectorAll('.recharts-area-dots circle')).map(centre),
+      bars: Array.from(finance.querySelectorAll('.recharts-bar-rectangles path')).map((p) => share(p, fsvg)),
+      points: Array.from(el.querySelectorAll('.recharts-area-dots circle')).map((p) => share(p, asvg)),
     };
   });
   assert.equal(columns.bars.length, 7);
-  columns.points.forEach((x, i) => assert.ok(Math.abs(x - columns.bars[i]) < 0.6, `day ${i} aligns with its Sales bar (${x} vs ${columns.bars[i]})`));
+  columns.points.forEach((x, i) => assert.ok(Math.abs(x - columns.bars[i]) < 0.005, `day ${i} sits at the same share of its plot as its Sales bar (${x.toFixed(4)} vs ${columns.bars[i].toFixed(4)})`));
 
   const peak = await card.locator('.recharts-area-dots circle').nth(3).boundingBox();
   await page.mouse.move(peak.x + peak.width / 2 - 4, peak.y + peak.height / 2);
@@ -199,15 +203,24 @@ try {
   await view.context.close();
 
   const empty = await open(true);
+  // With no tickets at all the panel offers Today and nothing else — a window with no history is not
+  // offered to filter into — so the empty contract is written on that lone day. That a quiet window
+  // inside a longer range stays flat and mean-lined is the job of the assertions above, which read
+  // the days the till recorded nothing.
   assert.ok((await empty.card.innerText()).includes('No orders in this period'));
-  assert.ok((await empty.card.innerText()).includes('Daily orders · Last 7 Days'));
+  assert.ok((await empty.card.innerText()).includes('Daily orders · Today'));
   assert.ok(!(await empty.card.innerText()).includes('Peak'));
-  const blank = await shape(empty.card);
-  assert.equal(blank.dots.length, 7, 'quiet days stay on the axis');
-  assert.ok(blank.dots.every(d => Math.abs(d.y - blank.dots[0].y) < 0.01), 'a zero period is flat');
-  assert.ok(Math.abs(blank.meanY - blank.dots[0].y) < 0.01);
+  assert.equal(await empty.card.locator('[data-slot="card-title"] span').count(), 0, 'a quiet day claims no range');
+  assert.equal(await empty.card.locator('.recharts-area-dots circle').count(), 0, 'an empty period draws no points to read');
+  assert.equal(await empty.card.locator('path.recharts-line-curve').count(), 0, 'and no mean across nothing');
   assert.ok(!(await empty.card.innerHTML()).includes('NaN'));
-  assert.ok(Math.abs(await empty.card.evaluate(el => el.getBoundingClientRect().height) - place.height) < 0.1, 'the empty card keeps its height');
+  const quietRow = await empty.card.evaluate(el => {
+    const grid = el.closest('[data-overview-grid="channels"]');
+    const finance = Array.from(grid.children).find(k => k.textContent.includes('Financial Overview'));
+    return [Math.round(el.getBoundingClientRect().height), Math.round(finance.getBoundingClientRect().height)];
+  });
+  assert.ok(Math.abs(quietRow[0] - quietRow[1]) < 1, `the empty pair stays level (${quietRow.join('/')})`);
+  assert.ok(quietRow[0] > 200, `and neither card collapses to a strip (${quietRow.join('/')})`);
   await empty.context.close();
 
   assert.deepEqual(errors, []);
