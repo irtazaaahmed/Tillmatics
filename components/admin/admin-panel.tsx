@@ -133,6 +133,7 @@ const ExpenseCategoriesScreen = dynamic(() => import('@/components/finance/expen
 const PettyCashScreen = dynamic(() => import('@/components/finance/petty-cash-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const SettlementScreen = dynamic(() => import('@/components/finance/settlement-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const SettingsScreen = dynamic(() => import('@/components/admin/settings-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const HaccpScreen = dynamic(() => import('@/components/compliance/haccp-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -1022,6 +1023,8 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <ReconciliationScreen />
           ) : activeTab === 'reservations' ? (
             <ReservationsTab range={range} />
+          ) : activeTab === 'haccp' ? (
+            <HaccpScreen />
           ) : activeItem ? (
             <TabSlot label={activeItem.label} />
           ) : null}
