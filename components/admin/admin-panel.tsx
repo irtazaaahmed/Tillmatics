@@ -162,6 +162,9 @@ const GeneralLedgerScreen = dynamic(() => import('@/components/accounting/genera
 const TrialBalanceScreen = dynamic(() => import('@/components/accounting/trial-balance-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const ProfitLossScreen = dynamic(() => import('@/components/accounting/pnl-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const CostCentresScreen = dynamic(() => import('@/components/accounting/cost-centres-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const WaitlistScreen = dynamic(() => import('@/components/foh/waitlist-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const FloorPlanScreen = dynamic(() => import('@/components/foh/floor-plan'), { ssr: false, loading: () => <TableSkeleton /> });
+const CateringScreen = dynamic(() => import('@/components/foh/catering-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -1017,6 +1020,12 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <ProfitLossScreen />
           ) : activeTab === 'cost-centres' ? (
             <CostCentresScreen />
+          ) : activeTab === 'waitlist' ? (
+            <WaitlistScreen />
+          ) : activeTab === 'floor-plan' ? (
+            <FloorPlanScreen />
+          ) : activeTab === 'catering' ? (
+            <CateringScreen />
           ) : activeTab === 'stock-levels' ? (
             <StockLevels range={range} />
           ) : activeTab === 'stock-movements' ? (

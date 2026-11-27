@@ -28,7 +28,14 @@ export type AuditModule =
   | 'catalog'
   | 'finance'
   | 'crm'
-  | 'administration';
+  | 'administration'
+  // Front of House — waitlist, floor plan, catering. Read the module list from
+  // data, not code: the Audit Log's label map already falls through to the raw
+  // key for anything it has never seen, so an unlabelled module name still shows.
+  | 'foh'
+  // Fleet — rider register, payouts, delivery zones. Same deal as 'foh': the
+  // label map falls through to the raw key until the Audit Log learns the name.
+  | 'fleet';
 
 export interface ActivityEntry {
   id: string;
