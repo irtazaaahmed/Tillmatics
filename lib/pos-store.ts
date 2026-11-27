@@ -581,6 +581,21 @@ export interface PosTable {
 }
 
 /**
+ * THE occupancy rule, in one place: a table is occupied when a parked ticket is
+ * held against its `name`, and the ticket to show is the one held last. The admin
+ * Tables screen and the Floor Plan both call this instead of each keeping its own
+ * loop — occupancy is never stored on the table itself, so the till, the Tables
+ * screen and the floor plan read the same held-orders list and cannot disagree.
+ */
+export function heldOrderByTable(orders: PosHeldOrder[]): Map<string, PosHeldOrder> {
+  const map = new Map<string, PosHeldOrder>();
+  for (const o of orders) {
+    if (o.tableNumber) map.set(o.tableNumber as string, o);
+  }
+  return map;
+}
+
+/**
  * The ordered category list the cashier's product browser renders: active and
  * on the POS channel (i.e. not online-only), sorted by `sortOrder`. Both the
  * till tabs and the admin screen read the same underlying list, so an edit here

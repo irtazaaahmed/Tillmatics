@@ -154,6 +154,14 @@ export const DOMAINS: Domain[] = [
       { key: 'rms:accounting', label: 'Chart of accounts, journal entries and cost centres' },
     ],
   },
+  {
+    id: 'foh',
+    label: 'Front of House',
+    keys: [
+      { key: 'rms:waitlist', label: 'Walk-in waiting list' },
+      { key: 'rms:catering', label: 'Catering orders and packages' },
+    ],
+  },
 ];
 
 export const ALL_KEYS: string[] = DOMAINS.flatMap((d) => d.keys.map((k) => k.key));
@@ -278,6 +286,9 @@ export const MODULES: ModuleGroup[] = [
       { id: 'tables', label: 'Tables', keys: ['pos:tables'] },
       { id: 'reservations', label: 'Reservations', keys: ['pos:reservations'] },
       { id: 'kds-settings', label: 'Kitchen Display', keys: ['pos:kds-prefs', 'pos:kds-station', 'pos:kds-item-done'] },
+      { id: 'waitlist', label: 'Waitlist', keys: ['rms:waitlist'] },
+      { id: 'floor-plan', label: 'Floor Plan', derived: 'Reads held orders and reservation holds at load time.' },
+      { id: 'catering', label: 'Catering', keys: ['rms:catering'] },
     ],
   },
   {

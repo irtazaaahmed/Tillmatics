@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import {
+  heldOrderByTable,
   usePosTablesState,
   usePosHeldOrdersState,
   type PosTable,
@@ -98,14 +99,10 @@ export default function Tables() {
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, []);
 
-  // Occupancy map keyed by table name, derived live from parked held orders.
-  const orderByTable = useMemo(() => {
-    const map = new Map<string, PosHeldOrder>();
-    for (const o of heldOrders) {
-      if (o.tableNumber) map.set(o.tableNumber as string, o);
-    }
-    return map;
-  }, [heldOrders]);
+  // Occupancy map keyed by table name, derived live from parked held orders —
+  // the same shared rule the Floor Plan screen reads, so the two can never
+  // disagree about what is occupied.
+  const orderByTable = useMemo(() => heldOrderByTable(heldOrders), [heldOrders]);
 
   const ordered = useMemo(() => {
     const sorted = tables.slice().sort((a, b) => a.sortOrder - b.sortOrder);

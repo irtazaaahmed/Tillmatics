@@ -54,6 +54,7 @@ const MODULE_LABELS: Record<string, string> = {
   security: 'Security',
   settings: 'Settings',
   finance: 'Finance',
+  foh: 'Front of House',
 };
 
 /** Solid tiles on purpose — the same recipe the inventory tables' status badges use. */
