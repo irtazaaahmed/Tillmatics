@@ -452,6 +452,16 @@ const TAB_CAPTIONS: Record<string, string> = {
   'shift-windows': 'The four service windows — their hours and who is assigned to each.',
   attendance: 'Who turned up, how late they were, and what it cost the month.',
   payroll: 'Month close — hours, overtime, lateness and absence deductions.',
+  'fin-expenses': 'Every cost, its payment source and the daily profit it affects.',
+  'fin-revenue': 'Money in by business day — collected sales, account balances and net after costs.',
+  'fin-invoices': 'Customer invoices and supplier bills, with balances and payment terms.',
+  'fin-categories': 'Organise expenses into clear categories without rewriting history.',
+  'fin-tax-summary': 'Tax collected, refunded and remitted across the selected period.',
+  payables: 'What the business owes suppliers, with due dates and payment history.',
+  receivables: 'Customer credit, outstanding balances and the payments collected against them.',
+  'register-cashup': 'Count the till, explain variances and close each register shift.',
+  'petty-cash': 'Small cash movements and the running float behind every payout.',
+  'bank-settlement': 'Card and online takings, processing fees and expected bank credits.',
 };
 
 const FOOTER_ITEMS: AdminNavItem[] = [];

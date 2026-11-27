@@ -281,12 +281,14 @@ export function SearchInput({
   placeholder = 'Search…',
   className = '',
   inputClassName = 'w-full min-w-[180px] rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400 sm:w-64',
+  'aria-label': ariaLabel = placeholder,
 }: {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
   className?: string;
   inputClassName?: string;
+  'aria-label'?: string;
 }) {
   return (
     <div className={`relative flex items-center ${className}`}>
@@ -296,6 +298,7 @@ export function SearchInput({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
+        aria-label={ariaLabel}
         className={inputClassName}
       />
     </div>

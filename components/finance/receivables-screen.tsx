@@ -10,10 +10,18 @@
 // credit was taken against, plus every recorded movement that names no bill.
 
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Eye, HandCoins, Scale } from 'lucide-react';
-import { StatCard } from '@/components/reports/report-ui';
+import { AlertTriangle, Eye, HandCoins, ReceiptText, Scale, SearchX, Wallet } from 'lucide-react';
+import {
+  FINANCE_TABLE_CELL,
+  FINANCE_TABLE_ROW,
+  FinanceEmptyState,
+  FinanceMeter,
+  FinanceMetric,
+  FinancePanel,
+  FinanceTable,
+  FinanceToolbar,
+} from '@/components/finance/finance-ui';
 import { FilterSelect, SearchInput } from '@/components/operations/operations-ui';
-import { LiveEmptyState } from '@/components/operations/live-orders';
 import {
   ActionCell,
   ActionHeaderLabel,
@@ -28,18 +36,16 @@ import { creditLedgerLines, useCreditTransactions, useCustomers, type LedgerLine
 import { usePosOrders } from '@/lib/pos-store';
 
 /** Column widths for the customer summary. */
-const COL_W = [240, 132, 140, 132, 96, 104, 124, 56];
-const TABLE_MIN_W = COL_W.reduce((a, b) => a + b, 0);
+const COL_W = [224, 128, 136, 160, 96, 112, 120, 80];
 
 /** Column widths for the ledger drill-down. */
 const LINE_W = [112, 132, 128, 124, 124, 340, 132];
-const LINE_MIN_W = LINE_W.reduce((a, b) => a + b, 0);
 
 const STATUS_BADGE: Record<string, string> = {
-  PAID: 'bg-emerald-100 text-emerald-700',
-  PARTIAL: 'bg-amber-100 text-amber-700',
-  UNPAID: 'bg-red-100 text-red-700',
-  CANCELLED: 'bg-gray-100 text-gray-500',
+  PAID: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+  PARTIAL: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+  UNPAID: 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300',
+  CANCELLED: 'bg-muted text-muted-foreground',
 };
 
 interface Row {
@@ -181,27 +187,27 @@ export default function ReceivablesScreen({ range }: { range: RangeId }) {
   ];
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-5">
-      <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
+    <div className="flex h-full min-h-0 flex-col gap-4">
+      <div className="grid w-full shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {kpis.map((c) => (
-          <StatCard key={c.label} {...c} />
+          <FinanceMetric key={c.label} {...c} />
         ))}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+      <FinanceToolbar>
         <SearchInput
           value={query}
           onChange={setQuery}
           placeholder="Search customer or phone…"
-          className="min-w-[200px] flex-1"
-          inputClassName="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          className="min-w-[200px] flex-1 [&_svg]:text-muted-foreground"
+          inputClassName="w-full rounded-lg border border-border bg-background py-2.5 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
         />
         <FilterSelect
           label="Scope"
           hideLabel
           value={scope}
           onChange={setScope}
-          selectClassName="w-52 shrink-0"
+          selectClassName="w-52 shrink-0 [&>button]:border-border [&>button]:bg-background [&>button]:text-foreground [&>button]:focus:border-indigo-500 [&>button]:focus:ring-2 [&>button]:focus:ring-indigo-500/15 [&_svg]:text-muted-foreground [&>div]:border-border [&>div]:bg-card [&>div_button]:text-foreground [&>div_button]:hover:bg-muted"
           options={[
             { value: 'owing', label: 'Owing only' },
             { value: 'bills', label: 'With open invoices' },
@@ -209,50 +215,44 @@ export default function ReceivablesScreen({ range }: { range: RangeId }) {
             { value: 'all', label: 'All customers' },
           ]}
         />
-      </div>
+      </FinanceToolbar>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto">
-        <div className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-          <div className="inv-no-scrollbar min-h-0 overflow-auto">
-            <table
-              className={`w-full border-collapse text-[12px]${listed.length === 0 ? ' h-full' : ''}`}
-              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
-            >
-              <colgroup>
-                {COL_W.map((w, i) => (
-                  <col key={i} style={{ width: `${w}px` }} />
-                ))}
-              </colgroup>
-              <thead className="sticky top-0 z-10">
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-center text-white/90 shadow-sm">
-                  <th className="whitespace-nowrap px-3 py-3 text-left text-[12px] font-normal">Customer</th>
-                  <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Outstanding</th>
-                  <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Credit limit</th>
-                  <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Limit used</th>
-                  <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Open bills</th>
-                  <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Oldest bill</th>
-                  <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Phone</th>
-                  <th className="whitespace-nowrap px-3 py-3 text-right text-[12px] font-normal">
-                    <ActionHeaderLabel className="text-white/90" />
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+        <FinancePanel
+          title="Customer balances"
+          action={<span className="text-[10px] font-semibold tabular-nums text-muted-foreground">{listed.length} of {rows.length} shown</span>}
+          className="min-h-0 flex-1"
+          bodyClassName="overflow-hidden"
+        >
+          <FinanceTable
+            columns={[
+              { label: 'Customer', width: COL_W[0], align: 'left' },
+              { label: 'Outstanding', width: COL_W[1], align: 'right' },
+              { label: 'Credit limit', width: COL_W[2], align: 'right' },
+              { label: 'Limit used', width: COL_W[3], align: 'right' },
+              { label: 'Open bills', width: COL_W[4], align: 'right' },
+              { label: 'Oldest bill', width: COL_W[5], align: 'right' },
+              { label: 'Phone', width: COL_W[6], align: 'left' },
+              { label: <ActionHeaderLabel label="View" />, width: COL_W[7], align: 'right', srLabel: 'Actions' },
+            ]}
+            caption="Customer receivable balances and credit-limit usage"
+            ariaLabel="Customer receivable balances"
+            empty={listed.length === 0}
+            className="h-full"
+          >
+            <tbody>
                 {listed.length === 0 ? (
                   <tr>
                     <td colSpan={COL_W.length} className="align-middle">
-                      <LiveEmptyState
-                        filtered={isFiltered}
-                        title="No customer owes the till"
-                        filteredTitle="No customer matches your filters"
-                        body={
-                          <>
-                            A bill taken on account at the counter lands here the moment it is held against
-                            the customer.
-                            <br />
-                            Clear the filters to see customers already settled.
-                          </>
+                      <FinanceEmptyState
+                        icon={isFiltered ? SearchX : Wallet}
+                        title={isFiltered ? 'No customer matches your filters' : 'No customer owes the till'}
+                        description={
+                          isFiltered
+                            ? 'Try another customer or phone number, or clear the filters to see settled accounts.'
+                            : 'A bill taken on account at the counter lands here the moment it is held against the customer.'
                         }
+                        action={isFiltered ? <button type="button" onClick={() => { setQuery(''); setScope('owing'); }} className="rounded-lg bg-foreground px-4 py-2 text-xs font-semibold text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2">Clear filters</button> : undefined}
                       />
                     </td>
                   </tr>
@@ -262,46 +262,46 @@ export default function ReceivablesScreen({ range }: { range: RangeId }) {
                     return (
                       <tr
                         key={r.customerId}
-                        className={`group text-center transition-colors ${
-                          openId === r.customerId ? 'bg-gray-50' : 'hover:bg-gray-50'
-                        }`}
+                        className={`${FINANCE_TABLE_ROW} ${openId === r.customerId ? 'bg-muted' : 'even:bg-muted/30'}`}
                       >
-                        <td className="px-3 py-1.5 text-left align-middle">
-                          <p className="truncate text-[12px] font-normal text-gray-900" title={r.name}>
+                        <td className={`${FINANCE_TABLE_CELL} text-left`}>
+                          <p className="truncate font-medium text-foreground" title={r.name}>
                             {r.name}
                           </p>
-                          <p className="truncate text-[11px] leading-tight text-gray-400">#{r.customerId}</p>
+                          <p className="truncate text-[10px] leading-tight tabular-nums text-muted-foreground">#{r.customerId}</p>
                         </td>
-                        <td
-                          className={`px-3 py-1.5 align-middle tabular-nums font-semibold ${
-                            over ? 'text-red-600' : r.outstanding > 0 ? 'text-gray-900' : 'text-gray-400'
-                          }`}
-                        >
+                        <td className={`${FINANCE_TABLE_CELL} text-right font-semibold tabular-nums ${over ? 'text-red-600 dark:text-red-400' : r.outstanding > 0 ? 'text-foreground' : 'text-muted-foreground'}`}>
                           {money(r.outstanding)}
                         </td>
-                        <td className="px-3 py-1.5 align-middle tabular-nums text-gray-700">
+                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums ${r.creditLimit > 0 ? 'text-foreground' : 'text-muted-foreground'}`}>
                           {r.creditLimit > 0 ? money(r.creditLimit) : 'no ceiling'}
                         </td>
-                        <td className="px-3 py-1.5 align-middle">
+                        <td className={`${FINANCE_TABLE_CELL} text-right`}>
                           {r.usedPct === null ? (
-                            <span className="text-gray-400">—</span>
+                            <span className="text-muted-foreground">—</span>
                           ) : (
-                            <Badge className={over ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-600'}>
-                              {r.usedPct}%
-                            </Badge>
+                            <div className="flex items-center justify-end gap-2">
+                              <span className={`w-9 text-right text-[11px] font-semibold tabular-nums ${over ? 'text-red-600 dark:text-red-400' : 'text-foreground'}`}>
+                                {r.usedPct}%
+                              </span>
+                              <FinanceMeter value={r.usedPct} tone={over ? 'red' : 'indigo'} className="w-12" />
+                            </div>
                           )}
                         </td>
-                        <td className="px-3 py-1.5 align-middle tabular-nums text-gray-900">
+                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums ${r.openBills ? 'text-foreground' : 'text-muted-foreground'}`}>
                           {r.openBills || '—'}
                         </td>
-                        <td className="px-3 py-1.5 align-middle text-gray-700">
+                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-muted-foreground`}>
                           {r.oldestBill ? dayShort(r.oldestBill) : '—'}
                         </td>
-                        <td className="px-3 py-1.5 align-middle text-gray-500">{r.phone || '—'}</td>
-                        <td className="px-1 py-1.5 align-middle">
-                          <ActionCell>
+                        <td className={`${FINANCE_TABLE_CELL} text-left text-muted-foreground`}>{r.phone || '—'}</td>
+                        <td className="px-1 py-2.5 align-middle">
+                          <ActionCell alwaysVisible>
                             <ActionIconBtn
                               label={`${openId === r.customerId ? 'Hide' : 'Show'} the credit ledger for ${r.name}`}
+                              aria-expanded={openId === r.customerId}
+                              aria-controls={`receivables-ledger-${r.customerId}`}
+                              className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                               onClick={() => setOpenId(openId === r.customerId ? null : r.customerId)}
                             >
                               <Eye />
@@ -312,80 +312,68 @@ export default function ReceivablesScreen({ range }: { range: RangeId }) {
                     );
                   })
                 )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+            </tbody>
+          </FinanceTable>
+        </FinancePanel>
 
         {open && (
-          <div className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-            <p className="shrink-0 border-b border-gray-100 px-4 py-2 text-[12px] font-semibold text-gray-900">
-              Credit ledger — {open.name}
-            </p>
-            <div className="inv-no-scrollbar overflow-auto">
-              <table className="w-full border-collapse text-[12px]" style={{ tableLayout: 'fixed', minWidth: LINE_MIN_W }}>
-                <colgroup>
-                  {LINE_W.map((w, i) => (
-                    <col key={i} style={{ width: `${w}px` }} />
-                  ))}
-                </colgroup>
-                <thead className="sticky top-0 z-10">
-                  <tr className="border-b border-gray-200 bg-gray-50 text-[12px] text-center text-gray-600">
-                    <th className="whitespace-nowrap px-3 py-2 text-left font-normal">Date</th>
-                    <th className="whitespace-nowrap px-3 py-2 font-normal">Invoice</th>
-                    <th className="whitespace-nowrap px-3 py-2 font-normal">Status</th>
-                    <th className="whitespace-nowrap px-3 py-2 font-normal">Amount</th>
-                    <th className="whitespace-nowrap px-3 py-2 font-normal">Balance</th>
-                    <th className="whitespace-nowrap px-3 py-2 text-left font-normal">Description</th>
-                    <th className="whitespace-nowrap px-3 py-2 font-normal">Kind</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
+          <FinancePanel id={`receivables-ledger-${open.customerId}`} title={`Credit ledger — ${open.name}`} className="max-h-[45%] shrink-0" bodyClassName="overflow-hidden">
+            <FinanceTable
+              columns={[
+                { label: 'Date', width: LINE_W[0], align: 'left' },
+                { label: 'Invoice', width: LINE_W[1], align: 'left' },
+                { label: 'Status', width: LINE_W[2], align: 'left' },
+                { label: 'Amount', width: LINE_W[3], align: 'right' },
+                { label: 'Balance', width: LINE_W[4], align: 'right' },
+                { label: 'Description', width: LINE_W[5], align: 'left' },
+                { label: 'Kind', width: LINE_W[6], align: 'left' },
+              ]}
+              caption={`Credit ledger for ${open.name}`}
+              ariaLabel={`Credit ledger for ${open.name}`}
+              empty={open.lines.length === 0}
+              className="max-h-[360px]"
+            >
+              <tbody>
                   {open.lines.length === 0 ? (
                     <tr>
                       <td colSpan={LINE_W.length} className="align-middle">
-                        <LiveEmptyState
-                          filtered={false}
+                        <FinanceEmptyState
+                          icon={ReceiptText}
                           title="No credit activity on this account"
-                          body="Nothing was ever billed out to this customer on account."
+                          description="Nothing was ever billed out to this customer on account."
                         />
                       </td>
                     </tr>
                   ) : (
                     open.lines.map((l) => (
-                      <tr key={l.key} className="text-center">
-                        <td className="whitespace-nowrap px-3 py-1.5 text-left align-middle text-gray-900">
+                      <tr key={l.key} className={`${FINANCE_TABLE_ROW} even:bg-muted/30`}>
+                        <td className={`${FINANCE_TABLE_CELL} whitespace-nowrap text-left tabular-nums text-foreground`}>
                           {dayShort(dayOf(l.date))}
                         </td>
-                        <td className="px-3 py-1.5 align-middle font-mono text-[11px] text-gray-700">
+                        <td className={`${FINANCE_TABLE_CELL} text-left text-[11px] tabular-nums text-muted-foreground`}>
                           {l.invoice ?? '—'}
                         </td>
-                        <td className="px-3 py-1.5 align-middle">
-                          <Badge className={STATUS_BADGE[l.status] ?? 'bg-gray-100 text-gray-600'}>{l.status}</Badge>
+                        <td className={FINANCE_TABLE_CELL}>
+                          <Badge className={STATUS_BADGE[l.status] ?? 'bg-muted text-muted-foreground'}>{l.status}</Badge>
                         </td>
-                        <td className="px-3 py-1.5 align-middle tabular-nums text-gray-900">{money(l.amount)}</td>
-                        <td
-                          className={`px-3 py-1.5 align-middle tabular-nums ${
-                            l.balance > 0 ? 'text-gray-900' : 'text-gray-400'
-                          }`}
-                        >
+                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>{money(l.amount)}</td>
+                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums ${l.balance > 0 ? 'text-foreground' : 'text-muted-foreground'}`}>
                           {money(l.balance)}
                         </td>
-                        <td className="px-3 py-1.5 text-left align-middle">
-                          <span className="block truncate text-gray-700" title={l.description ?? ''}>
+                        <td className={`${FINANCE_TABLE_CELL} text-left`}>
+                          <span className="block truncate text-foreground" title={l.description ?? ''}>
                             {l.description ?? '—'}
                           </span>
                         </td>
-                        <td className="px-3 py-1.5 align-middle text-[11px] text-gray-500">
+                        <td className={`${FINANCE_TABLE_CELL} text-left text-[11px] text-muted-foreground`}>
                           {l.invoice ? 'Invoice' : 'Movement'}
                         </td>
                       </tr>
                     ))
                   )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+              </tbody>
+            </FinanceTable>
+          </FinancePanel>
         )}
       </div>
     </div>

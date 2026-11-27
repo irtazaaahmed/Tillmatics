@@ -13,10 +13,18 @@
 // written, so the P&L never loses a label it was built with.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Layers3, Pencil, Scale, Trash2 } from 'lucide-react';
-import { StatCard } from '@/components/reports/report-ui';
+import { AlertTriangle, Layers3, Pencil, RotateCcw, Scale, SearchX, Trash2 } from 'lucide-react';
+import {
+  FINANCE_TABLE_CELL,
+  FINANCE_TABLE_ROW,
+  FinanceEmptyState,
+  FinanceMeter,
+  FinanceMetric,
+  FinancePanel,
+  FinanceTable,
+  FinanceToolbar,
+} from '@/components/finance/finance-ui';
 import { FilterSelect, SearchInput } from '@/components/operations/operations-ui';
-import { LiveEmptyState } from '@/components/operations/live-orders';
 import {
   ActionCell,
   ActionHeaderLabel,
@@ -37,8 +45,7 @@ import {
 } from '@/lib/inventory-store';
 
 /** Column widths: each is the widest line its cell can hold. */
-const COL_W = [300, 116, 96, 148, 96, 88];
-const TABLE_MIN_W = COL_W.reduce((a, b) => a + b, 0);
+const COL_W = [280, 104, 80, 144, 132, 88];
 
 interface Row {
   name: string;
@@ -211,27 +218,27 @@ export default function ExpenseCategoriesScreen({ range }: { range: RangeId }) {
   ];
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-5">
-      <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
+    <div className="flex h-full min-h-0 flex-col gap-4">
+      <div className="grid w-full shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {kpis.map((c) => (
-          <StatCard key={c.label} {...c} />
+          <FinanceMetric key={c.label} {...c} />
         ))}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+      <FinanceToolbar>
         <SearchInput
           value={query}
           onChange={setQuery}
           placeholder="Search a category…"
-          className="min-w-[200px] flex-1"
-          inputClassName="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          className="min-w-[200px] flex-1 [&_svg]:text-muted-foreground"
+          inputClassName="w-full rounded-lg border border-border bg-background py-2.5 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
         />
         <FilterSelect
           label="Status"
           hideLabel
           value={scope}
           onChange={setScope}
-          selectClassName="w-44 shrink-0"
+          selectClassName="w-44 shrink-0 [&>button]:border-border [&>button]:bg-background [&>button]:text-foreground [&>button]:focus:border-indigo-500 [&>button]:focus:ring-2 [&>button]:focus:ring-indigo-500/15 [&_svg]:text-muted-foreground [&>div]:border-border [&>div]:bg-card [&>div_button]:text-foreground [&>div_button]:hover:bg-muted"
           options={[
             { value: 'all', label: 'All categories' },
             { value: 'active', label: 'Live only' },
@@ -239,9 +246,9 @@ export default function ExpenseCategoriesScreen({ range }: { range: RangeId }) {
             { value: 'used', label: 'Spent against' },
           ]}
         />
-        <div className="flex items-end gap-2">
+        <div className="ml-auto flex items-end gap-2">
           <div className="flex flex-col gap-1">
-            <FieldLabel>New category</FieldLabel>
+            <FieldLabel className="text-muted-foreground">New category</FieldLabel>
             <Input
               value={adding}
               onChange={(e) => setAdding(e.target.value)}
@@ -249,59 +256,55 @@ export default function ExpenseCategoriesScreen({ range }: { range: RangeId }) {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) addCategory();
               }}
               placeholder="e.g. Uniform Laundering"
-              className="w-56"
+              aria-label="New expense category name"
+              className="w-56 border-border bg-background text-foreground placeholder:text-muted-foreground focus:border-indigo-500 focus:ring-indigo-500/15"
             />
           </div>
           <ActionIconBtn label="Add this category" tone="primary" onClick={addCategory} disabled={!adding.trim()}>
             <span>Add</span>
           </ActionIconBtn>
         </div>
-      </div>
+      </FinanceToolbar>
 
       {status && (
-        <p role="status" className={`shrink-0 text-[12px] ${status.ok ? 'text-emerald-700' : 'text-red-600'}`}>
+        <p role="status" className={`shrink-0 text-[12px] font-medium ${status.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
           {status.text}
         </p>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-          <table
-            className={`w-full border-collapse text-[12px]${listed.length === 0 ? ' h-full' : ''}`}
-            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
-          >
-            <colgroup>
-              {COL_W.map((w, i) => (
-                <col key={i} style={{ width: `${w}px` }} />
-              ))}
-            </colgroup>
-            <thead className="sticky top-0 z-10">
-              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-center text-white/90 shadow-sm">
-                <th className="whitespace-nowrap px-3 py-3 text-left text-[12px] font-normal">Category</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Status</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Lines</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Spend in period</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Share</th>
-                <th className="whitespace-nowrap px-3 py-3 text-right text-[12px] font-normal">
-                  <ActionHeaderLabel className="text-white/90" />
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
+      <FinancePanel
+        title="Expense categories"
+        action={<span className="text-[10px] font-semibold tabular-nums text-muted-foreground">{listed.length} of {rows.length} shown</span>}
+        className="min-h-[280px] flex-1"
+        bodyClassName="overflow-hidden"
+      >
+        <FinanceTable
+          columns={[
+            { label: 'Category', width: COL_W[0], align: 'left' },
+            { label: 'Status', width: COL_W[1], align: 'left' },
+            { label: 'Lines', width: COL_W[2], align: 'right' },
+            { label: 'Spend in period', width: COL_W[3], align: 'right' },
+            { label: 'Share', width: COL_W[4], align: 'right' },
+            { label: <ActionHeaderLabel />, width: COL_W[5], align: 'right', srLabel: 'Actions' },
+          ]}
+          caption="Expense categories, usage and share of all-time spend"
+          ariaLabel="Expense category list"
+          empty={listed.length === 0}
+          className="h-full"
+        >
+          <tbody>
               {listed.length === 0 ? (
                 <tr>
                   <td colSpan={COL_W.length} className="align-middle">
-                    <LiveEmptyState
-                      filtered={isFiltered}
-                      title="No categories on the picker"
-                      filteredTitle="No category matches your filters"
-                      body={
-                        <>
-                          The list starts from the built-in categories; add one above to extend it.
-                          <br />
-                          Clear the filters to see retired names too.
-                        </>
+                    <FinanceEmptyState
+                      icon={isFiltered ? SearchX : Layers3}
+                      title={isFiltered ? 'No category matches your filters' : 'No categories on the picker'}
+                      description={
+                        isFiltered
+                          ? 'Try another category name or clear the status filter to see the full picker.'
+                          : 'The list starts from the built-in categories; add one above to extend it.'
                       }
+                      action={isFiltered ? <button type="button" onClick={() => { setQuery(''); setScope('all'); }} className="rounded-lg bg-foreground px-4 py-2 text-xs font-semibold text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2">Clear filters</button> : undefined}
                     />
                   </td>
                 </tr>
@@ -310,82 +313,96 @@ export default function ExpenseCategoriesScreen({ range }: { range: RangeId }) {
                   const isRenaming = renaming === r.name;
                   return (
                     <Fragment key={r.name}>
-                    <tr className={`group text-center transition-colors ${isRenaming ? 'bg-gray-50' : 'hover:bg-gray-50'}`}>
-                      <td className="px-3 py-1.5 text-left align-middle">
-                        <p className={`truncate text-[12px] ${r.active ? 'text-gray-900' : 'text-gray-400 line-through'}`} title={r.name}>
-                          {r.name}
-                        </p>
-                        {r.allTime > 0 && (
-                          <p className="text-[11px] leading-tight text-gray-400">{money(r.allTime)} all time</p>
-                        )}
-                      </td>
-                      <td className="px-3 py-1.5 align-middle">
-                        <Badge className={r.active ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}>
-                          {r.active ? 'Active' : 'Retired'}
-                        </Badge>
-                      </td>
-                      <td className="px-3 py-1.5 align-middle tabular-nums text-gray-900">{r.lines || '—'}</td>
-                      <td className="px-3 py-1.5 align-middle tabular-nums text-gray-900">
-                        {r.spend ? money(r.spend) : '—'}
-                      </td>
-                      <td className="px-3 py-1.5 align-middle tabular-nums text-gray-500">
-                        {r.allTime > 0 ? `${r.share}%` : '—'}
-                      </td>
-                      <td className="px-1 py-1.5 align-middle">
-                        <ActionCell>
-                          <ActionIconBtn
-                            label={`Rename ${r.name} and move its expense lines`}
-                            onClick={() => (isRenaming ? setRenaming(null) : startRename(r.name))}
-                          >
-                            <Pencil />
-                          </ActionIconBtn>
-                          <ActionIconBtn
-                            label={r.active ? `Retire ${r.name}` : `Put ${r.name} back on the picker`}
-                            tone={r.active ? 'danger' : 'success'}
-                            onClick={() => toggleActive(r)}
-                          >
-                            <Trash2 />
-                          </ActionIconBtn>
-                        </ActionCell>
-                      </td>
-                    </tr>
-                    {isRenaming && (
-                      <tr className="bg-gray-50">
-                        <td colSpan={COL_W.length} className="px-4 py-3 text-left align-top">
-                          <div className="flex flex-wrap items-end gap-3">
-                            <div className="flex min-w-[260px] flex-1 flex-col gap-1">
-                              <FieldLabel>New name for “{r.name}”</FieldLabel>
-                              <Input
-                                value={draftName}
-                                onChange={(e) => setDraftName(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitRename(r.name);
-                                }}
-                              />
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <ActionIconBtn label="Rename the category" tone="primary" onClick={() => commitRename(r.name)}>
-                                <span>Rename</span>
-                              </ActionIconBtn>
-                              <ActionIconBtn label="Cancel" onClick={() => setRenaming(null)}>
-                                <span>Cancel</span>
-                              </ActionIconBtn>
-                            </div>
-                          </div>
-                          <p className="mt-2 text-[11px] text-gray-500">
-                            Renaming moves all {r.lines} expense line{r.lines === 1 ? '' : 's'} carrying “{r.name}”.
+                      <tr className={`${FINANCE_TABLE_ROW} ${isRenaming ? 'bg-muted' : 'even:bg-muted/30'}`}>
+                        <td className={`${FINANCE_TABLE_CELL} text-left`}>
+                          <p className={`truncate font-medium ${r.active ? 'text-foreground' : 'text-muted-foreground line-through'}`} title={r.name}>
+                            {r.name}
                           </p>
+                          {r.allTime > 0 && (
+                            <p className="text-[10px] leading-tight tabular-nums text-muted-foreground">{money(r.allTime)} all time</p>
+                          )}
+                        </td>
+                        <td className={FINANCE_TABLE_CELL}>
+                          <Badge className={r.active ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-muted text-muted-foreground'}>
+                            {r.active ? 'Active' : 'Retired'}
+                          </Badge>
+                        </td>
+                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums ${r.lines ? 'text-foreground' : 'text-muted-foreground'}`}>
+                          {r.lines || '—'}
+                        </td>
+                        <td className={`${FINANCE_TABLE_CELL} text-right font-medium tabular-nums ${r.spend ? 'text-foreground' : 'text-muted-foreground'}`}>
+                          {r.spend ? money(r.spend) : '—'}
+                        </td>
+                        <td className={`${FINANCE_TABLE_CELL} text-right`}>
+                          {r.allTime > 0 ? (
+                            <div className="flex items-center justify-end gap-2">
+                              <span className="w-9 text-right tabular-nums text-muted-foreground">{r.share}%</span>
+                              <FinanceMeter value={r.share} className="w-14" />
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                        <td className="px-1 py-2.5 align-middle">
+                          <ActionCell alwaysVisible>
+                            <ActionIconBtn
+                              label={`Rename ${r.name} and move its expense lines`}
+                              aria-expanded={isRenaming}
+                              aria-controls={`category-rename-${r.name}`}
+                              className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                              onClick={() => (isRenaming ? setRenaming(null) : startRename(r.name))}
+                            >
+                              <Pencil />
+                            </ActionIconBtn>
+                            <ActionIconBtn
+                              label={r.active ? `Retire ${r.name}` : `Put ${r.name} back on the picker`}
+                              tone={r.active ? 'danger' : 'success'}
+                              className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                              onClick={() => toggleActive(r)}
+                            >
+                              {r.active ? <Trash2 /> : <RotateCcw />}
+                            </ActionIconBtn>
+                          </ActionCell>
                         </td>
                       </tr>
-                    )}
+                      {isRenaming && (
+                        <tr id={`category-rename-${r.name}`} className="bg-muted/40">
+                          <td colSpan={COL_W.length} className="px-4 py-3 text-left align-top">
+                            <div className="flex flex-wrap items-end gap-3">
+                              <div className="flex min-w-[260px] flex-1 flex-col gap-1">
+                                <FieldLabel className="text-muted-foreground">New name for “{r.name}”</FieldLabel>
+                                <Input
+                                  value={draftName}
+                                  aria-label={`New name for ${r.name}`}
+                                  onChange={(e) => setDraftName(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitRename(r.name);
+                                  }}
+                                  className="border-border bg-background text-foreground focus:border-indigo-500 focus:ring-indigo-500/15"
+                                />
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <ActionIconBtn label="Rename the category" tone="primary" onClick={() => commitRename(r.name)}>
+                                  <span>Rename</span>
+                                </ActionIconBtn>
+                                <ActionIconBtn label="Cancel" onClick={() => setRenaming(null)}>
+                                  <span>Cancel</span>
+                                </ActionIconBtn>
+                              </div>
+                            </div>
+                            <p className="mt-2 text-[11px] text-muted-foreground">
+                              Renaming moves all {r.lines} expense line{r.lines === 1 ? '' : 's'} carrying “{r.name}”.
+                            </p>
+                          </td>
+                        </tr>
+                      )}
                     </Fragment>
                   );
                 })
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+          </tbody>
+        </FinanceTable>
+      </FinancePanel>
     </div>
   );
 }

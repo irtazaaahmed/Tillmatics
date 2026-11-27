@@ -51,6 +51,13 @@ import { useStaff, useShifts, useLeave, isOnPaidLeave } from '@/lib/staff-store'
 import { useSession, canApprove, accessLevelFor } from '@/lib/session-store';
 import { fullName, staffInShift, ROLE_META, type StaffMember } from '@/components/staff/staff-data';
 import {
+  FinanceTable,
+  FINANCE_TABLE_CELL,
+  FINANCE_TABLE_ROW,
+  FinanceEmptyState,
+  FinanceScroll,
+} from '@/components/finance/finance-ui';
+import {
   Banknote,
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -187,20 +194,20 @@ export interface OpenShiftDraft {
 export function StatusBadge({ status }: { status: ShiftStatus }) {
   if (status === 'OPEN')
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-900">
         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
         Open
       </span>
     );
   if (status === 'CLOSED')
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200">
+      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-900">
         <Unlock className="h-3 w-3" />
         Closed
       </span>
     );
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-600 ring-1 ring-gray-200">
+    <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground ring-1 ring-border">
       <Lock className="h-3 w-3" />
       Reconciled
     </span>
@@ -208,10 +215,10 @@ export function StatusBadge({ status }: { status: ShiftStatus }) {
 }
 
 export function VarianceBadge({ variance }: { variance: number | undefined }) {
-  if (variance === undefined) return <span className="text-gray-400">—</span>;
+  if (variance === undefined) return <span className="text-muted-foreground">—</span>;
   if (variance === 0)
     return (
-      <span className="inline-flex items-center gap-1 text-[13px] font-semibold text-emerald-600">
+      <span className="inline-flex items-center gap-1 text-[13px] font-semibold text-emerald-600 dark:text-emerald-400">
         <CheckCircle2 className="h-3.5 w-3.5" />
         Balanced
       </span>
@@ -219,7 +226,7 @@ export function VarianceBadge({ variance }: { variance: number | undefined }) {
   return (
     <span
       className={`inline-flex items-center gap-1 text-[13px] font-semibold tabular-nums ${
-        variance > 0 ? 'text-sky-600' : 'text-red-600'
+        variance > 0 ? 'text-sky-600 dark:text-sky-400' : 'text-red-600 dark:text-red-400'
       }`}
     >
       <AlertTriangle className="h-3.5 w-3.5" />
@@ -253,37 +260,37 @@ export function Modal({
   footer?: React.ReactNode;
 }) {
   const sizeCls = size === 'xl' ? 'max-w-2xl' : size === 'lg' ? 'max-w-lg' : 'max-w-md';
-  // Wide dialogs mirror the product popup chrome exactly: dark header with an
-  // icon tile, scrollable body, and a pinned footer action bar.
+  // Keep the product-popup chrome, but cap the shell to the dynamic viewport so
+  // short screens scroll the body instead of clipping the footer.
   if (wide) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
-        <button type="button" aria-label="Close dialog" onClick={onClose} className="absolute inset-0 bg-black/50" />
-        <div className="relative z-10 mt-12 flex h-[640px] w-[880px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-          <div className="flex items-center justify-between bg-black px-6 py-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
+        <button type="button" aria-label="Close dialog" onClick={onClose} className="absolute inset-0 bg-black/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/50" />
+        <div className="relative z-10 flex h-[640px] max-h-[calc(100dvh-2rem)] w-[880px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-ring [&_button:focus-visible]:ring-offset-2 [&_button:focus-visible]:ring-offset-background">
+          <div className="flex shrink-0 items-center justify-between bg-black px-4 py-4 sm:px-6">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
                 {icon ?? <Clock className="h-5 w-5 text-white" />}
               </div>
-              <div>
-                <h2 className="text-base font-bold text-white">{title}</h2>
-                {subtitle && <p className="text-xs text-gray-300">{subtitle}</p>}
+              <div className="min-w-0">
+                <h2 className="text-[13px] font-bold text-white">{title}</h2>
+                {subtitle && <p className="mt-0.5 text-[11px] text-gray-300">{subtitle}</p>}
               </div>
             </div>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close"
-              className="rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
+              className="ml-3 shrink-0 rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
             >
               <X className="h-5 w-5" />
             </button>
           </div>
 
-          <div className="scrollbar-hide min-h-0 flex-1 overflow-y-auto px-6 py-5">{children}</div>
+          <FinanceScroll className="min-h-0 flex-1 px-4 py-5 sm:px-6">{children}</FinanceScroll>
 
           {footer && (
-            <div className="flex items-center justify-end gap-2.5 border-t border-gray-100 bg-gray-50/60 px-6 py-4">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-border bg-muted/40 px-4 py-4 sm:px-6">
               {footer}
             </div>
           )}
@@ -294,30 +301,30 @@ export function Modal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label={title}>
-      <div className={`w-full ${sizeCls} rounded-xl bg-white shadow-2xl`}>
-        <div className="flex items-start justify-between border-b border-gray-100 px-5 py-4">
-          <div>
-            <h2 className="text-base font-bold text-gray-900">{title}</h2>
-            {subtitle && <p className="mt-0.5 text-xs text-gray-500">{subtitle}</p>}
+      <div className={`flex max-h-[calc(100dvh-2rem)] w-full ${sizeCls} flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-ring [&_button:focus-visible]:ring-offset-2 [&_button:focus-visible]:ring-offset-background`}>
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border px-5 py-4">
+          <div className="min-w-0">
+            <h2 className="text-[13px] font-bold text-foreground">{title}</h2>
+            {subtitle && <p className="mt-0.5 text-[11px] text-muted-foreground">{subtitle}</p>}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="rounded-md p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
+            className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="px-5 py-4">{children}</div>
+        <FinanceScroll className="min-h-0 flex-1 px-5 py-4">{children}</FinanceScroll>
       </div>
     </div>
   );
 }
 
 export const inputCls =
-  'w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 outline-none transition-colors focus:border-black focus:ring-2 focus:ring-black/10';
-export const labelCls = 'mb-1 block text-xs font-semibold text-gray-700';
+  'w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/15';
+export const labelCls = 'mb-1 block text-[11px] font-semibold text-muted-foreground';
 
 /* Money / time formatters shared with the unified Shifts tab. */
 export { rs as formatRs, rsSigned as formatRsSigned, timeOf as formatTime, durationLabel };
@@ -426,16 +433,16 @@ export default function RegisterShifts() {
   /* --------------------------------------------------------------- render --- */
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
+    <div className="flex flex-col gap-4">
+      <div className="xl:sticky xl:top-0 xl:z-20 xl:-mb-4 xl:bg-background xl:pb-4">
       {/* KPI strip */}
-      <div className="grid grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           icon={Clock}
           label="Register status"
           value={current ? 'Shift open' : 'Register closed'}
           hint={current ? `${current.number} · since ${timeOf(current.openedAt)}` : 'Open a shift to start selling'}
-          accent={current ? 'text-emerald-600' : 'text-gray-500'}
+          accent={current ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}
         />
         <KpiCard
           icon={Wallet}
@@ -454,28 +461,28 @@ export default function RegisterShifts() {
           label="Variance — last 7 days"
           value={rsSigned(weekVariance)}
           hint={weekVariance === 0 ? 'Drawers balanced' : weekVariance > 0 ? 'Net over' : 'Net short'}
-          accent={weekVariance === 0 ? 'text-emerald-600' : weekVariance > 0 ? 'text-sky-600' : 'text-red-600'}
+          accent={weekVariance === 0 ? 'text-emerald-600 dark:text-emerald-400' : weekVariance > 0 ? 'text-sky-600 dark:text-sky-400' : 'text-red-600 dark:text-red-400'}
         />
       </div>
       </div>
 
       {/* Current session */}
       {current && liveSales ? (
-        <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 bg-gray-50/60 px-5 py-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-black">
-                <Banknote className="h-5 w-5 text-white" />
+        <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/40 px-4 py-4 sm:px-5">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-foreground text-background">
+                <Banknote className="h-5 w-5" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-bold text-gray-900">{current.number}</h2>
+                  <h2 className="text-[13px] font-semibold text-foreground">{current.number}</h2>
                   <StatusBadge status="OPEN" />
                 </div>
-                <p className="text-xs text-gray-500">
+                <p className="text-[11px] text-muted-foreground">
                   {current.period}
                   {shiftWindowLabel(current) ? ` (${shiftWindowLabel(current)})` : ''} · Cashier{' '}
-                  <span className="font-semibold text-gray-700">{current.cashier}</span>
+                  <span className="font-semibold text-foreground">{current.cashier}</span>
                   {' · '}opened {timeOf(current.openedAt)} ({durationLabel(current.openedAt, Date.now())} ago)
                 </p>
               </div>
@@ -484,7 +491,7 @@ export default function RegisterShifts() {
               <button
                 type="button"
                 onClick={() => setMovementDialog(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-800 transition-colors hover:bg-gray-50"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-[13px] font-semibold text-foreground transition-colors hover:bg-muted"
               >
                 <ArrowDownToLine className="h-4 w-4" />
                 Cash In / Out
@@ -492,7 +499,7 @@ export default function RegisterShifts() {
               <button
                 type="button"
                 onClick={() => setCloseDialog(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-black px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-900"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-foreground px-3.5 py-2 text-[13px] font-semibold text-background transition-colors hover:opacity-90"
               >
                 <Lock className="h-4 w-4" />
                 Close Shift
@@ -500,7 +507,7 @@ export default function RegisterShifts() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-px bg-gray-100 md:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-px bg-border md:grid-cols-3 lg:grid-cols-6">
             <SessionStat label="Opening float" value={rs(current.openingFloat)} />
             <SessionStat label="Cash sales" value={rs(liveSales.cash)} />
             <SessionStat label="Card sales" value={rs(liveSales.card)} />
@@ -513,8 +520,8 @@ export default function RegisterShifts() {
           </div>
 
           {current.movements.length > 0 && (
-            <div className="border-t border-gray-100 px-5 py-3">
-              <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-gray-400">
+            <div className="border-t border-border px-4 py-3 sm:px-5">
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                 Cash movements this shift
               </p>
               <ul className="flex flex-col gap-1.5">
@@ -529,10 +536,10 @@ export default function RegisterShifts() {
                       {m.type === 'cash-in' ? '+' : '-'}
                       {rs(m.amount)}
                     </span>
-                    <span className="text-gray-500">
+                    <span className="min-w-0 flex-1 text-muted-foreground">
                       {m.type === 'drop' ? 'Drop to safe' : m.type === 'payout' ? 'Payout' : 'Cash in'} · {m.reason}
                     </span>
-                    <span className="ml-auto text-xs text-gray-400">{timeOf(m.at)}</span>
+                    <span className="ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground">{timeOf(m.at)}</span>
                   </li>
                 ))}
               </ul>
@@ -540,69 +547,60 @@ export default function RegisterShifts() {
           )}
         </div>
       ) : (
-        <div className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-gray-200 bg-white py-14 text-center">
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-gray-100">
-            <Banknote className="h-7 w-7 text-gray-400" />
-          </div>
-          <h3 className="mt-4 text-base font-bold text-gray-900">Register is closed</h3>
-          <p className="mt-1 max-w-sm text-sm text-gray-500">
-            No shift is open on the POS. Open a shift with a starting float to begin taking orders.
-          </p>
-          <button
-            type="button"
-            onClick={() => setOpenDialog(true)}
-            className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-black px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-gray-900"
-          >
-            <Unlock className="h-4 w-4" />
-            Open Shift
-          </button>
+        <div className="rounded-xl border border-dashed border-border bg-card">
+          <FinanceEmptyState
+            icon={Banknote}
+            title="Register is closed"
+            description="No shift is open on the POS. Open a shift with a starting float to begin taking orders."
+            action={
+              <button
+                type="button"
+                onClick={() => setOpenDialog(true)}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-foreground px-4 py-2.5 text-[13px] font-semibold text-background transition-colors hover:opacity-90"
+              >
+                <Unlock className="h-4 w-4" />
+                Open Shift
+              </button>
+            }
+          />
         </div>
       )}
 
       {/* History */}
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3.5">
-          <h2 className="text-sm font-bold text-gray-900">Shift history</h2>
-          <p className="text-xs text-gray-400">{history.length} closed session{history.length === 1 ? '' : 's'}</p>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-[13px]">
-            <thead>
-              <tr className="border-b border-gray-100 text-[11px] uppercase tracking-wide text-gray-400">
-                <th className="px-5 py-2.5 font-semibold">Shift</th>
-                <th className="px-3 py-2.5 font-semibold">Cashier</th>
-                <th className="px-3 py-2.5 font-semibold">When</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Sales</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Expected</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Counted</th>
-                <th className="px-3 py-2.5 font-semibold">Variance</th>
-                <th className="px-3 py-2.5 font-semibold">Status</th>
-                <th className="px-5 py-2.5 text-right font-semibold">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {history.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="px-5 py-10 text-center text-sm text-gray-400">
-                    No closed shifts yet — the Z-report ledger will appear here.
-                  </td>
-                </tr>
-              )}
-              {history.map((s) => (
-                <HistoryRow
-                  key={s.id}
-                  shift={s}
-                  expanded={expandedId === s.id}
-                  onToggle={() => setExpandedId((prev) => (prev === s.id ? null : s.id))}
-                  onReconcile={() => reconcile(s.id)}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <FinanceTable
+        columns={[
+          { label: 'Shift', width: 120, align: 'left' },
+          { label: 'Cashier', width: 80, align: 'left' },
+          { label: 'When', width: 100, align: 'left' },
+          { label: 'Sales', width: 85, align: 'right' },
+          { label: 'Expected', width: 85, align: 'right' },
+          { label: 'Counted', width: 85, align: 'right' },
+          { label: 'Variance', width: 105, align: 'right' },
+          { label: 'Status', width: 100, align: 'left' },
+          { label: 'Actions', width: 120, align: 'right', srLabel: 'Actions' },
+        ]}
+        caption="Closed register shift history"
+        ariaLabel="Register shift history"
+        empty={history.length === 0}
+        className="h-full"
+      >
+        {history.length === 0 && (
+          <tr>
+            <td colSpan={9} className="px-5 py-10 text-center text-[11px] text-muted-foreground">
+              No closed shifts yet — the Z-report ledger will appear here.
+            </td>
+          </tr>
+        )}
+        {history.map((s) => (
+          <HistoryRow
+            key={s.id}
+            shift={s}
+            expanded={expandedId === s.id}
+            onToggle={() => setExpandedId((prev) => (prev === s.id ? null : s.id))}
+            onReconcile={() => reconcile(s.id)}
+          />
+        ))}
+      </FinanceTable>
 
       {/* Dialogs */}
       {openDialog && (
@@ -657,22 +655,24 @@ function KpiCard({
   accent?: string;
 }) {
   return (
-  <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-  <div className="flex items-center justify-between">
-  <p className="text-xs font-bold text-gray-900">{label}</p>
-  <Icon className="h-3.5 w-3.5 text-gray-400" />
-  </div>
-      <p className={`mt-3 text-lg font-bold leading-tight tabular-nums ${accent ?? 'text-gray-900'}`}>{value}</p>
-  <p className="mt-2 text-xs text-gray-500">{hint}</p>
-  </div>
+    <div className="flex min-h-[132px] flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-sm">
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">{label}</p>
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+          <Icon className="h-4 w-4" />
+        </span>
+      </div>
+      <p className={`text-[22px] font-bold leading-none tracking-tight tabular-nums ${accent ?? 'text-foreground'}`}>{value}</p>
+      <p className="text-[11px] leading-relaxed text-muted-foreground">{hint}</p>
+    </div>
   );
 }
 
 function SessionStat({ label, value, bold }: { label: string; value: string; bold?: boolean }) {
   return (
-    <div className="bg-white px-5 py-3.5">
-      <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">{label}</p>
-      <p className={`mt-1 tabular-nums ${bold ? 'text-base font-bold text-gray-900' : 'text-sm font-semibold text-gray-700'}`}>
+    <div className="bg-card px-4 py-3.5 sm:px-5">
+      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className={`mt-1 text-right tabular-nums ${bold ? 'text-base font-bold text-foreground' : 'text-sm font-semibold text-foreground'}`}>
         {value}
       </p>
     </div>
@@ -697,46 +697,46 @@ function HistoryRow({
   const windowLabelText = shiftWindowLabel(shift);
   return (
     <>
-      <tr className="border-b border-gray-50 transition-colors hover:bg-gray-50/60">
-        <td className="px-5 py-3">
-          <p className="font-bold text-gray-900">{shift.number}</p>
-          <p className="text-xs text-gray-500">
+      <tr className={FINANCE_TABLE_ROW}>
+        <td className={FINANCE_TABLE_CELL}>
+          <p className="font-semibold text-foreground">{shift.number}</p>
+          <p className="text-[11px] text-muted-foreground">
             {shift.period}
             {windowLabelText && (
-              <span className="text-gray-400"> · {windowLabelText}</span>
+              <span className="text-muted-foreground"> · {windowLabelText}</span>
             )}
           </p>
         </td>
-        <td className="px-3 py-3 text-gray-700">{shift.cashier}</td>
-        <td className="px-3 py-3">
-          <p className="text-gray-700">{dateOf(shift.openedAt)}</p>
-          <p className="text-xs text-gray-400">
+        <td className={`${FINANCE_TABLE_CELL} text-foreground`}>{shift.cashier}</td>
+        <td className={FINANCE_TABLE_CELL}>
+          <p className="text-foreground">{dateOf(shift.openedAt)}</p>
+          <p className="text-[11px] tabular-nums text-muted-foreground">
             {timeOf(shift.openedAt)} – {shift.closedAt ? timeOf(shift.closedAt) : '—'}
           </p>
         </td>
-        <td className="px-3 py-3 text-right tabular-nums text-gray-700">
+        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>
           {shift.grossSales !== undefined ? rs(shift.grossSales) : '—'}
-          <p className="text-xs text-gray-400">{shift.orderCount ?? 0} orders</p>
+          <p className="text-[11px] text-muted-foreground">{shift.orderCount ?? 0} orders</p>
         </td>
-        <td className="px-3 py-3 text-right tabular-nums text-gray-700">
+        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>
           {shift.expectedCash !== undefined ? rs(shift.expectedCash) : '—'}
         </td>
-        <td className="px-3 py-3 text-right tabular-nums text-gray-700">
+        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>
           {shift.countedCash !== undefined ? rs(shift.countedCash) : '—'}
         </td>
-        <td className="px-3 py-3">
+        <td className={`${FINANCE_TABLE_CELL} text-right`}>
           <VarianceBadge variance={shift.variance} />
         </td>
-        <td className="px-3 py-3">
+        <td className={FINANCE_TABLE_CELL}>
           <StatusBadge status={shift.status} />
         </td>
-        <td className="px-5 py-3 text-right">
+        <td className={`${FINANCE_TABLE_CELL} text-right`}>
           <div className="flex items-center justify-end gap-2">
             {shift.status === 'CLOSED' && (
               <button
                 type="button"
                 onClick={onReconcile}
-                className="inline-flex items-center gap-1 rounded-md border border-gray-300 px-2 py-1 text-xs font-semibold text-gray-700 transition-colors hover:bg-gray-100"
+                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-semibold text-foreground transition-colors hover:bg-muted"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Reconcile
@@ -746,7 +746,7 @@ function HistoryRow({
               type="button"
               onClick={onToggle}
               aria-label={expanded ? 'Hide Z-report' : 'Show Z-report'}
-              className="rounded-md p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
+              className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
             </button>
@@ -754,7 +754,7 @@ function HistoryRow({
         </td>
       </tr>
       {expanded && (
-        <tr className="border-b border-gray-100 bg-gray-50/60">
+        <tr className={`${FINANCE_TABLE_ROW} bg-muted/40`}>
           <td colSpan={9} className="px-5 py-4">
             <div className="grid grid-cols-2 gap-x-8 gap-y-2 text-[13px] md:grid-cols-4">
               <ZLine label="Opening float" value={rs(shift.openingFloat)} />
@@ -769,15 +769,15 @@ function HistoryRow({
                 value={shift.variance !== undefined ? rsSigned(shift.variance) : '—'}
                 accent={
                   (shift.variance ?? 0) === 0
-                    ? 'text-emerald-600'
+                    ? 'text-emerald-600 dark:text-emerald-400'
                     : (shift.variance ?? 0) > 0
-                      ? 'text-sky-600'
-                      : 'text-red-600'
+                      ? 'text-sky-600 dark:text-sky-400'
+                      : 'text-red-600 dark:text-red-400'
                 }
               />
             </div>
             {shift.closeNote && (
-              <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200">
+              <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-900">
                 <span className="font-bold">Close note: </span>
                 {shift.closeNote}
               </p>
@@ -791,9 +791,9 @@ function HistoryRow({
 
 function ZLine({ label, value, accent }: { label: string; value: string; accent?: string }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 border-b border-dashed border-gray-200 pb-1">
-      <span className="text-gray-500">{label}</span>
-      <span className={`font-semibold tabular-nums ${accent ?? 'text-gray-800'}`}>{value}</span>
+    <div className="flex items-baseline justify-between gap-3 border-b border-dashed border-border pb-1">
+      <span className="text-muted-foreground">{label}</span>
+      <span className={`text-right font-semibold tabular-nums ${accent ?? 'text-foreground'}`}>{value}</span>
     </div>
   );
 }
@@ -833,13 +833,13 @@ function ShiftWindowsCard({ defs }: { defs: ShiftDefinition[] }) {
     setShiftDefinitions((prev) => (prev.length > 1 ? prev.filter((d) => d.id !== id) : prev));
 
   return (
-    <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-5 py-3.5">
+    <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5 sm:px-5">
         <div className="flex items-center gap-2">
-          <SlidersHorizontal className="h-4 w-4 text-gray-400" />
+          <SlidersHorizontal className="h-4 w-4 text-muted-foreground" />
           <div>
-            <h2 className="text-sm font-bold text-gray-900">Shift windows</h2>
-            <p className="text-xs text-gray-400">
+            <h2 className="text-[13px] font-semibold text-foreground">Shift windows</h2>
+            <p className="text-[11px] text-muted-foreground">
               Set your own timings and add custom shifts — used to auto-pick the period when opening a shift.
             </p>
           </div>
@@ -847,14 +847,14 @@ function ShiftWindowsCard({ defs }: { defs: ShiftDefinition[] }) {
         <button
           type="button"
           onClick={addDef}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-800 transition-colors hover:bg-gray-50"
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-[13px] font-semibold text-foreground transition-colors hover:bg-muted"
         >
           <Plus className="h-4 w-4" />
           Add window
         </button>
       </div>
 
-      <ul className="divide-y divide-gray-50">
+      <ul className="divide-y divide-border">
         {defs.map((d) => {
           const isActive = d.id === activeId;
           const crosses = d.endMin <= d.startMin;
@@ -1670,11 +1670,11 @@ function MovementDialog({
                 type="button"
                 onClick={() => setType(t.key)}
                 className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left transition-colors ${
-                  type === t.key ? 'border-black bg-gray-50 ring-1 ring-black' : 'border-gray-200 hover:bg-gray-50'
+                  type === t.key ? 'border-foreground bg-muted ring-1 ring-foreground' : 'border-border hover:bg-muted'
                 }`}
               >
-                <span className="text-sm font-semibold text-gray-800">{t.label}</span>
-                <span className="text-[11px] text-gray-400">{t.hint}</span>
+                <span className="text-sm font-semibold text-foreground">{t.label}</span>
+                <span className="text-[11px] text-muted-foreground">{t.hint}</span>
               </button>
             ))}
           </div>
@@ -1770,14 +1770,14 @@ function CloseShiftDialog({
     >
       <div className="flex flex-col gap-3.5">
         {/* Z summary */}
-        <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-[13px]">
+        <div className="rounded-lg border border-border bg-muted/40 p-3 text-[13px]">
           <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
             <ZLine label={`Sales (${sales.orderCount} orders)`} value={rs(sales.gross)} />
             <ZLine label="Cash sales" value={rs(sales.cash)} />
             <ZLine label="Card sales" value={rs(sales.card)} />
             <ZLine label="Online / wallet" value={rs(sales.online)} />
             <ZLine label="Opening float" value={rs(shift.openingFloat)} />
-            <ZLine label="Expected cash" value={rs(expected)} accent="text-gray-900 font-bold" />
+            <ZLine label="Expected cash" value={rs(expected)} accent="text-foreground font-bold" />
           </div>
         </div>
 

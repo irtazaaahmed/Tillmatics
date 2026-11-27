@@ -11,10 +11,19 @@
 // that skips them hides the quiet weeks.
 
 import { useEffect, useMemo, useState } from 'react';
-import { Scale, TrendingUp, Wallet } from 'lucide-react';
-import { StatCard } from '@/components/reports/report-ui';
+import { ReceiptText, Scale, TrendingUp, Wallet } from 'lucide-react';
+import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import {
+  FINANCE_TABLE_CELL,
+  FINANCE_TABLE_ROW,
+  FinanceEmptyState,
+  FinanceMetric,
+  FinancePanel,
+  FinanceTable,
+  FinanceToolbar,
+} from '@/components/finance/finance-ui';
 import { FilterSelect, SearchInput } from '@/components/operations/operations-ui';
-import { LiveEmptyState } from '@/components/operations/live-orders';
+import { AXIS_TICK, ChartTooltip, TOOLTIP_CURSOR } from '@/components/reports/chart-ui';
 import { registerExportProvider } from '@/lib/csv-export';
 import { RANGE_OPTIONS, RANGES, type RangeId } from '@/lib/dashboard-filters';
 import { dayShort, pctChange } from '@/lib/expense-model';
@@ -25,7 +34,6 @@ import { useExpenses } from '@/lib/inventory-store';
 
 /** Column widths: each is the widest line its cell can hold. */
 const COL_W = [116, 88, 132, 116, 132, 124, 128, 128, 132];
-const TABLE_MIN_W = COL_W.reduce((a, b) => a + b, 0);
 
 export default function RevenueScreen({ range }: { range: RangeId }) {
   const orders = usePosOrders();
@@ -136,21 +144,51 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
     },
   ];
 
+  const chartRows = useMemo(() => [...rows].sort((a, b) => a.day.localeCompare(b.day)), [rows]);
+
   return (
-    <div className="flex h-full min-h-0 flex-col gap-5">
-      <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
+    <div className="flex h-full min-h-0 flex-col gap-4">
+      <div className="grid w-full shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {kpis.map((c) => (
-          <StatCard key={c.label} {...c} />
+          <FinanceMetric key={c.label} {...c} />
         ))}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+      <FinancePanel
+        title="Revenue trend"
+        subtitle="Daily gross sales against net after costs"
+        className="h-[228px] shrink-0"
+        action={
+          <div className="flex items-center gap-3 text-[10px] font-semibold text-muted-foreground">
+            <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-foreground" />Gross</span>
+            <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 bg-red-500" />Net</span>
+          </div>
+        }
+      >
+        <div className="relative h-[172px] w-full text-black dark:text-white">
+          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+            <ComposedChart data={chartRows} margin={{ top: 12, right: 12, left: 12, bottom: 0 }} barCategoryGap="18%">
+              <CartesianGrid strokeDasharray="3 5" stroke="currentColor" className="text-gray-100 dark:text-neutral-800" vertical={false} />
+              <XAxis dataKey="day" tick={{ ...AXIS_TICK, fill: 'currentColor' }} tickLine={false} axisLine={false} dy={8} minTickGap={24} tickFormatter={(day: string) => dayShort(day)} />
+              <YAxis hide width={0} domain={[0, 'auto']} />
+              <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} label={p.label ? dayShort(String(p.label)) : p.label} nameMap={{ gross: 'Gross sales', net: 'Net after costs' }} valueMap={{ gross: formatMoney, net: formatMoney }} />} />
+              <Bar dataKey="gross" fill="currentColor" radius={[4, 4, 0, 0]} maxBarSize={30} />
+              <Line type="monotone" dataKey="net" stroke="#dc2626" strokeWidth={2} dot={chartRows.length === 1 ? { r: 3 } : false} activeDot={{ r: 4 }} />
+            </ComposedChart>
+          </ResponsiveContainer>
+          {totals.gross === 0 && totals.collected === 0 && (
+            <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11px] text-muted-foreground">No sales recorded in this period</p>
+          )}
+        </div>
+      </FinancePanel>
+
+      <FinanceToolbar>
         <SearchInput
           value={query}
           onChange={setQuery}
           placeholder="Search a day…"
           className="min-w-[200px] flex-1"
-          inputClassName="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          inputClassName="w-full rounded-lg border border-border bg-background py-2.5 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
         />
         <FilterSelect
           label="Order"
@@ -163,88 +201,71 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
             { value: 'asc', label: 'Oldest day first' },
           ]}
         />
-      </div>
+      </FinanceToolbar>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-          <table
-            className={`w-full border-collapse text-[12px]${listed.length === 0 ? ' h-full' : ''}`}
-            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
-          >
-            <colgroup>
-              {COL_W.map((w, i) => (
-                <col key={i} style={{ width: `${w}px` }} />
-              ))}
-            </colgroup>
-            <thead className="sticky top-0 z-10">
-              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-center text-white/90 shadow-sm">
-                <th className="whitespace-nowrap px-3 py-3 text-left text-[12px] font-normal">Day</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Tickets</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Gross</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Discounts</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Collected</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">On account</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Expenses</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Payroll</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Net</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
+      <FinancePanel className="min-h-[280px] flex-1" bodyClassName="overflow-hidden">
+        <FinanceTable
+          columns={[
+            { label: 'Day', width: COL_W[0], align: 'left' },
+            { label: 'Tickets', width: COL_W[1], align: 'center' },
+            { label: 'Gross', width: COL_W[2], align: 'right' },
+            { label: 'Discounts', width: COL_W[3], align: 'right' },
+            { label: 'Collected', width: COL_W[4], align: 'right' },
+            { label: 'On account', width: COL_W[5], align: 'right' },
+            { label: 'Expenses', width: COL_W[6], align: 'right' },
+            { label: 'Payroll', width: COL_W[7], align: 'right' },
+            { label: 'Net', width: COL_W[8], align: 'right' },
+          ]}
+          caption="Daily revenue ledger for the selected period"
+          ariaLabel="Daily revenue ledger"
+          empty={listed.length === 0}
+          className="h-full"
+        >
+          <tbody>
               {listed.length === 0 ? (
                 <tr>
                   <td colSpan={COL_W.length} className="align-middle">
-                    <LiveEmptyState
-                      filtered={isFiltered}
-                      title="Nothing sold in this period"
-                      filteredTitle="No day matches your search"
-                      body={
-                        <>
-                          Every day the till takes an order lands here, including days that took none.
-                          <br />
-                          Widen the period in the banner, or clear the search.
-                        </>
-                      }
+                    <FinanceEmptyState
+                      icon={ReceiptText}
+                      title={isFiltered ? 'No day matches your search' : 'Nothing sold in this period'}
+                      description={isFiltered ? 'Try a different date or clear the search to see the full period.' : 'Every day the till takes an order lands here, including days that took none. Widen the period in the banner to see more history.'}
+                      action={isFiltered ? <button type="button" onClick={() => setQuery('')} className="rounded-lg bg-foreground px-4 py-2 text-xs font-semibold text-background transition-opacity hover:opacity-90">Clear search</button> : undefined}
                     />
                   </td>
                 </tr>
               ) : (
                 listed.map((r) => (
-                  <tr key={r.day} className="group text-center transition-colors hover:bg-gray-50">
-                    <td className="px-3 py-1.5 text-left align-middle">
-                      <p className="whitespace-nowrap text-[12px] text-gray-900">{dayShort(r.day)}</p>
-                      <p className="text-[11px] leading-tight text-gray-400">{r.day}</p>
+                  <tr key={r.day} className={`${FINANCE_TABLE_ROW} text-center even:bg-muted/30`}>
+                    <td className={`${FINANCE_TABLE_CELL} text-left`}>
+                      <p className="whitespace-nowrap text-[12px] font-medium text-foreground">{dayShort(r.day)}</p>
+                      <p className="text-[10px] leading-tight text-muted-foreground">{r.day}</p>
                     </td>
-                    <td className="px-3 py-1.5 align-middle tabular-nums text-gray-900">{r.tickets}</td>
-                    <td className="px-3 py-1.5 align-middle tabular-nums text-gray-900">{formatMoney(r.gross)}</td>
-                    <td className="px-3 py-1.5 align-middle tabular-nums text-gray-500">
+                    <td className={`${FINANCE_TABLE_CELL} tabular-nums text-foreground`}>{r.tickets}</td>
+                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums font-medium text-foreground`}>{formatMoney(r.gross)}</td>
+                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-muted-foreground`}>
                       {r.discounts ? `−${formatMoney(r.discounts)}` : '—'}
                     </td>
-                    <td className="px-3 py-1.5 align-middle tabular-nums text-gray-900">{formatMoney(r.collected)}</td>
-                    <td className="px-3 py-1.5 align-middle tabular-nums text-amber-700">
+                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>{formatMoney(r.collected)}</td>
+                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums ${r.onAccount ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground'}`}>
                       {r.onAccount ? formatMoney(r.onAccount) : '—'}
                     </td>
-                    <td className="px-3 py-1.5 align-middle tabular-nums text-gray-700">
+                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-muted-foreground`}>
                       {r.expenses ? formatMoney(r.expenses) : '—'}
                     </td>
-                    <td className="px-3 py-1.5 align-middle tabular-nums text-gray-500">
+                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-muted-foreground`}>
                       {r.payroll ? formatMoney(r.payroll) : '—'}
                     </td>
-                    <td
-                      className={`px-3 py-1.5 align-middle tabular-nums font-semibold ${
-                        r.net < 0 ? 'text-red-600' : 'text-gray-900'
-                      }`}
-                    >
+                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums font-semibold ${r.net < 0 ? 'text-red-600 dark:text-red-400' : 'text-foreground'}`}>
                       {formatMoney(r.net)}
                     </td>
                   </tr>
                 ))
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+          </tbody>
+        </FinanceTable>
+      </FinancePanel>
 
-      <p className="shrink-0 text-[11px] text-gray-400">
+      <p className="shrink-0 text-[10px] text-muted-foreground">
         {rows.length} days in the window · quiet days stay listed · cancelled tickets excluded
       </p>
     </div>
