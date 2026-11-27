@@ -813,6 +813,65 @@ export function setSegmentsList(updater: (prev: Segment[]) => Segment[]) {
   emit();
 }
 
+/* ---------------------------- Segment membership -------------------------- */
+
+// A new, additive read-side helper for screens OUTSIDE the CRM module (Marketing ▸
+// Campaigns) that must bind an audience to a real segment instead of a stored
+// count. It mirrors the CRM Segments tab's own matcher exactly — type-tagged
+// segments read `customer.segment` as the store assigns it, rule segments match
+// every rule — and changes nothing about existing behaviour.
+
+const typeMatches = (field: number, operator: SegmentRule['operator'], num: number): boolean => {
+  if (operator === '>') return field > num;
+  if (operator === '<') return field < num;
+  if (operator === '>=') return field >= num;
+  if (operator === '<=') return field <= num;
+  if (operator === '==') return field === num;
+  return false;
+};
+
+/** Days since the customer last ordered; null when no order is recorded — same
+ *  reading the CRM Segments tab applies to a `lastOrderDate` rule. */
+function daysSinceLastOrder(c: Customer, now: Date): number | null {
+  if (!c.lastOrderDate || c.lastOrderDate === 'Never') return null;
+  const then = new Date(c.lastOrderDate).getTime();
+  if (Number.isNaN(then)) return null;
+  return Math.round((now.getTime() - then) / 86_400_000);
+}
+
+function matchesSegmentRule(c: Customer, rule: SegmentRule, now: Date): boolean {
+  const v = rule.value;
+  switch (rule.field) {
+    case 'totalSpent':
+    case 'totalOrders':
+    case 'averageOrderValue':
+    case 'loyaltyPoints':
+      return typeMatches((c[rule.field] as number) ?? 0, rule.operator, Number(v));
+    case 'lastOrderDate': {
+      const days = daysSinceLastOrder(c, now);
+      return days === null ? false : typeMatches(days, rule.operator, Number(v));
+    }
+    case 'city':
+      return rule.operator === '==' ? c.city === v : String(c.city).toLowerCase().includes(String(v).toLowerCase());
+    case 'tags':
+      return c.tags.some((t) => t.toLowerCase() === String(v).toLowerCase());
+    default:
+      return false;
+  }
+}
+
+/**
+ * A segment's real members, live from the customer rows: the customers the store
+ * tags with the segment's type for the five auto segments, otherwise everyone who
+ * satisfies every rule. Never the stored `customerCount`, which is a snapshot.
+ */
+export function segmentMembers(seg: Segment, customers: Customer[], now: Date = new Date()): Customer[] {
+  const own: SegmentType[] = ['VIP', 'Regular', 'New', 'At Risk', 'Lost'];
+  if (own.includes(seg.type as SegmentType)) return customers.filter((c) => c.segment === seg.type);
+  if (seg.rules.length > 0) return customers.filter((c) => seg.rules.every((r) => matchesSegmentRule(c, r, now)));
+  return [];
+}
+
 /* --------------------------- FIFO credit allocation ------------------------- */
 
 /** Minimal order shape the FIFO walker needs. PosOrder from pos-store satisfies

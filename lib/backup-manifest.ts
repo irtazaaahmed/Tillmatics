@@ -163,6 +163,14 @@ export const DOMAINS: Domain[] = [
       { key: 'rms:catering', label: 'Catering orders and packages' },
     ],
   },
+  {
+    id: 'marketing',
+    label: 'Marketing',
+    keys: [
+      { key: 'rms:campaigns', label: 'Campaign register' },
+      { key: 'rms:commissions', label: 'Commission rules' },
+    ],
+  },
 ];
 
 export const ALL_KEYS: string[] = DOMAINS.flatMap((d) => d.keys.map((k) => k.key));
@@ -278,6 +286,16 @@ export const MODULES: ModuleGroup[] = [
       { id: 'customers', label: 'Customers', keys: ['bistro_crm_state_v1', 'bistro_crm_seed'] },
       { id: 'credit-ledger', label: 'Credit Ledger', derived: 'Held inside the CRM store below.' },
       { id: 'gift-cards', label: 'Gift Cards', keys: ['pos:gift-cards'] },
+    ],
+  },
+  {
+    id: 'marketing',
+    label: 'Marketing',
+    children: [
+      { id: 'campaigns', label: 'Campaigns', keys: ['rms:campaigns'] },
+      { id: 'offers', label: 'Deals', derived: 'Reads the live pos:deals list; owns nothing.' },
+      { id: 'channels', label: 'Channels', derived: 'Derived from orderType on pos:orders; owns nothing.' },
+      { id: 'commissions', label: 'Commissions', keys: ['rms:commissions'] },
     ],
   },
   {

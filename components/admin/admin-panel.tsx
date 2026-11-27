@@ -167,6 +167,10 @@ const FixedAssetsScreen = dynamic(() => import('@/components/accounting/fixed-as
 const WaitlistScreen = dynamic(() => import('@/components/foh/waitlist-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const FloorPlanScreen = dynamic(() => import('@/components/foh/floor-plan'), { ssr: false, loading: () => <TableSkeleton /> });
 const CateringScreen = dynamic(() => import('@/components/foh/catering-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const CampaignsScreen = dynamic(() => import('@/components/marketing/campaigns-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const OffersScreen = dynamic(() => import('@/components/marketing/offers-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ChannelsScreen = dynamic(() => import('@/components/marketing/channels-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const CommissionsScreen = dynamic(() => import('@/components/marketing/commissions-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -1032,6 +1036,14 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <FloorPlanScreen />
           ) : activeTab === 'catering' ? (
             <CateringScreen />
+          ) : activeTab === 'campaigns' ? (
+            <CampaignsScreen />
+          ) : activeTab === 'offers' ? (
+            <OffersScreen />
+          ) : activeTab === 'channels' ? (
+            <ChannelsScreen />
+          ) : activeTab === 'commissions' ? (
+            <CommissionsScreen />
           ) : activeTab === 'stock-levels' ? (
             <StockLevels range={range} />
           ) : activeTab === 'stock-movements' ? (
