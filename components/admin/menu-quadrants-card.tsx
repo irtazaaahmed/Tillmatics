@@ -67,7 +67,7 @@ function DotTip({ active, payload }: { active?: boolean; payload?: { payload?: M
   );
 }
 
-export default function MenuQuadrantsCard({ range }: { range: RangeId }) {
+export default function MenuQuadrantsCard({ range, className = 'col-span-12 xl:col-span-4' }: { range: RangeId; className?: string }) {
   const orders = usePosOrders();
   const products = usePosCatalogProducts();
   const recipes = useRecipes();
@@ -118,7 +118,7 @@ export default function MenuQuadrantsCard({ range }: { range: RangeId }) {
   const rangeLabel = RANGES.find((r) => r.id === range)?.label ?? '';
 
   return (
-    <Card className="col-span-2 h-[300.7px] gap-0 pt-0 pb-0 md:col-span-4 xl:col-span-8">
+    <Card className={`h-[300.7px] gap-0 pt-0 pb-0 ${className}`}>
       <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
         <div className="grid gap-1.5">
           <CardTitle className="text-[13px] font-semibold text-black dark:text-white">

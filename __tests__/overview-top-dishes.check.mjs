@@ -2,21 +2,32 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
 const pin = process.env.POS_TEST_ADMIN_PIN;
-assert.match(pin ?? '', /^\d{6}$/);
+assert.match(pin ?? '', /^\d{6}$/, 'Set POS_TEST_ADMIN_PIN to the local Admin PIN before running this browser check.');
 const browser = await chromium.launch({ headless: true });
 const errors = [];
+
 async function open(empty = false) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   await context.addInitScript(empty => {
     const names = ['Chicken Tikka', 'Zinger Burger', 'Nuggets', 'Regular Fries', 'Creamy Pasta', 'Kabab Roll'];
-    const line = (name, total = 100) => ({ id: name, name, productName: name, price: 100, quantity: total / 100, total });
+    let seq = 0;
+    const line = (name, total = 100, variant) => ({
+      id: `line-${(seq += 1)}`, name: variant ? `${name} ${variant}` : name, productName: name,
+      variant, price: 100, quantity: total / 100, total,
+    });
     const base = { timestamp: '11/11/2026', subtotal: 100, total: 100, cash: 100, online: 0, card: 0, credit: 0, change: 0, status: 'PAID', paymentMethod: 'cash', orderType: 'dine-in' };
-    const orders = empty ? [] : Array.from({ length: 6 }, (_, i) => ({ ...base, id: `dish-${i}`, orderNumber: i + 1, tokenNumber: i + 1, createdAt: Date.parse('2026-11-11T12:00:00Z'), items: names.slice(0, 6 - i).map(name => line(name)) }));
+    const at = (iso) => Date.parse(iso);
+    const orders = empty ? [] : Array.from({ length: 6 }, (_, i) => ({ ...base, id: `dish-${i}`, orderNumber: i + 1, tokenNumber: i + 1, createdAt: at('2026-11-11T12:00:00Z'), items: names.slice(0, 6 - i).map(name => line(name)) }));
     if (!empty) {
-      orders[0].items.push({ ...line(names[0], 200), name: 'Chicken Tikka Large', variant: 'Large' });
-      orders.push({ ...base, id: 'cancelled', createdAt: Date.parse('2026-11-11T12:00:00Z'), status: 'CANCELLED', items: [line('Cancelled dish', 9000)] });
-      orders.push({ ...base, id: 'older', createdAt: Date.parse('2026-10-25T12:00:00Z'), items: [line('Older dish', 300)] });
-      orders.push({ ...base, id: 'outside', createdAt: Date.parse('2026-08-01T12:00:00Z'), items: [line('Outside dish', 300)] });
+      // One ticket, three ways the same dish can be written: folded under one name, counted once.
+      orders[0].items.push(line('Chicken Tikka', 200, 'Large'));
+      orders[0].items.push(line('Regular Fries', 100, 'Large'), line('Regular Fries', 100, 'Small'));
+      orders.push({ ...base, id: 'cancelled', createdAt: at('2026-11-11T12:00:00Z'), status: 'CANCELLED', items: [line('Cancelled dish', 9000)] });
+      // Two tickets on 25 Oct: inside the 30-day window, outside the 7-day one, and tied with
+      // Creamy Pasta on tickets so only revenue separates them.
+      orders.push({ ...base, id: 'older', createdAt: at('2026-10-25T12:00:00Z'), items: [line('Older dish', 300)] });
+      orders.push({ ...base, id: 'older-2', createdAt: at('2026-10-25T13:00:00Z'), items: [line('Older dish', 300)] });
+      orders.push({ ...base, id: 'outside', createdAt: at('2026-08-01T12:00:00Z'), items: [line('Outside dish', 300)] });
     }
     localStorage.setItem('pos:orders', JSON.stringify(orders));
   }, empty);
@@ -29,68 +40,93 @@ async function open(empty = false) {
   await page.waitForTimeout(1200);
   for (let i = 0; i < pin.length; i++) await page.locator('input[maxlength="1"]').nth(i).fill(pin[i]);
   await page.waitForTimeout(6000);
-  const card = page.locator('[data-slot="card"]').filter({ hasText: 'Top Selling Dishes' });
+  const card = page.locator('[data-overview-grid="menu"] > [data-slot="card"]').filter({ hasText: 'Top Selling Dishes' }).first();
   await card.waitFor({ timeout: 30000 });
   return { context, page, card };
 }
-async function cardHeights(card) {
-  return card.evaluate(el => Array.from(el.parentElement.children, child => child.getBoundingClientRect().height));
+
+async function rows(card) {
+  return card.evaluate(el => Array.from(el.querySelectorAll('li'), (li) => {
+    const spans = Array.from(li.querySelectorAll('span'));
+    const paras = Array.from(li.querySelectorAll('p'));
+    return { rank: spans[0]?.textContent, name: paras[0]?.textContent, sub: paras[1]?.textContent, tickets: spans[1]?.textContent, money: spans[2]?.textContent };
+  }));
 }
+
+/** The board's tiered row keeps its cards level; this is the parity contract the flat board used to
+ *  assert against a sibling tile, retargeted to the three cards that now share the menu row. */
+const tierHeights = (card) => card.evaluate(el => Array.from(el.parentElement.children, child => Math.round(child.getBoundingClientRect().height)));
+const period = async (view, label) => {
+  await view.page.locator('[aria-label="Filter by period"]').click();
+  await view.page.getByRole('option', { name: label, exact: true }).click();
+  await view.page.waitForTimeout(1500);
+};
 
 try {
   const full = await open();
-  await full.page.locator('[aria-label="Filter by period"]').click();
-  await full.page.getByRole('option', { name: 'Last 7 Days', exact: true }).click();
-  await full.page.waitForTimeout(1500);
-  const populatedHeights = await cardHeights(full.card);
-  assert.deepEqual(populatedHeights.slice(0, 8), Array(8).fill(110));
-  assert.equal(populatedHeights.at(-1), 242);
-  assert.equal(await full.card.locator('li').count(), 5);
-  assert.deepEqual(await full.card.locator('li p:first-child').allTextContents(), ['Chicken Tikka', 'Zinger Burger', 'Nuggets', 'Regular Fries', 'Creamy Pasta']);
-  assert.deepEqual(await full.card.locator('li p:last-child').allTextContents(), ['6 Orders', '5 Orders', '4 Orders', '3 Orders', '2 Orders']);
-  assert.deepEqual(await full.card.locator('li > span:last-child').allTextContents(), ['Rs 800', 'Rs 500', 'Rs 400', 'Rs 300', 'Rs 200']);
-  assert.equal(await full.card.locator('img').count(), 5);
-  assert.ok(await full.card.locator('img').evaluateAll(images => images.every(img => img.complete && img.naturalWidth > 0)));
+  await period(full, 'Last 7 Days');
+
+  const heights = await tierHeights(full.card);
+  assert.equal(heights.length, 3, 'the menu tier is the dishes, the insights and the quadrants');
+  assert.ok(Math.max(...heights) - Math.min(...heights) < 1, `menu cards are level (${heights.join('/')})`);
+
+  const week = await rows(full.card);
+  assert.deepEqual(week.map(r => r.rank), ['1', '2', '3', '4', '5'], 'the rank column is the render order');
+  assert.deepEqual(week.map(r => r.name), ['Chicken Tikka', 'Zinger Burger', 'Nuggets', 'Regular Fries', 'Creamy Pasta']);
+  assert.ok(!week.some(r => r.name.includes('Large')), 'a variant is not its own dish');
+  assert.deepEqual(week.map(r => r.tickets), ['6 Orders', '5 Orders', '4 Orders', '3 Orders', '2 Orders']);
+  assert.deepEqual(week.map(r => r.money), ['Rs 800', 'Rs 500', 'Rs 400', 'Rs 500', 'Rs 200']);
+  // Five lines of Fries on three tickets: the count is "how many tables ordered it", the money is
+  // every line's total. Both are true of the same rows, which is the whole point of the card.
+  assert.equal(week[3].tickets, '3 Orders', 'five lines across three tickets is still three orders');
+  assert.equal(week[3].sub, 'Large · Small', 'a dish with two sizes names both');
+  assert.equal(week[0].sub, undefined, 'a single size needs no sub-line');
+
+  assert.equal(await full.card.locator('img').count(), 0, 'no photography the item record does not carry');
+  assert.ok(!(await full.card.innerText()).includes('Cancelled dish'), 'a cancelled ticket never sells a dish');
+  assert.ok(!(await full.card.innerText()).includes('Outside dish'), 'a ticket outside the window stays out');
+  assert.ok(!(await full.card.innerText()).includes('Older dish'), 'the 7-day window has not reached 25 Oct');
+
   const geometry = await full.card.evaluate(el => {
-    const channels = Array.from(el.parentElement.children).find(e => e.classList.contains('grid-cols-3'));
-    const a = el.getBoundingClientRect(), b = channels.getBoundingClientRect();
-    return { x: a.x, width: a.width, top: a.top, channelX: b.x, channelWidth: b.width, channelBottom: b.bottom };
+    const insights = Array.from(el.parentElement.children).find(e => e.textContent.includes('Business Insights'));
+    const a = el.getBoundingClientRect(), b = insights.getBoundingClientRect();
+    return { x: a.x, width: a.width, insightsX: b.x, top: a.top };
   });
-  assert.ok(Math.abs(geometry.x - geometry.channelX) < 0.1);
-  assert.ok(Math.abs(geometry.width - geometry.channelWidth) < 0.1);
-  assert.ok(geometry.top > geometry.channelBottom);
+  assert.ok(geometry.x < geometry.insightsX, 'the dishes read before the insights');
+  assert.ok(geometry.width > 200, 'and get a real column, not a sliver');
   if (process.env.POS_TEST_SCREENSHOT) await full.card.screenshot({ path: process.env.POS_TEST_SCREENSHOT });
-  await full.card.getByRole('button', { name: 'View All' }).click();
-  assert.equal(await full.card.locator('li').count(), 6);
-  assert.equal(await full.card.locator('li').last().locator('p:last-child').textContent(), '1 Order');
-  await full.card.getByRole('button', { name: 'Show Less' }).click();
-  assert.equal(await full.card.locator('li').count(), 5);
-  await full.page.locator('[aria-label="Filter by period"]').click();
-  await full.page.getByRole('option', { name: 'Last 30 Days', exact: true }).click();
-  await full.page.waitForTimeout(1200);
-  await full.card.getByRole('button', { name: 'View All' }).click();
-  assert.equal(await full.card.locator('li').count(), 7);
-  assert.deepEqual(await cardHeights(full.card), populatedHeights);
-  assert.ok(await full.card.locator('[data-slot="card-content"]').evaluate(el => el.scrollHeight > el.clientHeight));
-  assert.ok((await full.card.textContent()).includes('Older dish'));
-  assert.ok(!(await full.card.textContent()).includes('Cancelled dish'));
-  assert.ok(!(await full.card.textContent()).includes('Outside dish'));
+
+  await full.page.evaluate(() => {
+    window.__nav = [];
+    window.addEventListener('pos:navigate', (event) => window.__nav.push(event.detail));
+  });
+  await full.card.getByRole('button', { name: 'Menu engineering' }).click();
+  assert.deepEqual(await full.page.evaluate(() => window.__nav), [{ tab: 'menu-engineering' }], 'the card hands the write to the tab it links');
+
+  const wide = await open();
+  await period(wide, 'Last 30 Days');
+  const month = await rows(wide.card);
+  assert.equal(month.length, 5, 'the card stays a top five, whatever the window');
+  assert.ok(month.some(r => r.name === 'Older dish'), 'a dish inside the wider window joins the ranking');
+  assert.deepEqual(month.slice(0, 3).map(r => r.name), week.slice(0, 3).map(r => r.name), 'the leaders do not reshuffle');
+  assert.ok(!(await wide.card.innerText()).includes('Cancelled dish'));
+  assert.ok(!(await wide.card.innerText()).includes('Outside dish'), '1 Aug is older than every range the filter offers');
+
   for (const width of [768, 390]) {
-    await full.page.setViewportSize({ width, height: 1000 });
-    await full.page.waitForTimeout(700);
-    assert.ok(await full.card.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
+    await wide.page.setViewportSize({ width, height: 1000 });
+    await wide.page.waitForTimeout(700);
+    assert.ok(await wide.card.evaluate(el => el.getBoundingClientRect().right <= innerWidth + 0.5), `no overflow at ${width}px`);
   }
-  await full.context.close();
+  await wide.context.close();
+
   const empty = await open(true);
-  assert.deepEqual(await cardHeights(empty.card), populatedHeights);
   assert.equal(await empty.card.locator('li').count(), 0);
-  assert.ok((await empty.card.textContent()).includes('No dishes ordered in this period'));
-  await empty.card.getByRole('button', { name: 'View All' }).click();
-  assert.equal(await empty.card.locator('li').count(), 0);
+  assert.ok((await empty.card.innerText()).includes('No dishes ordered in this period'));
+  assert.ok((await empty.card.innerText()).includes('Ranked by tickets'), 'an empty card still says how it would rank');
+  assert.deepEqual(await tierHeights(empty.card), heights, 'the empty card keeps its row height');
   await empty.context.close();
   assert.deepEqual(errors, []);
-  console.log('Top dishes: ranking, distinct tickets, variant grouping, line totals, photos, expansion, periods, cancellation, empty state and responsive placement passed.');
-  console.log(geometry);
+  console.log('Top dishes: ranking by tickets, variant folding, line totals, window exclusion, cancellation, deep link, empty state and responsive placement passed.');
 } finally {
   await browser.close();
 }

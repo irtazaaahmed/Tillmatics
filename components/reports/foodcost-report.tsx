@@ -35,7 +35,7 @@ import {
   useWastage,
 } from '@/lib/inventory-store';
 import { MENU_COST_NOTE, computeMenuEngineering } from '@/lib/menu-engineering';
-import { changeVs, foodCostSplit, movementRows, wastageSummary } from '@/lib/report-queries';
+import { bucketForLine, changeVs, foodCostSplit, movementRows, normLineName, wastageSummary, type LineBucket } from '@/lib/report-queries';
 import { windowDays } from '@/lib/finance-rollup';
 import { cn } from '@/lib/utils';
 import {
@@ -81,30 +81,6 @@ function dayLabel(iso: string): string {
 
 const money = (n: number) => (n ? currency(n) : <span className="text-gray-300">—</span>);
 
-const norm = (s: string) => (s ?? '').trim().toLowerCase();
-
-/**
- * Replicates the stock-deduction resolution the till performs
- * (`applySaleDeduction` in lib/inventory-store): a line books a draw when a
- * recipe matches `productName ?? name` (then bare `name`) at its variant, or a
- * same-named Purchasable stock item exists. Deal lines deduct per component —
- * they are counted, never silently folded into either side.
- */
-type LineBucket = 'mapped' | 'unmapped' | 'deal';
-
-function bucketForLine(
-  line: { name?: string; productName?: string; variant?: string; dealItems?: string[]; dealComponents?: unknown[] },
-  recipes: Parameters<typeof recipeFor>[0],
-  purchasableNames: Set<string>,
-): LineBucket {
-  if ((line.dealComponents?.length ?? 0) > 0 || (line.dealItems?.length ?? 0) > 0) return 'deal';
-  const keys = [line.productName ?? line.name ?? '', line.name ?? ''].map(norm).filter(Boolean);
-  for (const key of keys) {
-    if (recipeFor(recipes, key, line.variant) || purchasableNames.has(key)) return 'mapped';
-  }
-  return 'unmapped';
-}
-
 export default function FoodCostReport({ period = '7d' }: { period?: PeriodId }) {
   const [range, setRange] = useState<PeriodId>(period);
   const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
@@ -131,8 +107,15 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
   }, [live, prevDays]);
 
   const purchasableNames = useMemo(
-    () => new Set(items.filter((i) => i.itemType === 'Purchasable').map((i) => norm(i.name))),
+    () => new Set(items.filter((i) => i.itemType === 'Purchasable').map((i) => normLineName(i.name))),
     [items],
+  );
+
+  /** The recipe/stock test `bucketForLine` needs, handed over as a predicate so the
+   *  rule itself stays in `lib/report-queries` where the Overview reads it too. */
+  const isMappedLine = useMemo(
+    () => (key: string, variant?: string) => Boolean(recipeFor(recipes, key, variant)) || purchasableNames.has(key),
+    [recipes, purchasableNames],
   );
 
   /* ---- coverage split: every sold line bucketed by whether a draw books ---- */
@@ -141,13 +124,13 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
     () =>
       windowOrders
         .flatMap((o) => o.items ?? [])
-        .filter((l) => norm(l.name))
+        .filter((l) => normLineName(l.name))
         .map((l) => ({
           revenue: l.total ?? (l.price || 0) * (l.quantity || 0),
           units: l.quantity || 0,
-          bucket: bucketForLine(l, recipes, purchasableNames) as LineBucket,
+          bucket: bucketForLine(l, isMappedLine),
         })),
-    [windowOrders, recipes, purchasableNames],
+    [windowOrders, isMappedLine],
   );
 
   /* ---- the ledger: what stock actually moved, at booked cost ---- */
@@ -178,16 +161,16 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
     const map = new Map<string, Set<LineBucket>>();
     for (const o of windowOrders) {
       for (const l of o.items ?? []) {
-        const name = norm(l.name ?? '');
+        const name = normLineName(l.name ?? '');
         if (!name) continue;
-        const key = `${name}|${norm(l.variant ?? '')}`;
+        const key = `${name}|${normLineName(l.variant ?? '')}`;
         const set = map.get(key) ?? new Set<LineBucket>();
-        set.add(bucketForLine(l, recipes, purchasableNames));
+        set.add(bucketForLine(l, isMappedLine));
         map.set(key, set);
       }
     }
     return map;
-  }, [windowOrders, recipes, purchasableNames]);
+  }, [windowOrders, isMappedLine]);
 
   const pctText = splitWithCost.pct === null ? null : `${Math.round(splitWithCost.pct * 10) / 10}%`;
   const unmappedShare = splitWithCost.totalRevenue

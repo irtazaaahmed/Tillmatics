@@ -301,6 +301,41 @@ export interface FoodCostLineLike {
   bucket: 'mapped' | 'unmapped' | 'deal';
 }
 
+/**
+ * The single owner of "does this sold line book a stock draw", lifted out of the
+ * Food Cost screen so the Overview and that report cannot drift apart. It
+ * replicates the resolution the till performs (`applySaleDeduction` in
+ * `lib/inventory-store`): a line is mapped when a recipe matches
+ * `productName ?? name` (then bare `name`) at its variant, or a same-named
+ * Purchasable stock item exists. The caller injects that test — this module
+ * imports no store, so recipes and stock items arrive as a predicate.
+ * Deal lines deduct per component, so they are counted as neither side.
+ */
+export type LineBucket = 'mapped' | 'unmapped' | 'deal';
+
+export interface BucketLineLike {
+  name?: string;
+  productName?: string;
+  variant?: string;
+  dealItems?: string[];
+  dealComponents?: unknown[];
+}
+
+/** Fold a display name the way a record stores it: trimmed, lowercased. */
+export const normLineName = (raw: string | null | undefined): string => (raw ?? '').trim().toLowerCase();
+
+export function bucketForLine(
+  line: BucketLineLike,
+  isMapped: (key: string, variant?: string) => boolean,
+): LineBucket {
+  if ((line.dealComponents?.length ?? 0) > 0 || (line.dealItems?.length ?? 0) > 0) return 'deal';
+  const keys = [line.productName ?? line.name ?? '', line.name ?? ''].map(normLineName).filter(Boolean);
+  for (const key of keys) {
+    if (isMapped(key, line.variant)) return 'mapped';
+  }
+  return 'unmapped';
+}
+
 export interface FoodCostSplitResult {
   mappedRevenue: number;
   unmappedRevenue: number;

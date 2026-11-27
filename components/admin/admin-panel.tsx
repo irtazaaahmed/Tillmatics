@@ -86,7 +86,7 @@ import { FloatingSelect } from '@/components/cashier/floating-select';
  * needed until its tab is opened. Imported statically they all landed in one
  * 863 KB chunk that downloaded in full on every login.
  */
-const OverviewDashboard = dynamic(() => import('@/components/admin/overview-dashboard'), { ssr: false, loading: () => <TableSkeleton /> });
+const OverviewDashboard = dynamic(() => import('@/components/admin/overview'), { ssr: false, loading: () => <TableSkeleton /> });
 const CashierScreen = dynamic(() => import('@/components/cashier/cashier-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const LiveOrders = dynamic(() => import('@/components/operations/live-orders'), { ssr: false, loading: () => <TableSkeleton /> });
 const HeldOrders = dynamic(() => import('@/components/operations/held-orders'), { ssr: false, loading: () => <TableSkeleton /> });

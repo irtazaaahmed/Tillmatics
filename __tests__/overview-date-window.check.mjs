@@ -45,6 +45,21 @@ async function openOverview(historyDays, now = '2026-11-11T12:00:00Z', unit = 10
   return { context, page, chart };
 }
 
+/** The eight tiles, read by their own label so a reorder inside the strip fails loudly instead of
+ *  silently comparing the wrong column. Inside a StatCard the label is the `p` in the header row,
+ *  then the value and the caption are its two direct `p` children; a linked tile is the same card
+ *  one level deeper, inside the button that raises `pos:navigate`. */
+async function kpis(page) {
+  return page.locator('[data-overview="money-strip"]').evaluate(el => Object.fromEntries(
+    Array.from(el.children, (tile) => {
+      const card = tile.matches('div') ? tile : tile.querySelector(':scope > div');
+      const label = card.querySelector(':scope > div > p').textContent;
+      const [value, hint] = Array.from(card.querySelectorAll(':scope > p'));
+      return [label, { value: value.textContent, hint: hint?.textContent, delta: card.querySelector(':scope > div > span')?.textContent }];
+    }),
+  ));
+}
+
 async function checkPeriod(view, label, count, dates, sales) {
   const { page, chart } = view;
   await page.locator('[aria-label="Filter by period"]').click();
@@ -66,19 +81,30 @@ async function checkPeriod(view, label, count, dates, sales) {
     assert.match(tick.text, /^\d{2}$/, label);
     assert.ok(axis.points.some(x => Math.abs(x - tick.x) < 0.1), `${label}: label must align with a data point`);
   }
-  const stats = await chart.evaluate(el => Array.from(el.parentElement.children).slice(0, 8).map(card => ({ value: card.querySelector(':scope > p')?.textContent, delta: card.querySelector(':scope > div > span')?.textContent })));
-  assert.equal(stats[0].value, sales, label);
-  assert.equal(stats[1].value, String(count), label);
-  assert.equal(stats[3].value, ({ 1: 'Rs 100', 7: 'Rs 700', 14: 'Rs 1.4K', 30: 'Rs 3K', 60: 'Rs 6K', 90: 'Rs 9K' })[count], label);
-  const salesHint = await chart.evaluate(el => el.parentElement.children[0].querySelectorAll(':scope > p')[1].textContent);
-  assert.equal(salesHint, `${label.replace(/^Last /, '')} · less Rs 0`);
-  assert.deepEqual(await page.locator('div.grid.grid-cols-3.self-start > [data-slot="card"] > span.tabular-nums').allTextContents(), [String(count).padStart(2, '0'), '00', '00']);
-  if (label === 'Last 7 Days') assert.equal(stats[0].delta, '-50%');
+  const strip = await kpis(page);
+  assert.deepEqual(Object.keys(strip), ['Sales', 'Discounts', 'Collected', 'On account', 'Expenses', 'Net position', 'Avg order value', 'Tickets'], label);
+  assert.equal(strip['Sales'].value, sales, label);
+  assert.equal(strip['Tickets'].value, String(count), label);
+  assert.equal(strip['Collected'].value, ({ 1: 'Rs 100', 7: 'Rs 700', 14: 'Rs 1.4K', 30: 'Rs 3K', 60: 'Rs 6K', 90: 'Rs 9K' })[count], label);
+  assert.equal(strip['Sales'].hint, `${label.replace(/^Last /, '')} · less Rs 0`, label);
+  assert.equal(strip['Tickets'].hint, 'cancelled excluded', label);
+  assert.equal(strip['Net position'].hint, 'collected − expenses, not profit', label);
+  assert.equal(strip['Avg order value'].hint, 'gross ÷ tickets — no covers field', label);
+  assert.deepEqual(await page.locator('[data-overview-grid="needs"] .grid.grid-cols-3 > [data-slot="card"] > span.tabular-nums').allTextContents(), [String(count).padStart(2, '0'), '00', '00'], label);
+  if (label === 'Last 7 Days') assert.equal(strip['Sales'].delta, '-50%', label);
   console.log(`ok - ${label}: ${count} days ${dates ?? ''}`);
 }
 
 try {
   const full = await openOverview(100);
+  assert.deepEqual(
+    await full.page.locator('[data-overview="money-strip"]').evaluate(el => Array.from(el.children, (tile) => {
+      const card = tile.matches('div') ? tile : tile.querySelector(':scope > div');
+      return Math.round(card.getBoundingClientRect().height);
+    })),
+    Array(8).fill(110),
+    'the money strip is one even band of tiles, linked or not',
+  );
   await checkPeriod(full, 'Last 7 Days', 7, '(05 Nov - 11 Nov)', 'Rs 7K');
   assert.deepEqual(await full.chart.locator('svg.recharts-surface text').allTextContents(), ['05', '06', '07', '08', '09', '10', '11']);
   await checkPeriod(full, 'Last 30 Days', 30, '(13 Oct - 11 Nov)', 'Rs 37K');
@@ -103,12 +129,16 @@ try {
   assert.ok(!(await empty.chart.innerHTML()).includes('NaN'));
 
   const millions = await openOverview(7, '2026-11-11T12:00:00Z', 1_000_000);
-  const money = await millions.chart.evaluate(el => Array.from(el.parentElement.children).slice(0, 5).map(card => card.querySelector(':scope > p')?.textContent));
-  assert.deepEqual(money, ['Rs 7M', '7', 'Rs 6.3M', 'Rs 700K', 'Rs 1M']);
+  const bigMoney = await kpis(millions.page);
+  assert.deepEqual(
+    ['Sales', 'Discounts', 'Collected', 'On account', 'Expenses'].map((k) => bigMoney[k].value),
+    ['Rs 7M', 'Rs 0', 'Rs 7M', 'Rs 0', 'Rs 700K'],
+  );
+  assert.equal(bigMoney['Net position'].value, 'Rs 6.3M', 'collected less expenses');
   await millions.context.close();
 
   const hundreds = await openOverview(1, '2026-11-11T12:00:00Z', 999);
-  assert.equal(await hundreds.chart.evaluate(el => el.parentElement.children[0].querySelector(':scope > p')?.textContent), 'Rs 999');
+  assert.equal((await kpis(hundreds.page))['Sales'].value, 'Rs 999');
   await hundreds.context.close();
 
   assert.deepEqual(errors, []);

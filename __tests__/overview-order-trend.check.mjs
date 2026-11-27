@@ -107,18 +107,22 @@ try {
   assert.deepEqual(await card.locator('[data-slot="card-header"] > div:last-child > span').allTextContents(), ['Orders', 'Average']);
   assert.ok((await card.innerText()).includes(`Daily orders · Last 7 Days · Peak 9 on 08 Nov`));
 
+  // Tiered layout: the two money charts are one row of the "where the money went" grid, and the
+  // service cards live in a tier below it. Placement is asserted through those hooks rather than
+  // the old flat-grid sibling order, so a card can move rows without the contract becoming noise.
   const place = await card.evaluate(el => {
-    const kids = Array.from(el.parentElement.children);
-    const finance = kids.find(k => k.textContent.includes('Financial Overview'));
-    const status = kids.find(k => k.textContent.includes('Order Status'));
-    const a = el.getBoundingClientRect(), f = finance.getBoundingClientRect(), s = status.getBoundingClientRect();
-    return { x: a.x, width: a.width, top: a.top, height: a.height, fx: f.x, fwidth: f.width, fbottom: f.bottom, sy: s.y, sheight: s.height };
+    const grid = el.closest('[data-overview-grid="channels"]');
+    const finance = Array.from(grid.children).find(k => k.textContent.includes('Financial Overview'));
+    const ops = document.querySelector('[data-overview-grid="needs"]');
+    const a = el.getBoundingClientRect(), f = finance.getBoundingClientRect(), o = ops.getBoundingClientRect();
+    return { x: a.x, width: a.width, top: a.top, height: a.height, fx: f.x, fwidth: f.width, ftop: f.top, fheight: f.height, opsTop: o.top };
   });
-  assert.ok(Math.abs(place.x - place.fx) < 0.1, 'same column as Financial Overview');
-  assert.ok(Math.abs(place.width - place.fwidth) < 0.1, 'same width as Financial Overview');
-  assert.ok(place.top > place.fbottom && place.top - place.fbottom < 12, 'sits directly below it');
-  assert.ok(Math.abs(place.top - place.sy) < 0.1, 'shares the row with Order Status');
-  assert.ok(Math.abs(place.height - place.sheight) < 0.1, 'same height as Order Status');
+  assert.ok(Math.abs(place.top - place.ftop) < 0.1, 'shares its row with Financial Overview');
+  assert.ok(Math.abs(place.height - place.fheight) < 0.1, 'same height as Financial Overview');
+  assert.ok(place.x > place.fx, 'reads to the right of it');
+  assert.ok(Math.abs(place.width - place.fwidth) < 0.1, 'the two charts split the row evenly');
+  assert.ok(place.x + place.width - place.fx < place.width + 0.1, 'and fill it without overflowing');
+  assert.ok(place.opsTop > place.top + place.height, 'service cards sit below the money on purpose');
 
   const week = await shape(card);
   assert.ok(week.curve.startsWith('M'), 'the trend curve is drawn');
