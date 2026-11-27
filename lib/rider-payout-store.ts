@@ -195,7 +195,7 @@ export function recordPayout(staffId: string, recordedBy: string): { ok: boolean
   const riderMember = getStaffSnapshot().find((s) => s.id === rider.staffId);
   if (!riderMember) return { ok: false, error: 'That rider is no longer on the staff roster — relink them under Fleet ▸ Riders first.' };
   if (rider.ratePaisa <= 0) {
-    return { ok: false, error: 'This rider has no per-delivery rate (Rs 0). Set one on Fleet ▸ Riders, or pay them through their normal salary.' };
+    return { ok: false, error: 'This rider has no per-delivery rate set. Set one on Fleet ▸ Riders, or pay them through their normal salary.' };
   }
   const pending = pendingForRider(rider, getOrders(), state.payouts);
   if (pending.count === 0) {
