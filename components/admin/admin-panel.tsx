@@ -157,6 +157,13 @@ const LabourReport = dynamic(() => import('@/components/reports/labour-report'),
 const WasteReport = dynamic(() => import('@/components/reports/waste-report'), { ssr: false, loading: () => <TableSkeleton /> });
 const VendorReport = dynamic(() => import('@/components/reports/vendor-report'), { ssr: false, loading: () => <TableSkeleton /> });
 const ExecutivePack = dynamic(() => import('@/components/reports/executive-pack'), { ssr: false, loading: () => <TableSkeleton /> });
+const CouponsScreen = dynamic(() => import('@/components/crm/coupons-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const FeedbackScreen = dynamic(() => import('@/components/crm/feedback-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const OutletsScreen = dynamic(() => import('@/components/admin/outlets-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const OfflineSyncScreen = dynamic(() => import('@/components/admin/offline-sync-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ApiScreen = dynamic(() => import('@/components/admin/api-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const WaiterConsole = dynamic(() => import('@/components/foh/waiter-console'), { ssr: false, loading: () => <TableSkeleton /> });
+const RiderConsole = dynamic(() => import('@/components/foh/rider-console'), { ssr: false, loading: () => <TableSkeleton /> });
 const ContractsScreen = dynamic(() => import('@/components/staff/contracts-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const OnboardingScreen = dynamic(() => import('@/components/staff/onboarding-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const CertificationsScreen = dynamic(() => import('@/components/staff/certifications-screen'), { ssr: false, loading: () => <TableSkeleton /> });
@@ -1174,6 +1181,20 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <VendorReport period={range} />
           ) : activeTab === 'rpt-pack' ? (
             <ExecutivePack period={range} />
+          ) : activeTab === 'coupons' ? (
+            <CouponsScreen />
+          ) : activeTab === 'feedback' ? (
+            <FeedbackScreen />
+          ) : activeTab === 'outlets' ? (
+            <OutletsScreen />
+          ) : activeTab === 'offline-sync' ? (
+            <OfflineSyncScreen />
+          ) : activeTab === 'api' ? (
+            <ApiScreen />
+          ) : activeTab === 'waiter-console' ? (
+            <WaiterConsole />
+          ) : activeTab === 'rider-console' ? (
+            <RiderConsole />
           ) : activeItem ? (
             <TabSlot label={activeItem.label} />
           ) : null}
