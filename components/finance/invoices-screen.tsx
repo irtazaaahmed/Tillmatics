@@ -15,10 +15,17 @@
 // listed side by side rather than netted against each other.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Eye, Files, Scale } from 'lucide-react';
-import { StatCard } from '@/components/reports/report-ui';
+import { AlertTriangle, Eye, FileText, Files, Scale, Truck } from 'lucide-react';
+import {
+  FINANCE_TABLE_CELL,
+  FINANCE_TABLE_ROW,
+  FinanceEmptyState,
+  FinanceMetric,
+  FinancePanel,
+  FinanceTable,
+  FinanceToolbar,
+} from '@/components/finance/finance-ui';
 import { FilterSelect, SearchInput } from '@/components/operations/operations-ui';
-import { LiveEmptyState } from '@/components/operations/live-orders';
 import { ActionCell, ActionHeaderLabel, ActionIconBtn, Badge, money } from '@/components/inventory/inventory-ui';
 import { registerExportProvider } from '@/lib/csv-export';
 import { dayShort } from '@/lib/expense-model';
@@ -36,23 +43,21 @@ import { formatMoney, usePosOrders } from '@/lib/pos-store';
 
 /** Column widths: customer invoices. */
 const INV_W = [124, 152, 240, 124, 124, 132, 128, 56];
-const INV_MIN_W = INV_W.reduce((a, b) => a + b, 0);
 
 /** Column widths: supplier bills. */
 const BILL_W = [124, 168, 240, 132, 124, 132, 128, 56];
-const BILL_MIN_W = BILL_W.reduce((a, b) => a + b, 0);
 
 const INVOICE_STATUS_BADGE: Record<string, string> = {
-  PAID: 'bg-emerald-100 text-emerald-700',
-  PARTIAL: 'bg-amber-100 text-amber-700',
-  UNPAID: 'bg-red-100 text-red-700',
-  CANCELLED: 'bg-gray-100 text-gray-500',
+  PAID: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+  PARTIAL: 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+  UNPAID: 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300',
+  CANCELLED: 'bg-muted text-muted-foreground',
 };
 
 const BILL_TYPE_BADGE: Record<string, string> = {
-  GRN: 'bg-emerald-100 text-emerald-700',
-  Expense: 'bg-amber-100 text-amber-700',
-  Opening: 'bg-gray-100 text-gray-600',
+  GRN: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+  Expense: 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+  Opening: 'bg-muted text-muted-foreground',
 };
 
 /** `YYYY-MM-DD` from either date shape the credit ledger carries. */
@@ -216,20 +221,20 @@ export default function InvoicesScreen({ range }: { range: RangeId }) {
   ];
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-5">
-      <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
+    <div className="flex min-h-full flex-col gap-4 sm:h-full sm:min-h-0">
+      <div className="grid w-full shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {kpis.map((c) => (
-          <StatCard key={c.label} {...c} />
+          <FinanceMetric key={c.label} {...c} />
         ))}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+      <FinanceToolbar>
         <SearchInput
           value={query}
           onChange={setQuery}
           placeholder="Search invoice no, bill ref, customer, supplier or description…"
           className="min-w-[200px] flex-1"
-          inputClassName="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          inputClassName="w-full rounded-lg border border-border bg-background py-2.5 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
         />
         <FilterSelect
           label="Register"
@@ -243,220 +248,163 @@ export default function InvoicesScreen({ range }: { range: RangeId }) {
             { value: 'bills', label: 'Supplier bills' },
           ]}
         />
-      </div>
+      </FinanceToolbar>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto">
+      <div className="flex min-h-0 flex-col gap-4 overflow-visible sm:flex-1 sm:overflow-hidden">
         {side !== 'bills' && (
-          <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-            <p className="shrink-0 border-b border-gray-100 px-4 py-2 text-[12px] font-semibold text-gray-900">
-              Customer invoices · {shownInvoices.length} in this period
-            </p>
-            <div className="inv-no-scrollbar overflow-auto">
-              <table
-                className={`w-full border-collapse text-[12px]${shownInvoices.length === 0 ? ' h-full' : ''}`}
-                style={{ tableLayout: 'fixed', minWidth: INV_MIN_W }}
-              >
-                <colgroup>
-                  {INV_W.map((w, i) => (
-                    <col key={i} style={{ width: `${w}px` }} />
-                  ))}
-                </colgroup>
-                <thead className="sticky top-0 z-10">
-                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-center text-white/90 shadow-sm">
-                    <th className="whitespace-nowrap px-3 py-3 text-left text-[12px] font-normal">Date</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-left text-[12px] font-normal">Invoice</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-left text-[12px] font-normal">Customer</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Status</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Billed</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Outstanding</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Kind</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-right text-[12px] font-normal">
-                      <ActionHeaderLabel className="text-white/90" />
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
+          <FinancePanel
+            title="Customer invoices"
+            subtitle={`${shownInvoices.length} in this period · settled invoices remain listed`}
+            className="min-h-[320px] flex-none sm:min-h-0 sm:flex-1"
+            bodyClassName="overflow-hidden"
+          >
+            <FinanceTable
+              columns={[
+                { label: 'Date', width: INV_W[0], align: 'left' },
+                { label: 'Invoice', width: INV_W[1], align: 'left' },
+                { label: 'Customer', width: INV_W[2], align: 'left' },
+                { label: 'Status', width: INV_W[3], align: 'left' },
+                { label: 'Billed', width: INV_W[4], align: 'right' },
+                { label: 'Outstanding', width: INV_W[5], align: 'right' },
+                { label: 'Kind', width: INV_W[6], align: 'left' },
+                { label: <ActionHeaderLabel />, width: INV_W[7], align: 'right', srLabel: 'Actions' },
+              ]}
+              caption="Customer invoice register for the selected period"
+              ariaLabel="Customer invoice register"
+              empty={shownInvoices.length === 0}
+              className="h-full"
+            >
+              <tbody>
                   {shownInvoices.length === 0 ? (
                     <tr>
                       <td colSpan={INV_W.length} className="align-middle">
-                        <LiveEmptyState
-                          filtered={isFiltered}
-                          title="No invoice in this period"
-                          filteredTitle="No invoice matches your filters"
-                          body={
-                            <>
-                              A bill paid on account at the counter is an invoice, and it stays on this
-                              register after it is settled.
-                              <br />
-                              Widen the period in the banner, or clear the search.
-                            </>
-                          }
+                        <FinanceEmptyState
+                          icon={FileText}
+                          title={isFiltered ? 'No invoice matches your filters' : 'No invoice in this period'}
+                          description={isFiltered ? 'Try another invoice, customer, status, or register, or clear the search to restore both registers.' : 'On-account sales appear here as invoices and remain listed after settlement. Widen the period in the banner to see more history.'}
+                          action={isFiltered ? <button type="button" onClick={() => { setQuery(''); setSide('both'); }} className="rounded-lg bg-foreground px-4 py-2 text-xs font-semibold text-background transition-opacity hover:opacity-90">Clear filters</button> : undefined}
                         />
                       </td>
                     </tr>
                   ) : (
                     shownInvoices.map((r) => (
                       <Fragment key={r.key}>
-                      <tr
-                        className={`group text-center transition-colors ${
-                          openInvoice === r.key ? 'bg-gray-50' : 'hover:bg-gray-50'
-                        }`}
-                      >
-                        <td className="px-3 py-1.5 text-left align-middle text-gray-900">{dayShort(r.day)}</td>
-                        <td className="px-3 py-1.5 text-left align-middle font-mono text-[11px] text-gray-700">
-                          {r.invoice}
-                        </td>
-                        <td className="px-3 py-1.5 text-left align-middle">
-                          <span className="block truncate text-gray-900" title={r.customer}>
-                            {r.customer}
-                          </span>
-                        </td>
-                        <td className="px-3 py-1.5 align-middle">
-                          <Badge className={INVOICE_STATUS_BADGE[r.status] ?? 'bg-gray-100 text-gray-600'}>
-                            {r.status}
-                          </Badge>
-                        </td>
-                        <td className="px-3 py-1.5 align-middle tabular-nums text-gray-700">{money(r.amount)}</td>
-                        <td
-                          className={`px-3 py-1.5 align-middle tabular-nums font-semibold ${
-                            r.balance > 0 ? 'text-gray-900' : 'text-gray-400'
-                          }`}
-                        >
-                          {money(r.balance)}
-                        </td>
-                        <td className="px-3 py-1.5 align-middle text-[11px] text-gray-500">
-                          {r.balance > 0 ? 'Outstanding' : 'Settled'}
-                        </td>
-                        <td className="px-1 py-1.5 align-middle">
-                          <ActionCell>
-                            <ActionIconBtn
-                              label={`${openInvoice === r.key ? 'Hide' : 'Show'} the line for invoice ${r.invoice}`}
-                              onClick={() => setOpenInvoice(openInvoice === r.key ? null : r.key)}
-                            >
-                              <Eye />
-                            </ActionIconBtn>
-                          </ActionCell>
-                        </td>
-                      </tr>
-                      {openInvoice === r.key && (
-                        <tr key={`${r.key}-note`} className="bg-gray-50">
-                          <td colSpan={INV_W.length} className="px-4 py-2 text-left align-middle text-[11px] text-gray-500">
-                            Billed {money(r.amount)}, of which {money(r.balance)} is still owed. The line is the
-                            invoice itself; payments against it are recorded in Finance ▸ Receivables.
+                        <tr className={`${FINANCE_TABLE_ROW} ${openInvoice === r.key ? 'bg-muted/60' : 'even:bg-muted/30'}`}>
+                          <td className={`${FINANCE_TABLE_CELL} whitespace-nowrap text-left text-foreground`}>{dayShort(r.day)}</td>
+                          <td className={`${FINANCE_TABLE_CELL} text-left font-mono text-[11px] text-muted-foreground`}>{r.invoice}</td>
+                          <td className={`${FINANCE_TABLE_CELL} text-left`}>
+                            <span className="block truncate font-medium text-foreground" title={r.customer}>{r.customer}</span>
+                          </td>
+                          <td className={FINANCE_TABLE_CELL}>
+                            <Badge className={INVOICE_STATUS_BADGE[r.status] ?? 'bg-muted text-muted-foreground'}>{r.status}</Badge>
+                          </td>
+                          <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>{money(r.amount)}</td>
+                          <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums font-semibold ${r.balance > 0 ? 'text-foreground' : 'text-muted-foreground'}`}>{money(r.balance)}</td>
+                          <td className={`${FINANCE_TABLE_CELL} text-left text-[11px] text-muted-foreground`}>{r.balance > 0 ? 'Outstanding' : 'Settled'}</td>
+                          <td className={`${FINANCE_TABLE_CELL} px-1`}>
+                            <ActionCell alwaysVisible>
+                              <ActionIconBtn
+                                label={`${openInvoice === r.key ? 'Hide' : 'Show'} the line for invoice ${r.invoice}`}
+                                aria-expanded={openInvoice === r.key}
+                                aria-controls={`invoice-detail-${r.key}`}
+                                className="text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                                onClick={() => setOpenInvoice(openInvoice === r.key ? null : r.key)}
+                              >
+                                <Eye />
+                              </ActionIconBtn>
+                            </ActionCell>
                           </td>
                         </tr>
-                      )}
+                        {openInvoice === r.key && (
+                          <tr id={`invoice-detail-${r.key}`} className="bg-muted/40">
+                            <td colSpan={INV_W.length} className="px-4 py-3 text-left align-middle text-[11px] leading-relaxed text-muted-foreground">
+                              Billed {money(r.amount)}, of which {money(r.balance)} is still owed. The line is the invoice itself; payments against it are recorded in Finance ▸ Receivables.
+                            </td>
+                          </tr>
+                        )}
                       </Fragment>
                     ))
                   )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+              </tbody>
+            </FinanceTable>
+          </FinancePanel>
         )}
 
         {side !== 'invoices' && (
-          <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-            <p className="shrink-0 border-b border-gray-100 px-4 py-2 text-[12px] font-semibold text-gray-900">
-              Supplier bills · {shownBills.length} in this period
-            </p>
-            <div className="inv-no-scrollbar overflow-auto">
-              <table
-                className={`w-full border-collapse text-[12px]${shownBills.length === 0 ? ' h-full' : ''}`}
-                style={{ tableLayout: 'fixed', minWidth: BILL_MIN_W }}
-              >
-                <colgroup>
-                  {BILL_W.map((w, i) => (
-                    <col key={i} style={{ width: `${w}px` }} />
-                  ))}
-                </colgroup>
-                <thead className="sticky top-0 z-10">
-                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-center text-white/90 shadow-sm">
-                    <th className="whitespace-nowrap px-3 py-3 text-left text-[12px] font-normal">Date</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-left text-[12px] font-normal">Reference</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-left text-[12px] font-normal">Supplier</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">From</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Billed</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Due</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Terms</th>
-                    <th className="whitespace-nowrap px-3 py-3 text-right text-[12px] font-normal">
-                      <ActionHeaderLabel className="text-white/90" />
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
+          <FinancePanel
+            title="Supplier bills"
+            subtitle={`${shownBills.length} in this period · receipt-backed payables`}
+            className="min-h-[320px] flex-none sm:min-h-0 sm:flex-1"
+            bodyClassName="overflow-hidden"
+          >
+            <FinanceTable
+              columns={[
+                { label: 'Date', width: BILL_W[0], align: 'left' },
+                { label: 'Reference', width: BILL_W[1], align: 'left' },
+                { label: 'Supplier', width: BILL_W[2], align: 'left' },
+                { label: 'From', width: BILL_W[3], align: 'left' },
+                { label: 'Billed', width: BILL_W[4], align: 'right' },
+                { label: 'Due', width: BILL_W[5], align: 'left' },
+                { label: 'Terms', width: BILL_W[6], align: 'left' },
+                { label: <ActionHeaderLabel />, width: BILL_W[7], align: 'right', srLabel: 'Actions' },
+              ]}
+              caption="Supplier bill register for the selected period"
+              ariaLabel="Supplier bill register"
+              empty={shownBills.length === 0}
+              className="h-full"
+            >
+              <tbody>
                   {shownBills.length === 0 ? (
                     <tr>
                       <td colSpan={BILL_W.length} className="align-middle">
-                        <LiveEmptyState
-                          filtered={isFiltered}
-                          title="No supplier bill in this period"
-                          filteredTitle="No bill matches your filters"
-                          body={
-                            <>
-                              A bill is raised the moment goods are received against a purchase order, or an
-                              expense is linked to a supplier.
-                            </>
-                          }
+                        <FinanceEmptyState
+                          icon={Truck}
+                          title={isFiltered ? 'No bill matches your filters' : 'No supplier bill in this period'}
+                          description={isFiltered ? 'Try another reference, supplier, description, or register, or clear the search to restore both registers.' : 'Bills appear when goods are received against a purchase order or an expense is linked to a supplier.'}
+                          action={isFiltered ? <button type="button" onClick={() => { setQuery(''); setSide('both'); }} className="rounded-lg bg-foreground px-4 py-2 text-xs font-semibold text-background transition-opacity hover:opacity-90">Clear filters</button> : undefined}
                         />
                       </td>
                     </tr>
                   ) : (
                     shownBills.map((r) => (
                       <Fragment key={r.id}>
-                      <tr
-                        className={`group text-center transition-colors ${
-                          openBill === r.id ? 'bg-gray-50' : 'hover:bg-gray-50'
-                        }`}
-                      >
-                        <td className="px-3 py-1.5 text-left align-middle text-gray-900">{dayShort(r.date)}</td>
-                        <td className="px-3 py-1.5 text-left align-middle font-mono text-[11px] text-gray-700">
-                          {r.ref}
-                        </td>
-                        <td className="px-3 py-1.5 text-left align-middle">
-                          <span className="block truncate text-gray-900" title={r.supplier}>
-                            {r.supplier}
-                          </span>
-                        </td>
-                        <td className="px-3 py-1.5 align-middle">
-                          <Badge className={BILL_TYPE_BADGE[r.type] ?? 'bg-gray-100 text-gray-600'}>{r.type}</Badge>
-                        </td>
-                        <td className="px-3 py-1.5 align-middle tabular-nums text-gray-900">{money(r.debit)}</td>
-                        <td
-                          className={`px-3 py-1.5 align-middle ${
-                            r.overdue ? 'font-semibold text-red-600' : 'text-gray-700'
-                          }`}
-                        >
-                          {r.dueDate ? dayShort(r.dueDate) : '—'}
-                        </td>
-                        <td className="px-3 py-1.5 align-middle text-[11px] text-gray-500">
-                          {r.overdue ? 'Past due' : r.dueDate ? 'On terms' : 'No due date'}
-                        </td>
-                        <td className="px-1 py-1.5 align-middle">
-                          <ActionCell>
-                            <ActionIconBtn
-                              label={`${openBill === r.id ? 'Hide' : 'Show'} the detail for ${r.ref}`}
-                              onClick={() => setOpenBill(openBill === r.id ? null : r.id)}
-                            >
-                              <Eye />
-                            </ActionIconBtn>
-                          </ActionCell>
-                        </td>
-                      </tr>
-                      {openBill === r.id && (
-                        <tr key={`${r.id}-note`} className="bg-gray-50">
-                          <td colSpan={BILL_W.length} className="px-4 py-2 text-left align-middle text-[11px] text-gray-500">
-                            {r.description}
+                        <tr className={`${FINANCE_TABLE_ROW} ${openBill === r.id ? 'bg-muted/60' : 'even:bg-muted/30'}`}>
+                          <td className={`${FINANCE_TABLE_CELL} whitespace-nowrap text-left text-foreground`}>{dayShort(r.date)}</td>
+                          <td className={`${FINANCE_TABLE_CELL} text-left font-mono text-[11px] text-muted-foreground`}>{r.ref}</td>
+                          <td className={`${FINANCE_TABLE_CELL} text-left`}>
+                            <span className="block truncate font-medium text-foreground" title={r.supplier}>{r.supplier}</span>
+                          </td>
+                          <td className={FINANCE_TABLE_CELL}>
+                            <Badge className={BILL_TYPE_BADGE[r.type] ?? 'bg-muted text-muted-foreground'}>{r.type}</Badge>
+                          </td>
+                          <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums font-medium text-foreground`}>{money(r.debit)}</td>
+                          <td className={`${FINANCE_TABLE_CELL} whitespace-nowrap text-left ${r.overdue ? 'font-semibold text-red-600 dark:text-red-400' : 'text-foreground'}`}>{r.dueDate ? dayShort(r.dueDate) : '—'}</td>
+                          <td className={`${FINANCE_TABLE_CELL} text-left text-[11px] ${r.overdue ? 'font-semibold text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>{r.overdue ? 'Past due' : r.dueDate ? 'On terms' : 'No due date'}</td>
+                          <td className={`${FINANCE_TABLE_CELL} px-1`}>
+                            <ActionCell alwaysVisible>
+                              <ActionIconBtn
+                                label={`${openBill === r.id ? 'Hide' : 'Show'} the detail for ${r.ref}`}
+                                aria-expanded={openBill === r.id}
+                                aria-controls={`bill-detail-${r.id}`}
+                                className="text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                                onClick={() => setOpenBill(openBill === r.id ? null : r.id)}
+                              >
+                                <Eye />
+                              </ActionIconBtn>
+                            </ActionCell>
                           </td>
                         </tr>
-                      )}
+                        {openBill === r.id && (
+                          <tr id={`bill-detail-${r.id}`} className="bg-muted/40">
+                            <td colSpan={BILL_W.length} className="px-4 py-3 text-left align-middle text-[11px] leading-relaxed text-muted-foreground">{r.description}</td>
+                          </tr>
+                        )}
                       </Fragment>
                     ))
                   )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+              </tbody>
+            </FinanceTable>
+          </FinancePanel>
         )}
       </div>
     </div>

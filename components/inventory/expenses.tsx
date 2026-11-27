@@ -60,6 +60,14 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import {
+  FINANCE_TABLE_CELL,
+  FINANCE_TABLE_ROW,
+  FinanceEmptyState,
+  FinanceScroll,
+  FinanceTable,
+  FinanceToolbar,
+} from '@/components/finance/finance-ui';
 import { ChartTooltip } from '@/components/reports/chart-ui';
 import { logActivity, useActivity } from '@/lib/audit-store';
 import { canApprove, useSession } from '@/lib/session-store';
@@ -107,7 +115,6 @@ import {
   sumLines,
   sumRows,
   isoOf,
-  tableMinWidth,
   type DayRow,
   type MoneyLine,
   type Period,
@@ -148,15 +155,14 @@ const inkOf = (dark: boolean) => ({
 });
 
 /** One place for the recurring surfaces, so a dial turns the whole module. */
-const PANEL = 'rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-neutral-700 dark:bg-neutral-900';
-const CAPTION = 'text-[11px] font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400';
-const CELL = 'px-3 py-3.5 text-[12px]';
-const TH = 'whitespace-nowrap px-3 py-3.5 text-[12px] font-normal';
+const PANEL = 'rounded-xl border border-border bg-card shadow-sm';
+const CAPTION = 'text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground';
+const CELL = `${FINANCE_TABLE_CELL} text-[12px]`;
 const INPUT =
-  'min-h-11 rounded-lg border border-gray-300 bg-white px-3 text-[13px] text-gray-900 outline-none transition-colors placeholder:text-gray-400 hover:border-gray-400 focus:border-gray-500 focus:ring-2 focus:ring-gray-900/10 dark:border-neutral-700 dark:bg-neutral-950 dark:text-gray-100 dark:hover:border-neutral-600';
+  'min-h-11 rounded-lg border border-border bg-background px-3 text-[13px] text-foreground outline-none transition-colors placeholder:text-muted-foreground hover:border-ring/60 focus:border-ring focus:ring-2 focus:ring-ring/15';
 const BTN =
-  'cursor-pointer rounded-lg border border-gray-300 bg-white px-4 text-[12px] font-semibold text-gray-700 transition-colors hover:bg-gray-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-gray-200 dark:hover:bg-neutral-800';
-const SOLID = 'bg-[#000000] text-white transition-colors hover:bg-neutral-800 dark:bg-white dark:text-black dark:hover:bg-gray-200';
+  'cursor-pointer rounded-lg border border-border bg-card px-4 text-[12px] font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background';
+const SOLID = 'bg-foreground text-background transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background';
 
 const TABS: { key: TabKey; label: string; icon: ComponentType<{ className?: string }> }[] = [
   { key: 'overview', label: 'Overview', icon: Activity },
@@ -180,15 +186,15 @@ function Card({
   children: ReactNode;
 }) {
   return (
-    <section className={`${PANEL} ${className}`}>
+    <section className={`${PANEL} flex min-h-0 flex-col ${className}`}>
       {(title || action) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4">
-          {title && <h3 className={CAPTION}>{title}</h3>}
-          {action}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
+          {title && <h3 className="text-[13px] font-semibold text-foreground">{title}</h3>}
+          {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
         </div>
       )}
-      <div className={`px-4 pb-4 ${title || action ? 'pt-3' : 'pt-4'}`}>{children}</div>
-      {note && <p className="border-t border-gray-100 px-4 py-3 text-[11px] leading-relaxed text-gray-500 dark:border-neutral-800 dark:text-gray-400">{note}</p>}
+      <div className="min-h-0 flex-1 p-4">{children}</div>
+      {note && <p className="border-t border-border px-4 py-3 text-[11px] leading-relaxed text-muted-foreground">{note}</p>}
     </section>
   );
 }
@@ -211,18 +217,20 @@ function Kpi({
 }) {
   const down = delta.startsWith('-');
   return (
-    <div className={`${PANEL} flex min-h-[120px] flex-col justify-between gap-2 p-4`}>
-      <div className="flex items-start justify-between gap-2">
-        <p className="text-[11px] font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400">{label}</p>
-        <Icon className="h-4 w-4 shrink-0 text-gray-400 dark:text-gray-500" />
+    <div className={`${PANEL} flex min-h-[132px] flex-col justify-between gap-3 p-4`}>
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">{label}</p>
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+          <Icon className="h-4 w-4" />
+        </span>
       </div>
-      <p className="text-[22px] font-bold leading-none tabular-nums text-gray-900 dark:text-gray-50">{value}</p>
-      <div className="flex items-center justify-between gap-2">
-        <span className={`inline-flex items-center gap-0.5 rounded-full px-2 py-1 text-[11px] font-semibold tabular-nums ${better ? 'border border-gray-300 text-gray-600 dark:border-neutral-700 dark:text-gray-300' : SOLID}`}>
+      <p className="text-[22px] font-bold leading-none tracking-tight tabular-nums text-foreground">{value}</p>
+      <div className="flex items-end justify-between gap-2">
+        <span className={`inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-1 text-[10px] font-semibold tabular-nums ${better ? 'border border-border bg-muted text-muted-foreground' : SOLID}`}>
           {delta && (down ? <ArrowDownRight className="h-3 w-3" /> : <ArrowUpRight className="h-3 w-3" />)}
           {delta || 'no prior'}
         </span>
-        <p className="truncate text-right text-[11px] text-gray-500 dark:text-gray-400">{hint}</p>
+        <p className="min-w-0 truncate text-right text-[11px] leading-relaxed text-muted-foreground">{hint}</p>
       </div>
     </div>
   );
@@ -231,7 +239,7 @@ function Kpi({
 /** Cash that moved reads solid; anything still owed or non-cash reads outlined. */
 function Chip({ text, solid }: { text: string; solid: boolean }) {
   return (
-    <span className={`inline-flex min-w-[70px] justify-center rounded-md px-2 py-1 text-[11px] font-semibold uppercase tracking-wide ${solid ? SOLID : 'border border-gray-300 bg-white text-gray-700 dark:border-neutral-600 dark:bg-neutral-950 dark:text-gray-200'}`}>
+    <span className={`inline-flex min-w-[70px] justify-center rounded-md px-2 py-1 text-[11px] font-semibold uppercase tracking-wide ${solid ? SOLID : 'border border-border bg-card text-foreground'}`}>
       {text}
     </span>
   );
@@ -263,37 +271,21 @@ function Empty({
   icon: ComponentType<{ className?: string }>;
 }) {
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center py-14 text-center">
-      <div className="mb-3 mt-2 flex h-14 w-14 items-center justify-center rounded-lg bg-gray-100 dark:bg-neutral-800">
-        <Icon className="h-6 w-6 text-gray-500 dark:text-gray-400" />
-      </div>
-      <h3 className="mb-2 text-[15px] font-bold text-gray-900 dark:text-gray-50">{filtered ? filteredTitle : title}</h3>
-      <p className="max-w-md text-[13px] leading-relaxed text-gray-500 dark:text-gray-400">{filtered ? filteredBody : body}</p>
-    </div>
+    <FinanceEmptyState
+      icon={Icon}
+      title={filtered ? filteredTitle : title}
+      description={filtered ? filteredBody : body}
+    />
   );
 }
-
-function ColGroup({ widths }: { widths: readonly number[] }) {
-  return (
-    <colgroup>
-      {widths.map((w, i) => (
-        <col key={i} style={{ width: w }} />
-      ))}
-    </colgroup>
-  );
-}
-
-/** Matte black header band — never the literal `bg-black` class, which the global
- *  `.inv-tables thead tr.bg-black` rule repaints with a gradient. */
-const HEAD_ROW = 'border-b border-gray-200 bg-[#000000] text-[12px] text-white dark:border-neutral-700';
 
 function SearchBox({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
   return (
     <div className="relative min-w-[200px] flex-1">
-      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
       <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className={`${INPUT} w-full pl-9`} />
       {value && (
-        <button type="button" aria-label={`Clear ${placeholder}`} onClick={() => onChange('')} className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded-md p-1.5 text-gray-400 hover:bg-gray-100 dark:hover:bg-neutral-800">
+        <button type="button" aria-label={`Clear ${placeholder}`} onClick={() => onChange('')} className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded-md p-1.5 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <X className="h-3.5 w-3.5" />
         </button>
       )}
@@ -708,7 +700,7 @@ export default function Expenses() {
 
   if (!session) {
     return (
-      <div className={`${PANEL} flex min-h-[40vh] items-center justify-center p-6 text-center text-[13px] text-gray-500 dark:text-gray-400`}>
+      <div className={`${PANEL} flex min-h-[40vh] items-center justify-center p-6 text-center text-[13px] text-muted-foreground`}>
         No signed-in session — the financial ledger is only readable from inside the admin panel.
       </div>
     );
@@ -723,20 +715,18 @@ export default function Expenses() {
           ? `${buckets.length} months to ${dayShort(span.to)}`
           : `${buckets.length} years to ${span.to.slice(0, 4)}`;
 
-  const sortHead = (key: 'date' | 'amount', label: string) => (
-    <th className={TH} aria-sort={sortKey === key ? (sortDir === 'desc' ? 'descending' : 'ascending') : 'none'}>
-      <button
-        type="button"
-        onClick={() => {
-          setSortKey(key);
-          setSortDir((d) => (sortKey === key && d === 'desc' ? 'asc' : 'desc'));
-        }}
-        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-md px-1 text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-      >
-        {label}
-        {sortKey === key ? (sortDir === 'desc' ? '↓' : '↑') : ''}
-      </button>
-    </th>
+  const sortHead = (key: 'date' | 'amount', label: string, align: 'left' | 'right' = 'left') => (
+    <button
+      type="button"
+      onClick={() => {
+        setSortKey(key);
+        setSortDir((d) => (sortKey === key && d === 'desc' ? 'asc' : 'desc'));
+      }}
+      className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-1 text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${align === 'right' ? 'ml-auto' : ''}`}
+    >
+      {label}
+      {sortKey === key ? (sortDir === 'desc' ? '↓' : '↑') : ''}
+    </button>
   );
 
   const donutPalette = DONUT_INK[dark ? 'dark' : 'light'];
@@ -756,7 +746,7 @@ export default function Expenses() {
               aria-selected={on}
               aria-controls="expenses-panel"
               onClick={() => setTab(t.key)}
-              className={`inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 text-[13px] font-bold transition-colors ${on ? SOLID : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-neutral-800'}`}
+              className={`inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 text-[13px] font-bold transition-colors ${on ? SOLID : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}
             >
               <t.icon className="h-4 w-4" />
               {t.label}
@@ -766,30 +756,30 @@ export default function Expenses() {
       </nav>
 
       {/* ── the caption, read from BLURB for the active tab ───────────────────────── */}
-      <p className="-mt-2 px-1 text-[13px] leading-relaxed text-gray-600 dark:text-gray-300">{BLURB[tab]}</p>
+      <p className="-mt-2 px-1 text-[13px] leading-relaxed text-muted-foreground">{BLURB[tab]}</p>
 
       {/* ── only the active panel mounts, so a chart never measures zero ──────────── */}
       <div role="tabpanel" id="expenses-panel" aria-labelledby={`exp-tab-${tab}`} className="flex flex-col gap-4">
         {tab === 'overview' && (
           <>
-            <div className={`${PANEL} flex flex-wrap items-center justify-between gap-3 p-3`}>
-              <p className={CAPTION}>{windowLabel}</p>
-              <div role="group" aria-label="Chart period" className="inline-flex flex-wrap rounded-full border border-gray-200 bg-gray-50 p-1 dark:border-neutral-700 dark:bg-neutral-950">
+            <FinanceToolbar className="flex-wrap items-center justify-between gap-3">
+              <p className={`${CAPTION} px-1`}>{windowLabel}</p>
+              <div role="group" aria-label="Chart period" className="inline-flex flex-wrap rounded-full border border-border bg-muted p-1">
                 {PERIODS.map((p) => (
                   <button
                     key={p.value}
                     type="button"
                     aria-pressed={period === p.value}
                     onClick={() => setPeriod(p.value)}
-                    className={`min-h-10 cursor-pointer rounded-full px-4 text-[13px] font-semibold transition-colors ${period === p.value ? SOLID : 'text-gray-600 hover:bg-white dark:text-gray-300 dark:hover:bg-neutral-800'}`}
+                    className={`min-h-10 cursor-pointer rounded-full px-4 text-[13px] font-semibold transition-colors ${period === p.value ? SOLID : 'text-muted-foreground hover:bg-card hover:text-foreground'}`}
                   >
                     {p.label}
                   </button>
                 ))}
               </div>
-            </div>
+            </FinanceToolbar>
 
-            <div className="grid w-full grid-cols-2 gap-3 xl:grid-cols-4">
+            <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Kpi
                 label="Total expenses"
                 value={formatMoney(totalExpenses)}
@@ -879,16 +869,16 @@ export default function Expenses() {
                       </ResponsiveContainer>
                       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
                         <span className={CAPTION}>Total</span>
-                        <span className="text-[15px] font-semibold tabular-nums text-gray-900 dark:text-gray-50">{formatMoney(distributionTotal)}</span>
+                        <span className="text-[15px] font-semibold tabular-nums text-foreground">{formatMoney(distributionTotal)}</span>
                       </div>
                     </div>
                     <ul className="flex flex-col gap-1.5 text-[12px]">
                       {distribution.map((d, i) => (
                         <li key={d.name} className="flex items-center gap-2">
                           <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: donutPalette[i % donutPalette.length] }} />
-                          <span className="min-w-0 flex-1 truncate text-gray-600 dark:text-gray-300">{d.name}</span>
-                          <span className="w-12 text-right tabular-nums text-gray-400">{((d.value / distributionTotal) * 100).toFixed(1)}%</span>
-                          <span className="w-28 text-right font-semibold tabular-nums text-gray-900 dark:text-gray-50">{formatMoney(d.value)}</span>
+                          <span className="min-w-0 flex-1 truncate text-muted-foreground">{d.name}</span>
+                          <span className="w-12 text-right tabular-nums text-muted-foreground">{((d.value / distributionTotal) * 100).toFixed(1)}%</span>
+                          <span className="w-28 text-right font-semibold tabular-nums text-foreground">{formatMoney(d.value)}</span>
                         </li>
                       ))}
                     </ul>
@@ -897,30 +887,29 @@ export default function Expenses() {
               </Card>
 
               <Card title="This period against the one before" className="xl:col-span-2">
-                <div className="inv-no-scrollbar max-h-[60vh] overflow-auto rounded-xl border border-gray-200 dark:border-neutral-700">
-                  <table className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: tableMinWidth('summary') }}>
-                    <ColGroup widths={TABLE_COLS.summary} />
-                    <thead className="sticky top-0 z-20">
-                      <tr className={HEAD_ROW}>
-                        <th className={`${TH} text-left`}>Metric</th>
-                        <th className={`${TH} text-center`}>This period</th>
-                        <th className={`${TH} text-center`}>Previous</th>
+                <FinanceTable
+                  caption="Financial summary for this period compared with the previous period"
+                  ariaLabel="Financial summary table"
+                  className="max-h-[60vh] rounded-xl border border-border"
+                  columns={[
+                    { label: 'Metric', width: TABLE_COLS.summary[0], align: 'left' },
+                    { label: 'This period', width: TABLE_COLS.summary[1], align: 'right' },
+                    { label: 'Previous', width: TABLE_COLS.summary[2], align: 'right' },
+                  ]}
+                >
+                  <tbody>
+                    {summaryRows.map((r) => (
+                      <tr key={r.label} className={FINANCE_TABLE_ROW}>
+                        <td className={`${CELL} text-left font-semibold text-foreground`}>{r.label}</td>
+                        <td className={`${CELL} text-right tabular-nums text-foreground`}>{formatMoney(r.now)}</td>
+                        <td className={`${CELL} text-right tabular-nums text-muted-foreground`}>
+                          {formatMoney(r.before)}
+                          {r.before ? <span className="ml-2 text-[11px] text-muted-foreground">{pctChange(r.now, r.before)}</span> : null}
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {summaryRows.map((r) => (
-                        <tr key={r.label} className="group border-b border-gray-100 transition-colors last:border-0 dark:border-neutral-800">
-                          <td className={`${CELL} text-left font-semibold text-gray-900 dark:text-gray-100`}>{r.label}</td>
-                          <td className={`${CELL} text-center tabular-nums text-gray-900 dark:text-gray-50`}>{formatMoney(r.now)}</td>
-                          <td className={`${CELL} text-center tabular-nums text-gray-500 dark:text-gray-400`}>
-                            {formatMoney(r.before)}
-                            {r.before ? <span className="ml-2 text-[11px] text-gray-400">{pctChange(r.now, r.before)}</span> : null}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                    ))}
+                  </tbody>
+                </FinanceTable>
               </Card>
             </div>
           </>
@@ -928,7 +917,7 @@ export default function Expenses() {
 
         {tab === 'ledger' && (
           <>
-            <div className="grid w-full grid-cols-2 gap-3 xl:grid-cols-4">
+            <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Kpi label="Lines shown" value={String(shown.length)} delta="" better={shown.length > 0} hint={`of ${lines.length} traced cost lines`} icon={Receipt} />
               <Kpi label="Counted in profit" value={formatMoney(ledgerCounted)} delta="" better={ledgerCounted <= totalExpenses} hint="What these filters leave" icon={TrendingDown} />
               <Kpi label="Not in profit" value={formatMoney(ledgerExcluded)} delta="" better hint="Purchases and refunds" icon={Boxes} />
@@ -948,15 +937,15 @@ export default function Expenses() {
                 <FilterSelect value={fCategory} onChange={setFCategory} label="Filter by category" options={[{ value: 'all', label: 'All categories' }, ...categories.map((c) => ({ value: c, label: c }))]} />
                 <FilterSelect value={fSource} onChange={setFSource} label="Filter by source module" options={[{ value: 'all', label: 'All modules' }, ...SOURCES.map((s) => ({ value: s, label: s }))]} />
                 <FilterSelect value={fSettle} onChange={setFSettle} label="Filter by payment status" options={[{ value: 'all', label: 'Any status' }, ...['Paid', 'Unpaid', 'Consumed', 'Adjusted', 'Cash out'].map((s) => ({ value: s, label: s }))]} />
-                <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                   From
                   <input type="date" aria-label="Ledger from date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className={INPUT} />
                 </label>
-                <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                   To
                   <input type="date" aria-label="Ledger to date" value={toDate} onChange={(e) => setToDate(e.target.value)} className={INPUT} />
                 </label>
-                <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                   Min Rs
                   <input type="number" min={0} inputMode="numeric" aria-label="Minimum amount" value={minAmount} onChange={(e) => setMinAmount(e.target.value)} placeholder="0" className={`${INPUT} w-28 tabular-nums`} />
                 </label>
@@ -967,86 +956,87 @@ export default function Expenses() {
                 )}
               </div>
 
-              <div className="inv-no-scrollbar mt-3 max-h-[60vh] overflow-auto rounded-xl border border-gray-200 dark:border-neutral-700">
-                <table className={`w-full table-fixed border-collapse text-[12px]${shown.length === 0 ? ' h-full' : ''}`} style={{ minWidth: tableMinWidth('ledger') }}>
-                  <ColGroup widths={TABLE_COLS.ledger} />
-                  <thead className="sticky top-0 z-20">
-                    <tr className={HEAD_ROW}>
-                      {sortHead('date', 'Date')}
-                      <th className={`${TH} text-center`}>Expense description</th>
-                      <th className={`${TH} text-center`}>Category</th>
-                      <th className={`${TH} text-center`}>Source module</th>
-                      {sortHead('amount', 'Amount')}
-                      <th className={`${TH} text-center`}>Payment</th>
-                      <th className={`${TH} text-center`}>Reference</th>
-                      <th className={`${TH} text-center`}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {shown.map((l) => {
-                      const manual = l.id.startsWith('exp-');
-                      return (
-                        <tr key={l.id} className="group border-b border-gray-100 transition-colors last:border-0 dark:border-neutral-800">
-                          <td className={`${CELL} text-left text-gray-500 dark:text-gray-400`}>{l.date}</td>
-                          <td className={`${CELL} text-center text-gray-900 dark:text-gray-50`}>{l.description}</td>
-                          <td className={`${CELL} text-center text-gray-600 dark:text-gray-300`}>{l.category}</td>
-                          <td className={`${CELL} text-center text-gray-600 dark:text-gray-300`}>{l.source}</td>
-                          <td className={`${CELL} text-center font-semibold tabular-nums ${l.inProfit ? 'text-gray-900 dark:text-gray-50' : 'text-gray-400 dark:text-gray-500'}`}>{formatMoney(l.amount)}</td>
-                          <td className={`${CELL} text-center`}>
-                            <Chip text={l.settle} solid={l.settle === 'Paid' || l.settle === 'Cash out'} />
-                          </td>
-                          <td className="px-3 py-3.5 text-center font-mono text-[11px] text-gray-400 dark:text-gray-500">{l.ref}</td>
-                          <td className="px-3 py-3.5 text-center">
-                            {manual ? (
-                              <div className="flex items-center justify-center gap-1">
-                                <button type="button" title="Edit" aria-label="Edit this expense" onClick={() => mayWrite && setEdit(expenses.find((e) => e.id === Number(l.id.slice(4))) ?? 'new')} className="cursor-pointer rounded-md p-2 text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-neutral-800">
-                                  <Pencil className="h-4 w-4" />
-                                </button>
-                                <button type="button" title="Delete" aria-label="Delete this expense" onClick={() => { if (mayWrite) { setConfirmId(Number(l.id.slice(4))); setPin(''); } }} className="cursor-pointer rounded-md p-2 text-gray-500 hover:bg-neutral-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-neutral-800 dark:hover:text-gray-100">
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="block text-center text-[11px] text-gray-300 dark:text-gray-600">auto</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {shown.length === 0 && (
-                      <tr>
-                        <td colSpan={8} className="px-3 py-0 align-middle">
-                          <Empty filtered={ledgerFiltered} title="No costs recorded in this range" filteredTitle="No lines match these filters" body="Sales consumption, payroll and manual lines all appear here automatically." filteredBody="Clear the search, widen the dates or choose All." icon={Receipt} />
+              <FinanceTable
+                caption="Filtered expense ledger with payment status, reference and available actions"
+                ariaLabel="Expense ledger table"
+                headerAriaHidden={false}
+                empty={shown.length === 0}
+                className="mt-3 max-h-[60vh] rounded-xl border border-border"
+                columns={[
+                  { label: sortHead('date', 'Date'), srLabel: 'Date', width: TABLE_COLS.ledger[0], align: 'left' },
+                  { label: 'Expense description', width: TABLE_COLS.ledger[1], align: 'left' },
+                  { label: 'Category', width: TABLE_COLS.ledger[2], align: 'left' },
+                  { label: 'Source module', width: TABLE_COLS.ledger[3], align: 'left' },
+                  { label: sortHead('amount', 'Amount', 'right'), srLabel: 'Amount', width: TABLE_COLS.ledger[4], align: 'right' },
+                  { label: 'Payment', width: TABLE_COLS.ledger[5], align: 'center' },
+                  { label: 'Reference', width: TABLE_COLS.ledger[6], align: 'left' },
+                  { label: 'Actions', width: TABLE_COLS.ledger[7], align: 'right' },
+                ]}
+              >
+                <tbody>
+                  {shown.map((l) => {
+                    const manual = l.id.startsWith('exp-');
+                    return (
+                      <tr key={l.id} className={FINANCE_TABLE_ROW}>
+                        <td className={`${CELL} text-left tabular-nums text-muted-foreground`}>{l.date}</td>
+                        <td className={`${CELL} text-left text-foreground`}>{l.description}</td>
+                        <td className={`${CELL} text-left text-muted-foreground`}>{l.category}</td>
+                        <td className={`${CELL} text-left text-muted-foreground`}>{l.source}</td>
+                        <td className={`${CELL} text-right font-semibold tabular-nums ${l.inProfit ? 'text-foreground' : 'text-muted-foreground'}`}>{formatMoney(l.amount)}</td>
+                        <td className={`${CELL} text-center`}>
+                          <Chip text={l.settle} solid={l.settle === 'Paid' || l.settle === 'Cash out'} />
+                        </td>
+                        <td className={`${CELL} text-left font-mono text-[11px] text-muted-foreground`}>{l.ref}</td>
+                        <td className={`${CELL} text-right`}>
+                          {manual ? (
+                            <div className="flex items-center justify-end gap-1">
+                              <button type="button" title="Edit" aria-label="Edit this expense" onClick={() => mayWrite && setEdit(expenses.find((e) => e.id === Number(l.id.slice(4))) ?? 'new')} className="cursor-pointer rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button type="button" title="Delete" aria-label="Delete this expense" onClick={() => { if (mayWrite) { setConfirmId(Number(l.id.slice(4))); setPin(''); } }} className="cursor-pointer rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="block text-right text-[11px] text-muted-foreground">auto</span>
+                          )}
                         </td>
                       </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                    );
+                  })}
+                  {shown.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-3 py-0 align-middle">
+                        <Empty filtered={ledgerFiltered} title="No costs recorded in this range" filteredTitle="No lines match these filters" body="Sales consumption, payroll and manual lines all appear here automatically." filteredBody="Clear the search, widen the dates or choose All." icon={Receipt} />
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </FinanceTable>
             </Card>
 
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
               <Card title="What left the till" note="Purchases move cash and stock, never profit. The same goods are charged again as COGS on the day they are consumed, and the ledger's sourceKey guard is what stops either being written twice.">
                 <ul className="flex flex-col gap-2 text-[12px]">
                   <li className="flex items-baseline justify-between gap-2">
-                    <span className="text-gray-600 dark:text-gray-300">Cash expenses paid</span>
-                    <span className="text-[16px] font-bold tabular-nums text-gray-900 dark:text-gray-50">{formatMoney(ledgerTillOut)}</span>
+                    <span className="text-muted-foreground">Cash expenses paid</span>
+                    <span className="text-[16px] font-bold tabular-nums text-foreground">{formatMoney(ledgerTillOut)}</span>
                   </li>
-                  <li className="flex items-baseline justify-between gap-2 border-t border-gray-100 pt-2 dark:border-neutral-800">
-                    <span className="text-gray-600 dark:text-gray-300">Goods received (asset out)</span>
-                    <span className="font-semibold tabular-nums text-gray-900 dark:text-gray-50">{formatMoney(ledgerPurchases)}</span>
-                  </li>
-                  <li className="flex items-baseline justify-between gap-2">
-                    <span className="text-gray-600 dark:text-gray-300">Collected at the till</span>
-                    <span className="font-semibold tabular-nums text-gray-900 dark:text-gray-50">{formatMoney(ledgerTotals.cash)}</span>
+                  <li className="flex items-baseline justify-between gap-2 border-t border-border pt-2">
+                    <span className="text-muted-foreground">Goods received (asset out)</span>
+                    <span className="font-semibold tabular-nums text-foreground">{formatMoney(ledgerPurchases)}</span>
                   </li>
                   <li className="flex items-baseline justify-between gap-2">
-                    <span className="text-gray-600 dark:text-gray-300">Card + online</span>
-                    <span className="font-semibold tabular-nums text-gray-900 dark:text-gray-50">{formatMoney(round(ledgerTotals.card + ledgerTotals.online))}</span>
+                    <span className="text-muted-foreground">Collected at the till</span>
+                    <span className="font-semibold tabular-nums text-foreground">{formatMoney(ledgerTotals.cash)}</span>
                   </li>
-                  <li className="flex items-baseline justify-between gap-2 border-t border-gray-100 pt-2 dark:border-neutral-800">
-                    <span className="text-gray-600 dark:text-gray-300">On account (collected later)</span>
-                    <span className="font-semibold tabular-nums text-gray-500 dark:text-gray-400">{formatMoney(ledgerTotals.onAccount)}</span>
+                  <li className="flex items-baseline justify-between gap-2">
+                    <span className="text-muted-foreground">Card + online</span>
+                    <span className="font-semibold tabular-nums text-foreground">{formatMoney(round(ledgerTotals.card + ledgerTotals.online))}</span>
+                  </li>
+                  <li className="flex items-baseline justify-between gap-2 border-t border-border pt-2">
+                    <span className="text-muted-foreground">On account (collected later)</span>
+                    <span className="font-semibold tabular-nums text-muted-foreground">{formatMoney(ledgerTotals.onAccount)}</span>
                   </li>
                 </ul>
               </Card>
@@ -1056,16 +1046,16 @@ export default function Expenses() {
                   <Empty filtered={false} title="Nothing outstanding" filteredTitle="Nothing outstanding" body="Every expense line in this range is settled." filteredBody="Every expense line in this range is settled." icon={HandCoins} />
                 ) : (
                   <div className="flex flex-col gap-2.5">
-                    <p className="text-[22px] font-bold leading-none tabular-nums text-gray-900 dark:text-gray-50">{formatMoney(owed)}</p>
+                    <p className="text-[22px] font-bold leading-none tabular-nums text-foreground">{formatMoney(owed)}</p>
                     <ul className="flex flex-col gap-2 text-[12px]">
                       {payable.slice(0, 6).map((p) => (
                         <li key={p.vendor} className="flex flex-col gap-1">
                           <div className="flex items-baseline justify-between gap-2">
-                            <span className="min-w-0 flex-1 truncate text-gray-700 dark:text-gray-200">{p.vendor}</span>
-                            <span className="font-semibold tabular-nums text-gray-900 dark:text-gray-50">{formatMoney(p.amount)}</span>
+                            <span className="min-w-0 flex-1 truncate text-foreground">{p.vendor}</span>
+                            <span className="font-semibold tabular-nums text-foreground">{formatMoney(p.amount)}</span>
                           </div>
                           <Share part={p.amount} whole={owed} ink={ink} />
-                          <p className="text-[11px] text-gray-400 dark:text-gray-500">
+                          <p className="text-[11px] text-muted-foreground">
                             {p.lines} open line{p.lines === 1 ? '' : 's'} · oldest {p.oldest}
                           </p>
                         </li>
@@ -1099,17 +1089,17 @@ export default function Expenses() {
               <div className="flex flex-col gap-2.5">
                 {profitLadder(monthTotals).map((row) => (
                   <div key={row.label} className="grid grid-cols-[14px_minmax(110px,1fr)_minmax(0,2fr)_110px] items-center gap-3 text-[13px]">
-                    <span className="text-center font-bold text-gray-400 dark:text-gray-500">{row.sign}</span>
-                    <span className="text-gray-700 dark:text-gray-200">{row.label}</span>
+                    <span className="text-center font-bold text-muted-foreground">{row.sign}</span>
+                    <span className="text-foreground">{row.label}</span>
                     <Share part={row.value} whole={monthTotals.netSales} ink={ink} />
-                    <span className="text-right font-semibold tabular-nums text-gray-900 dark:text-gray-50">{formatMoney(row.value)}</span>
+                    <span className="text-right font-semibold tabular-nums text-foreground">{formatMoney(row.value)}</span>
                   </div>
                 ))}
-                <div className="mt-1 grid grid-cols-[14px_minmax(110px,1fr)_minmax(0,2fr)_110px] items-center gap-3 border-t border-gray-200 pt-3 text-[15px] dark:border-neutral-700">
-                  <span className="text-center font-bold text-gray-900 dark:text-gray-100">=</span>
-                  <span className="font-bold text-gray-900 dark:text-gray-50">{monthTotals.net < 0 ? 'Net loss' : 'Net profit'}</span>
-                  <span className="text-[12px] text-gray-500 dark:text-gray-400">margin {marginOf(monthTotals).toFixed(1)}% of net sales</span>
-                  <span className={`text-right font-bold tabular-nums text-gray-900 dark:text-gray-50 ${monthTotals.net < 0 ? 'underline decoration-1 underline-offset-2' : ''}`}>{formatMoney(monthTotals.net)}</span>
+                <div className="mt-1 grid grid-cols-[14px_minmax(110px,1fr)_minmax(0,2fr)_110px] items-center gap-3 border-t border-border pt-3 text-[15px]">
+                  <span className="text-center font-bold text-foreground">=</span>
+                  <span className="font-bold text-foreground">{monthTotals.net < 0 ? 'Net loss' : 'Net profit'}</span>
+                  <span className="text-[12px] text-muted-foreground">margin {marginOf(monthTotals).toFixed(1)}% of net sales</span>
+                  <span className={`text-right font-bold tabular-nums text-foreground ${monthTotals.net < 0 ? 'underline decoration-1 underline-offset-2' : ''}`}>{formatMoney(monthTotals.net)}</span>
                 </div>
                 <div className="mt-1 flex flex-wrap gap-2">
                   <Chip text={`Gross ${formatMoney(monthTotals.grossProfit)}`} solid />
@@ -1119,7 +1109,7 @@ export default function Expenses() {
               </div>
             </Card>
 
-            <div className="grid w-full grid-cols-2 gap-3 xl:grid-cols-4">
+            <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Kpi label="Days counted" value={String(monthDays.length)} delta="" better={dayStats.salesDays > 0} hint={`${dayStats.salesDays} with sales · ${monthTotals.tickets} tickets`} icon={CalendarDays} />
               <Kpi label="Best day" value={dayStats.best ? formatMoney(dayStats.best.netSales) : '—'} delta="" better={!!dayStats.best} hint={dayStats.best ? `${dayShort(dayStats.best.day)} · ${dayStats.best.tickets} tickets` : 'No sales yet'} icon={ArrowUpRight} />
               <Kpi label="Days at a loss" value={String(dayStats.lossDays)} delta="" better={dayStats.lossDays === 0} hint={dayStats.worst && dayStats.worst.net < 0 ? `worst ${formatMoney(dayStats.worst.net)} on ${dayShort(dayStats.worst.day)}` : 'Every day covered its costs'} icon={TrendingDown} />
@@ -1131,49 +1121,54 @@ export default function Expenses() {
                 <SearchBox value={dayQuery} onChange={setDayQuery} placeholder="Search a day…" />
                 <FilterSelect value={dayFilter} onChange={setDayFilter} label="Filter days by result" options={[{ value: 'all', label: 'All days' }, { value: 'sales', label: 'Days with sales' }, { value: 'loss', label: 'Days at a loss' }]} />
               </div>
-              <div className="inv-no-scrollbar mt-3 max-h-[60vh] overflow-auto rounded-xl border border-gray-200 dark:border-neutral-700">
-                <table className={`w-full table-fixed border-collapse text-[12px]${dayShown.length === 0 ? ' h-full' : ''}`} style={{ minWidth: tableMinWidth('daily') }}>
-                  <ColGroup widths={TABLE_COLS.daily} />
-                  <thead className="sticky top-0 z-20">
-                    <tr className={HEAD_ROW}>
-                      {['Date', 'Net sales', 'COGS', 'Loss', 'Gross profit', 'Payroll', 'Other', 'Total opex', 'Tax', 'Net'].map((h) => (
-                        <th key={h} className={`${TH} ${h === 'Date' ? 'text-left' : 'text-center'}`}>
-                          {h}
-                        </th>
-                      ))}
+              <FinanceTable
+                caption="Daily profit and loss for each day in the current month"
+                ariaLabel="Daily profit and loss table"
+                empty={dayShown.length === 0}
+                className="mt-3 max-h-[60vh] rounded-xl border border-border"
+                columns={[
+                  { label: 'Date', width: TABLE_COLS.daily[0], align: 'left' },
+                  { label: 'Net sales', width: TABLE_COLS.daily[1], align: 'right' },
+                  { label: 'COGS', width: TABLE_COLS.daily[2], align: 'right' },
+                  { label: 'Loss', width: TABLE_COLS.daily[3], align: 'right' },
+                  { label: 'Gross profit', width: TABLE_COLS.daily[4], align: 'right' },
+                  { label: 'Payroll', width: TABLE_COLS.daily[5], align: 'right' },
+                  { label: 'Other', width: TABLE_COLS.daily[6], align: 'right' },
+                  { label: 'Total opex', width: TABLE_COLS.daily[7], align: 'right' },
+                  { label: 'Tax', width: TABLE_COLS.daily[8], align: 'right' },
+                  { label: 'Net', width: TABLE_COLS.daily[9], align: 'right' },
+                ]}
+              >
+                <tbody>
+                  {dayShown.map((r: DayRow) => (
+                    <tr key={r.day} className={`${FINANCE_TABLE_ROW} text-right tabular-nums`}>
+                      <td className={`${CELL} text-left text-foreground`}>
+                        {dayShort(r.day)}
+                        <span className="ml-2 text-[11px] text-muted-foreground">{r.tickets} tix</span>
+                      </td>
+                      <td className={`${CELL} text-right text-foreground`}>{formatMoney(r.netSales)}</td>
+                      <td className={`${CELL} text-right text-muted-foreground`}>{r.cogs ? formatMoney(r.cogs) : '—'}</td>
+                      <td className={`${CELL} text-right text-muted-foreground`}>{r.loss ? formatMoney(r.loss) : '—'}</td>
+                      <td className={`${CELL} text-right ${r.grossProfit < 0 ? 'font-bold underline decoration-1 underline-offset-2' : ''}`}>{formatMoney(r.grossProfit)}</td>
+                      <td className={`${CELL} text-right text-muted-foreground`}>{r.payroll ? formatMoney(r.payroll) : '—'}</td>
+                      <td className={`${CELL} text-right text-muted-foreground`}>{r.other ? formatMoney(r.other) : '—'}</td>
+                      <td className={`${CELL} text-right`}>{formatMoney(r.totalOpex)}</td>
+                      <td className={`${CELL} text-right text-muted-foreground`}>{r.tax ? formatMoney(r.tax) : '—'}</td>
+                      <td className={`${CELL} text-right font-bold ${r.net < 0 ? 'underline decoration-1 underline-offset-2' : ''}`}>{formatMoney(r.net)}</td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {dayShown.map((r: DayRow) => (
-                      <tr key={r.day} className="group border-b border-gray-100 text-center tabular-nums transition-colors last:border-0 dark:border-neutral-800">
-                        <td className={`${CELL} text-left text-gray-900 dark:text-gray-50`}>
-                          {dayShort(r.day)}
-                          <span className="ml-2 text-[11px] text-gray-400 dark:text-gray-500">{r.tickets} tix</span>
-                        </td>
-                        <td className={CELL}>{formatMoney(r.netSales)}</td>
-                        <td className={`${CELL} text-gray-600 dark:text-gray-300`}>{r.cogs ? formatMoney(r.cogs) : '—'}</td>
-                        <td className={`${CELL} text-gray-600 dark:text-gray-300`}>{r.loss ? formatMoney(r.loss) : '—'}</td>
-                        <td className={`${CELL} ${r.grossProfit < 0 ? 'font-bold underline decoration-1 underline-offset-2' : ''}`}>{formatMoney(r.grossProfit)}</td>
-                        <td className={`${CELL} text-gray-600 dark:text-gray-300`}>{r.payroll ? formatMoney(r.payroll) : '—'}</td>
-                        <td className={`${CELL} text-gray-600 dark:text-gray-300`}>{r.other ? formatMoney(r.other) : '—'}</td>
-                        <td className={CELL}>{formatMoney(r.totalOpex)}</td>
-                        <td className={`${CELL} text-gray-600 dark:text-gray-300`}>{r.tax ? formatMoney(r.tax) : '—'}</td>
-                        <td className={`${CELL} font-bold ${r.net < 0 ? 'underline decoration-1 underline-offset-2' : ''}`}>{formatMoney(r.net)}</td>
-                      </tr>
-                    ))}
-                    {dayShown.length === 0 && (
-                      <tr>
-                        <td colSpan={10} className="px-3 py-0 align-middle">
-                          <Empty filtered={dayQuery.trim() !== '' || dayFilter !== 'all'} title="Nothing was sold or spent on these days" filteredTitle="No days match these filters" body="Punch a ticket on the till or post a cost and its day appears here." filteredBody="Clear the search or choose All days." icon={FileSpreadsheet} />
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                  ))}
+                  {dayShown.length === 0 && (
+                    <tr>
+                      <td colSpan={10} className="px-3 py-0 align-middle">
+                        <Empty filtered={dayQuery.trim() !== '' || dayFilter !== 'all'} title="Nothing was sold or spent on these days" filteredTitle="No days match these filters" body="Punch a ticket on the till or post a cost and its day appears here." filteredBody="Clear the search or choose All days." icon={FileSpreadsheet} />
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </FinanceTable>
             </Card>
 
-            <div className="grid w-full grid-cols-2 gap-3 xl:grid-cols-4">
+            <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Kpi label="Financial events" value={String(actStats.total)} delta="" better={actStats.total > 0} hint="Expense, payroll and refund writes" icon={Activity} />
               <Kpi label="Adds · edits · deletes" value={String(actStats.writes)} delta="" better={actStats.writes > 0} hint="Ledger changes in the trail" icon={Pencil} />
               <Kpi label="Flagged" value={String(actStats.flagged)} delta="" better={actStats.flagged === 0} hint="Warning or critical severity" icon={AlertTriangle} />
@@ -1185,40 +1180,40 @@ export default function Expenses() {
                 <SearchBox value={actQuery} onChange={setActQuery} placeholder="Search an event or its detail…" />
                 <FilterSelect value={actFilter} onChange={setActFilter} label="Filter events by severity" options={[{ value: 'all', label: 'Any severity' }, { value: 'critical', label: 'Critical' }, { value: 'warning', label: 'Warning' }, { value: 'success', label: 'Success' }, { value: 'info', label: 'Info' }]} />
               </div>
-              <div className="inv-no-scrollbar mt-3 max-h-[60vh] overflow-auto rounded-xl border border-gray-200 dark:border-neutral-700">
-                <table className={`w-full table-fixed border-collapse text-[12px]${actStats.rows.length === 0 ? ' h-full' : ''}`} style={{ minWidth: tableMinWidth('activity') }}>
-                  <ColGroup widths={TABLE_COLS.activity} />
-                  <thead className="sticky top-0 z-20">
-                    <tr className={HEAD_ROW}>
-                      {['Event', 'Detail', 'Severity', 'Staff', 'When'].map((h) => (
-                        <th key={h} className={`${TH} ${h === 'Event' ? 'text-left' : 'text-center'}`}>
-                          {h}
-                        </th>
-                      ))}
+              <FinanceTable
+                caption="Financial activity trail with event detail, severity, staff and timestamp"
+                ariaLabel="Financial activity table"
+                empty={actStats.rows.length === 0}
+                className="mt-3 max-h-[60vh] rounded-xl border border-border"
+                columns={[
+                  { label: 'Event', width: TABLE_COLS.activity[0], align: 'left' },
+                  { label: 'Detail', width: TABLE_COLS.activity[1], align: 'left' },
+                  { label: 'Severity', width: TABLE_COLS.activity[2], align: 'center' },
+                  { label: 'Staff', width: TABLE_COLS.activity[3], align: 'left' },
+                  { label: 'When', width: TABLE_COLS.activity[4], align: 'right' },
+                ]}
+              >
+                <tbody>
+                  {actStats.rows.map((a) => (
+                    <tr key={a.id} className={FINANCE_TABLE_ROW}>
+                      <td className={`${CELL} text-left font-semibold text-foreground`}>{a.action}</td>
+                      <td className={`${CELL} text-left text-muted-foreground`}>{a.detail}</td>
+                      <td className={`${CELL} text-center`}>
+                        <Chip text={a.severity ?? 'info'} solid={a.severity === 'critical' || a.severity === 'warning'} />
+                      </td>
+                      <td className={`${CELL} text-left text-muted-foreground`}>{staffName(a.actorId)}</td>
+                      <td className={`${CELL} text-right tabular-nums text-muted-foreground`}>{new Date(a.ts).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {actStats.rows.map((a) => (
-                      <tr key={a.id} className="group border-b border-gray-100 transition-colors last:border-0 dark:border-neutral-800">
-                        <td className={`${CELL} text-left font-semibold text-gray-900 dark:text-gray-50`}>{a.action}</td>
-                        <td className={`${CELL} text-center text-gray-600 dark:text-gray-300`}>{a.detail}</td>
-                        <td className={`${CELL} text-center`}>
-                          <Chip text={a.severity ?? 'info'} solid={a.severity === 'critical' || a.severity === 'warning'} />
-                        </td>
-                        <td className={`${CELL} text-center text-gray-600 dark:text-gray-300`}>{staffName(a.actorId)}</td>
-                        <td className={`${CELL} text-center tabular-nums text-gray-500 dark:text-gray-400`}>{new Date(a.ts).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
-                      </tr>
-                    ))}
-                    {actStats.rows.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="px-3 py-0 align-middle">
-                          <Empty filtered={actStats.filtered} title="No financial events recorded yet" filteredTitle="No events match these filters" body="Expense, payroll and refund writes appear here." filteredBody="Clear the search or choose Any severity." icon={Activity} />
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                  ))}
+                  {actStats.rows.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-0 align-middle">
+                        <Empty filtered={actStats.filtered} title="No financial events recorded yet" filteredTitle="No events match these filters" body="Expense, payroll and refund writes appear here." filteredBody="Clear the search or choose Any severity." icon={Activity} />
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </FinanceTable>
             </Card>
           </>
         )}
@@ -1234,8 +1229,8 @@ export default function Expenses() {
 
 const METHODS = ['Cash', 'Card', 'Bank Transfer', 'Check'] as const;
 const STATUSES: ExpenseStatus[] = ['Paid', 'Pending', 'Overdue'];
-const FIELD = 'min-h-11 rounded-lg border border-gray-300 bg-white px-3 text-[13px] text-gray-900 outline-none focus:border-gray-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-gray-100';
-const LABEL = 'text-[11px] font-semibold text-gray-600 dark:text-gray-300';
+const FIELD = 'min-h-11 rounded-lg border border-border bg-background px-3 text-[13px] text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-ring/15';
+const LABEL = 'text-[11px] font-semibold text-muted-foreground';
 
 function Required({ children }: { children: ReactNode }) {
   return (
@@ -1285,12 +1280,13 @@ function ExpenseModal({ expense, onClose, canWrite, categories }: { expense: Exp
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
-      <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-2xl bg-white shadow-xl dark:bg-neutral-900">
-        <div className="bg-[#000000] px-5 py-4 dark:bg-neutral-950">
-          <h3 className="text-[15px] font-bold text-white">{expense ? 'Edit expense' : 'Add manual expense'}</h3>
+      <div className="flex max-h-[calc(100dvh-2rem)] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-xl">
+        <div className="shrink-0 bg-[#000000] px-5 py-4">
+          <h3 className="text-[13px] font-bold text-white">{expense ? 'Edit expense' : 'Add manual expense'}</h3>
           <p className="text-[11px] text-white/60">Only costs no module already records belong here.</p>
         </div>
-        <div className="inv-no-scrollbar flex flex-1 flex-col gap-3 overflow-y-auto p-5">
+        <FinanceScroll className="min-h-0 flex-1 p-5">
+          <div className="flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1">
               <Required>Date</Required>
@@ -1340,15 +1336,16 @@ function ExpenseModal({ expense, onClose, canWrite, categories }: { expense: Exp
               <select value={form.status} onChange={(e) => set('status', e.target.value as ExpenseStatus)} className={FIELD}>{STATUSES.map((s) => <option key={s}>{s}</option>)}</select>
             </label>
           </div>
-          <p className="rounded-lg bg-gray-50 px-3 py-2 text-[11px] leading-relaxed text-gray-500 dark:bg-neutral-950 dark:text-gray-400">
+          <p className="rounded-lg bg-muted px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
             A supplier link makes an unpaid line a debit on that supplier&apos;s account — the balance views already read it. Receipt files are not stored by this app, so the paper trail stays outside the till.
           </p>
-          <div className="rounded-lg bg-gray-50 px-3 py-2 text-[11px] text-gray-500 dark:bg-neutral-950 dark:text-gray-400">
-            Approved by <span className="font-semibold text-gray-700 dark:text-gray-200">{session?.name ?? 'no session'}</span> · {session?.accessLevel ?? '—'} · written to the audit trail
+          <div className="rounded-lg bg-muted px-3 py-2 text-[11px] text-muted-foreground">
+            Approved by <span className="font-semibold text-foreground">{session?.name ?? 'no session'}</span> · {session?.accessLevel ?? '—'} · written to the audit trail
           </div>
-        </div>
-        <div className="flex justify-end gap-2 border-t border-gray-100 px-5 py-4 dark:border-neutral-800">
-          <button type="button" onClick={onClose} className="min-h-11 rounded-lg border border-gray-300 px-4 text-[13px] font-semibold text-gray-600 hover:bg-gray-50 dark:border-neutral-700 dark:text-gray-300 dark:hover:bg-neutral-800">Cancel</button>
+          </div>
+        </FinanceScroll>
+        <div className="flex shrink-0 justify-end gap-2 border-t border-border px-5 py-4">
+          <button type="button" onClick={onClose} className={`${BTN} min-h-11 px-4 text-[13px]`}>Cancel</button>
           <button type="button" onClick={save} disabled={!valid} className={`min-h-11 rounded-lg px-4 text-[13px] font-semibold disabled:opacity-40 ${SOLID}`}>{expense ? 'Save changes' : 'Add expense'}</button>
         </div>
       </div>
@@ -1361,12 +1358,12 @@ function DeletePin({ id, pin, setPin, onDone, onCancel }: { id: number; pin: str
   const ok = getStaffSnapshot().some((s) => s.pin === pin && canApprove(s.role) && s.status === 'active');
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
-      <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl dark:bg-neutral-900">
-        <h3 className="text-[15px] font-bold text-gray-900 dark:text-gray-50">Delete this expense?</h3>
-        <p className="mt-1 text-[12px] leading-relaxed text-gray-500 dark:text-gray-400">The line leaves the ledger and every profit figure that used it. A manager or owner PIN from the live staff list is required.</p>
+      <div className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-border bg-card p-5 shadow-xl">
+        <h3 className="text-[13px] font-bold text-foreground">Delete this expense?</h3>
+        <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">The line leaves the ledger and every profit figure that used it. A manager or owner PIN from the live staff list is required.</p>
         <input type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="Manager PIN" className={`${FIELD} mt-3 w-full`} />
         <div className="mt-4 flex justify-end gap-2">
-          <button type="button" onClick={onCancel} className="min-h-11 rounded-lg border border-gray-300 px-4 text-[13px] font-semibold text-gray-600 hover:bg-gray-50 dark:border-neutral-700 dark:text-gray-300 dark:hover:bg-neutral-800">Cancel</button>
+          <button type="button" onClick={onCancel} className={`${BTN} min-h-11 px-4 text-[13px]`}>Cancel</button>
           <button
             type="button"
             disabled={!ok}
@@ -1375,7 +1372,7 @@ function DeletePin({ id, pin, setPin, onDone, onCancel }: { id: number; pin: str
               logActivity('Expense deleted', `Line ${id} removed from the ledger`, { module: 'finance', severity: 'warning' });
               onDone();
             }}
-            className="min-h-11 rounded-lg bg-destructive px-4 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-40"
+            className="min-h-11 rounded-lg bg-destructive px-4 text-[13px] font-semibold text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:opacity-40"
           >
             Delete
           </button>
