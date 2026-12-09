@@ -8,7 +8,21 @@ const errors = [];
 
 async function open(empty = false) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  // Seeded localStorage must stay local: the live sync engine would push it to the
+  // cloud and pull other devices' orders back over the empty case.
+  await context.route('**/api/sync*', (route) => route.abort());
+  await context.route('**/api/orders/sync*', (route) => route.abort());
   await context.addInitScript(empty => {
+    // Every fixture line is named after a dish the shipped menu used to carry, which is
+    // exactly what PURGE_FLAG in lib/demo-data.ts deletes at boot. This is a fixture, not
+    // demo data, so stamp the marker (bump it in the same commit as the flag).
+    localStorage.setItem('pos:demo-purged-v4', '1');
+    // The card ranks only dishes the venue sells (pos:catalog-products), so the seeded
+    // menu must list every dish the scenario exercises — the cancelled and out-of-window
+    // ones included, so their exclusion tests the window and status, not the catalog.
+    localStorage.setItem('pos:catalog-products', JSON.stringify(
+      ['Chicken Tikka', 'Zinger Burger', 'Nuggets', 'Regular Fries', 'Creamy Pasta', 'Kabab Roll', 'Older dish', 'Outside dish', 'Cancelled dish'].map((name, i) => ({ id: i + 1, name, category: 'test', price: 100 })),
+    ));
     const names = ['Chicken Tikka', 'Zinger Burger', 'Nuggets', 'Regular Fries', 'Creamy Pasta', 'Kabab Roll'];
     let seq = 0;
     const line = (name, total = 100, variant) => ({
@@ -40,7 +54,7 @@ async function open(empty = false) {
   await page.waitForTimeout(1200);
   for (let i = 0; i < pin.length; i++) await page.locator('input[maxlength="1"]').nth(i).fill(pin[i]);
   await page.waitForTimeout(6000);
-  const card = page.locator('[data-overview-grid="menu"] > [data-slot="card"]').filter({ hasText: 'Top Selling Dishes' }).first();
+  const card = page.locator('[data-slot="card"]').filter({ hasText: 'Top Selling Dishes' }).first();
   await card.waitFor({ timeout: 30000 });
   return { context, page, card };
 }
@@ -49,13 +63,13 @@ async function rows(card) {
   return card.evaluate(el => Array.from(el.querySelectorAll('li'), (li) => {
     const spans = Array.from(li.querySelectorAll('span'));
     const paras = Array.from(li.querySelectorAll('p'));
-    return { rank: spans[0]?.textContent, name: paras[0]?.textContent, sub: paras[1]?.textContent, tickets: spans[1]?.textContent, money: spans[2]?.textContent };
+    return { rank: spans[0]?.textContent, name: paras[0]?.textContent, sub: paras[2]?.textContent, tickets: paras[1]?.textContent, money: spans[1]?.textContent };
   }));
 }
 
 /** The board's tiered row keeps its cards level; this is the parity contract the flat board used to
- *  assert against a sibling tile, retargeted to the three cards that now share the menu row. */
-const tierHeights = (card) => card.evaluate(el => Array.from(el.parentElement.children, child => Math.round(child.getBoundingClientRect().height)));
+ *  assert against a sibling tile, retargeted to the three tile wrappers of the overview-menu grid. */
+const tierHeights = (card) => card.evaluate(el => Array.from(el.closest('[data-overview-grid="overview-menu"]').children, child => Math.round(child.getBoundingClientRect().height)));
 const period = async (view, label) => {
   await view.page.locator('[aria-label="Filter by period"]').click();
   await view.page.getByRole('option', { name: label, exact: true }).click();
@@ -67,7 +81,7 @@ try {
   await period(full, 'Last 7 Days');
 
   const heights = await tierHeights(full.card);
-  assert.equal(heights.length, 3, 'the menu tier is the dishes, the insights and the quadrants');
+  assert.equal(heights.length, 4, 'the menu tier is the dishes, the insights, the cash position and the channel mix');
   assert.ok(Math.max(...heights) - Math.min(...heights) < 1, `menu cards are level (${heights.join('/')})`);
 
   const week = await rows(full.card);
@@ -88,7 +102,8 @@ try {
   assert.ok(!(await full.card.innerText()).includes('Older dish'), 'the 7-day window has not reached 25 Oct');
 
   const geometry = await full.card.evaluate(el => {
-    const insights = Array.from(el.parentElement.children).find(e => e.textContent.includes('Business Insights'));
+    const grid = el.closest('[data-overview-grid="overview-menu"]');
+    const insights = Array.from(grid.children).find(e => e.textContent.includes('Business Insights'));
     const a = el.getBoundingClientRect(), b = insights.getBoundingClientRect();
     return { x: a.x, width: a.width, insightsX: b.x, top: a.top };
   });
@@ -121,8 +136,8 @@ try {
 
   const empty = await open(true);
   assert.equal(await empty.card.locator('li').count(), 0);
-  assert.ok((await empty.card.innerText()).includes('No dishes ordered in this period'));
-  assert.ok((await empty.card.innerText()).includes('Ranked by tickets'), 'an empty card still says how it would rank');
+  assert.ok((await empty.card.innerText()).includes('No dishes ordered'));
+  assert.ok((await empty.card.innerText()).includes('By tickets'), 'an empty card still says how it would rank');
   // The row is content-driven, so an empty tier is shorter than a populated one — that is honest,
   // not a regression. What must survive is that the three cards still share one height and that an
   // empty card keeps its header and message instead of collapsing to a strip.

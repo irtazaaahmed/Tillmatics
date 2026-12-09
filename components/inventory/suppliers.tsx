@@ -1,67 +1,75 @@
 'use client';
 
+// Inventory ▸ Suppliers — rebuilt cleanly from scratch.
+//
+// Store-backed supplier directory linked to Inventory Items (preferredSupplierId),
+// Purchase Orders, Expenses, and Supplier Payments. Tracks per-supplier stock value,
+// Paid / Due balances, order history, returns, and printable joint thermal receipts.
+
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { registerExportProvider } from '@/lib/csv-export';
-import { LiveEmptyState } from '@/components/operations/live-orders';
 import {
-  Plus,
+  Boxes,
+  ChevronDown,
+  ClipboardList,
+  Eye,
+  Pencil,
+  Printer,
+  Search,
+  Trash2,
   Truck,
   Wallet,
-  Boxes,
-  ClipboardList,
-  Search,
-  ChevronDown,
-  Eye,
 } from 'lucide-react';
-import { ReceiptIcon } from '@/components/inventory/receipt-icon';
+import { registerExportProvider } from '@/lib/csv-export';
+import { getCurrency } from '@/lib/pos-store';
 import { useBrand } from '@/lib/brand-store';
-import {
-  useSuppliers,
-  useInventoryItems,
-  usePurchaseOrders,
-  useExpenses,
-  useSupplierPayments,
-  saveSupplier,
-  deleteSupplier,
-  computeSupplierBalance,
-  ITEM_CATEGORIES,
-  type Supplier,
-  type ItemCategory,
-  type SupplierBalance,
-  type PurchaseOrder,
-} from '@/lib/inventory-store';
+import { printScreenNode } from '@/components/cashier/direct-printer';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { ReceiptIcon } from '@/components/inventory/receipt-icon';
+import { ReturnActionButton } from '@/components/inventory/return-to-supplier-shared';
+import { SupplierIntelPanel } from '@/components/shared/decision-panels';
 import {
   Button,
-  Card,
-  Select,
+  EmptyPanel,
+  FieldLabel,
   Input,
   Modal,
-  Badge,
-  FieldLabel,
   money,
   useToast,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/reports/report-ui';
-import { ReturnActionButton } from '@/components/inventory/return-to-supplier-shared';
+import {
+  ITEM_CATEGORIES,
+  computeReceiptSettlements,
+  computeSupplierBalance,
+  deleteSupplier,
+  receiptLineAccepted,
+  recordSupplierPayment,
+  saveSupplier,
+  useExpenses,
+  useInventoryItems,
+  usePurchaseOrders,
+  useReceipts,
+  useSupplierPayments,
+  useSupplierReturns,
+  useSuppliers,
+  type ItemCategory,
+  type PaymentMethod,
+  type PurchaseOrder,
+  type ReceivingLog,
+  type Supplier,
+  type SupplierBalance,
+  type SupplierReturn,
+} from '@/lib/inventory-store';
 
-/* -------------------------------------------------------------------------- */
-/* The Suppliers tab is a store-backed supplier DIRECTORY. It is linked to the */
-/* shared inventory store the same way every other tab is: it reads suppliers, */
-/* items, POs, expenses and payments straight from `lib/inventory-store.ts`.    */
-/*                                                                              */
-/* The concrete Supplier ⇄ Inventory relationship is `InventoryItem            */
-/* .preferredSupplierId === supplier.id` — so each supplier row shows the       */
-/* inventory items sourced from it, plus the joint Paid / Outstanding balance   */
-/* across all of that supplier's POs and expenses. Placing purchase orders      */
-/* lives on the Procurement tab, not here.                                      */
-/* -------------------------------------------------------------------------- */
+/* --------------------------------- Helpers -------------------------------- */
 
 const PAYMENT_TERMS = ['Prepaid', 'Net 7', 'Net 15', 'Net 30', 'Net 45', 'Net 60'];
 
-/* Shared column widths so the fixed header and the scrollable body stay aligned.
-   Using table-fixed with an identical colgroup keeps the two tables in lockstep,
-   matching the Stock Levels screen. */
-const SUPPLIER_COL_WIDTHS = [210, 150, 80, 120, 110, 110, 100, 120];
+const STATUS_OPTIONS = [
+  { key: 'all', label: 'All Statuses' },
+  { key: 'active', label: 'Active' },
+  { key: 'inactive', label: 'Inactive' },
+] as const;
 
 const RANGE_OPTIONS = [
   { label: 'All time', days: 0 },
@@ -70,7 +78,10 @@ const RANGE_OPTIONS = [
   { label: 'Last 90 days', days: 90 },
   { label: 'Last year', days: 365 },
 ];
-const SUPPLIER_TABLE_MIN_WIDTH = SUPPLIER_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+const SUPPLIER_COL_WIDTHS = [215, 165, 70, 114, 108, 112, 92, 206];
+const SUPPLIER_TABLE_MIN_W = SUPPLIER_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
 function SupplierColGroup() {
   return (
     <colgroup>
@@ -81,16 +92,17 @@ function SupplierColGroup() {
   );
 }
 
-/* Shared, purely-derived order summary for a (clustered) supplier: every item
-   ever ordered from it aggregated across POs, plus the PO list. Used by both the
-   read-only Eye popup and the Purchase Orders / Items toggle view. */
+const isOpenPO = (p: PurchaseOrder) =>
+  ['Sent', 'Acknowledged', 'Partially Received'].includes(p.status) &&
+  p.items.some((it) => it.qtyOrdered - it.qtyReceived - (it.qtyCancelled ?? 0) > 0);
+
 function buildSupplierOrderData(
   purchaseOrders: PurchaseOrder[],
+  receipts: ReceivingLog[],
   ids: number[],
   rangeDays: number,
 ) {
   const idSet = new Set(ids);
-  // Lower bound (inclusive) as a YYYY-MM-DD string; empty = no lower bound.
   let cutoff = '';
   if (rangeDays > 0) {
     const d = new Date();
@@ -105,10 +117,29 @@ function buildSupplierOrderData(
         (!cutoff || p.createdAt.slice(0, 10) >= cutoff),
     )
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+
+  const directGrns = receipts
+    .filter(
+      (r) =>
+        r.poId === null &&
+        idSet.has(r.supplierId) &&
+        (!cutoff || r.dateReceived.slice(0, 10) >= cutoff),
+    )
+    .sort((a, b) => (a.dateReceived < b.dateReceived ? 1 : -1));
+
   const byItem = new Map<
     number,
-    { itemName: string; qtyOrdered: number; qtyReceived: number; qtyDelivered: number; qtyAccepted: number; unitCost: number; total: number }
+    {
+      itemName: string;
+      qtyOrdered: number;
+      qtyReceived: number;
+      qtyDelivered: number;
+      qtyAccepted: number;
+      unitCost: number;
+      total: number;
+    }
   >();
+
   for (const p of pos) {
     for (const it of p.items) {
       const row = byItem.get(it.itemId) ?? {
@@ -125,14 +156,35 @@ function buildSupplierOrderData(
       row.qtyDelivered += it.qtyDelivered ?? it.qtyReceived;
       row.qtyAccepted += it.qtyAccepted ?? it.qtyReceived;
       row.total += it.total;
-      // Weighted-average unit cost across this supplier's orders of the item.
+      row.unitCost = row.qtyOrdered > 0 ? row.total / row.qtyOrdered : it.unitCost;
+      byItem.set(it.itemId, row);
+    }
+  }
+  for (const r of directGrns) {
+    for (const it of r.items) {
+      const accepted = receiptLineAccepted(it);
+      const lineVal = accepted * it.unitCost;
+      const row = byItem.get(it.itemId) ?? {
+        itemName: it.itemName,
+        qtyOrdered: 0,
+        qtyReceived: 0,
+        qtyDelivered: 0,
+        qtyAccepted: 0,
+        unitCost: it.unitCost,
+        total: 0,
+      };
+      row.qtyOrdered += it.qtyReceived;
+      row.qtyReceived += it.qtyReceived;
+      row.qtyDelivered += it.qtyReceived;
+      row.qtyAccepted += accepted;
+      row.total += lineVal;
       row.unitCost = row.qtyOrdered > 0 ? row.total / row.qtyOrdered : it.unitCost;
       byItem.set(it.itemId, row);
     }
   }
   const rows = Array.from(byItem.values()).sort((a, b) => b.total - a.total);
   const grandTotal = rows.reduce((s, r) => s + r.total, 0);
-  return { pos, rows, grandTotal };
+  return { pos, directGrns, rows, grandTotal };
 }
 
 type FormState = Omit<Supplier, 'id' | 'totalOrders' | 'totalSpend' | 'outstanding'> & {
@@ -153,70 +205,53 @@ const emptyForm = (): FormState => ({
   creditLimit: 0,
 });
 
+/* ---------------------------------- Root ---------------------------------- */
+
 export default function Suppliers() {
   const suppliers = useSuppliers();
   const items = useInventoryItems();
   const purchaseOrders = usePurchaseOrders();
+  const receipts = useReceipts();
+  const returns = useSupplierReturns();
   const expenses = useExpenses();
   const payments = useSupplierPayments();
   const { push } = useToast();
 
-  const [editing, setEditing] = useState<FormState | null>(null);
-  // Read-only "ordered items" popup for a (clustered) supplier.
-  const [viewing, setViewing] = useState<{ rep: Supplier; ids: number[] } | null>(null);
-  // Joint receipt slip for a (clustered) supplier — settles the whole deal.
-  const [receiptFor, setReceiptFor] = useState<
-    { name: string; ids: number[]; billed: number; paid: number; outstanding: number } | null
-  >(null);
-  // Time window for the orders popup (days back; 0 = all time).
-  const [viewRange, setViewRange] = useState(0);
-  const [rangeDropdownOpen, setRangeDropdownOpen] = useState(false);
-
-  const [activeDropdownOpen, setActiveDropdownOpen] = useState(false);
-  const [query, setQuery] = useState('');
-
-  // Status filter — detached custom dropdown, matching the Stock Levels toolbar.
+  const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
-  const statusDropdownRef = useRef<HTMLDivElement>(null);
-
-  // Category filter — detached custom dropdown across every supplier category.
+  const [statusOpen, setStatusOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'All' | ItemCategory>('All');
-  const [categoryDropdownOpen, setCategoryDropdownOpen] = useState(false);
-  const categoryDropdownRef = useRef<HTMLDivElement>(null);
+  const [categoryOpen, setCategoryOpen] = useState(false);
 
-  // Header "New Supplier" button (admin panel + inventory page) dispatches this.
+  const [editing, setEditing] = useState<FormState | null>(null);
+  const [viewing, setViewing] = useState<{ rep: Supplier; ids: number[] } | null>(null);
+  const [payingFor, setPayingFor] = useState<{
+    rep: Supplier;
+    ids: number[];
+    outstanding: number;
+    returnCredit: number;
+  } | null>(null);
+  const [receiptFor, setReceiptFor] = useState<{
+    name: string;
+    ids: number[];
+    billed: number;
+    paid: number;
+    outstanding: number;
+    returnCredit: number;
+  } | null>(null);
+  const [showReliability, setShowReliability] = useState(false);
+
   useEffect(() => {
-    const open = () => setEditing(emptyForm());
-    window.addEventListener('pos:new-supplier', open);
-    return () => window.removeEventListener('pos:new-supplier', open);
+    const onNew = () => setEditing(emptyForm());
+    const onRel = () => setShowReliability(true);
+    window.addEventListener('pos:new-supplier', onNew);
+    window.addEventListener('pos:supplier-reliability', onRel);
+    return () => {
+      window.removeEventListener('pos:new-supplier', onNew);
+      window.removeEventListener('pos:supplier-reliability', onRel);
+    };
   }, []);
 
-  // Close the status dropdown when clicking outside of it.
-  useEffect(() => {
-    if (!statusDropdownOpen) return;
-    function onClick(e: MouseEvent) {
-      if (statusDropdownRef.current && !statusDropdownRef.current.contains(e.target as Node)) {
-        setStatusDropdownOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', onClick);
-    return () => document.removeEventListener('mousedown', onClick);
-  }, [statusDropdownOpen]);
-
-  // Close the category dropdown when clicking outside of it.
-  useEffect(() => {
-    if (!categoryDropdownOpen) return;
-    function onClick(e: MouseEvent) {
-      if (categoryDropdownRef.current && !categoryDropdownRef.current.contains(e.target as Node)) {
-        setCategoryDropdownOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', onClick);
-    return () => document.removeEventListener('mousedown', onClick);
-  }, [categoryDropdownOpen]);
-
-  /* Supplier ⇄ inventory link: items whose preferred source is this supplier. */
   const itemsBySupplier = useMemo(() => {
     const map = new Map<number, typeof items>();
     for (const it of items) {
@@ -227,10 +262,6 @@ export default function Suppliers() {
     return map;
   }, [items]);
 
-  /* Every category the supplier UI should offer: the built-in list plus any
-     custom categories created in the Add Item form (stored on items) and any
-     already assigned to a supplier. Keeps the filter + picker in sync with
-     Stock Levels so new categories show up here immediately. */
   const allCategories = useMemo(
     () =>
       Array.from(
@@ -239,54 +270,25 @@ export default function Suppliers() {
           ...items.map((i) => i.category),
           ...suppliers.flatMap((s) => s.categories),
         ]),
-      ) as ItemCategory[],
+      ).sort((a, b) => a.localeCompare(b)) as ItemCategory[],
     [items, suppliers],
   );
 
-  // A PO is "open" only when it is out with the supplier AND still has goods
-  // outstanding — matching the Receiving queue's definition. This excludes
-  // Drafts, fully received / over-received orders, and Partially Received POs
-  // whose remaining quantity was cancelled (rule 17), so the count agrees with
-  // what actually shows up to receive against.
-  const isOpenPO = (p: PurchaseOrder) =>
-    ['Sent', 'Acknowledged', 'Partially Received'].includes(p.status) &&
-    p.items.some((it) => it.qtyOrdered - it.qtyReceived - (it.qtyCancelled ?? 0) > 0);
-
-  const openPOCount = (supplierId: number) =>
-    purchaseOrders.filter((p) => p.supplierId === supplierId && isOpenPO(p)).length;
-
-  const balanceOf = (supplierId: number) =>
-    computeSupplierBalance(suppliers, expenses, payments, supplierId).outstanding;
-
-  const totalOutstanding = useMemo(
-    () => suppliers.reduce((s, sup) => s + balanceOf(sup.id), 0),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [suppliers, expenses, payments],
-  );
-  const linkedItemCount = items.filter((i) =>
-    suppliers.some((s) => s.id === i.preferredSupplierId),
-  ).length;
-  const activeCount = suppliers.filter((s) => s.active).length;
-
   const filteredSuppliers = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = search.trim().toLowerCase();
     return suppliers.filter((s) => {
       if (statusFilter === 'active' && !s.active) return false;
       if (statusFilter === 'inactive' && s.active) return false;
       if (categoryFilter !== 'All' && !s.categories.includes(categoryFilter)) return false;
       if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.contactPerson.toLowerCase().includes(q) ||
-        s.categories.some((c) => c.toLowerCase().includes(q))
+      return [s.name, s.contactPerson, s.phone, s.email, ...s.categories].some((v) =>
+        (v || '').toLowerCase().includes(q),
       );
     });
-  }, [suppliers, query, statusFilter, categoryFilter]);
+  }, [suppliers, search, statusFilter, categoryFilter]);
 
-  /* Cluster suppliers sourced from the same person — batches purchased under the
-     same supplier name collapse into a single row whose Paid / Outstanding are
-     the combined totals across every linked account. */
-  const clusteredSuppliers = useMemo(() => {
+  /** Cluster same-named supplier records into a single combined row. */
+  const clusteredRows = useMemo(() => {
     const groups = new Map<string, { rep: Supplier; ids: number[] }>();
     for (const s of filteredSuppliers) {
       const key = s.name.trim().toLowerCase();
@@ -294,547 +296,431 @@ export default function Suppliers() {
       if (g) g.ids.push(s.id);
       else groups.set(key, { rep: s, ids: [s.id] });
     }
-    return Array.from(groups.values());
-  }, [filteredSuppliers]);
+    return Array.from(groups.values()).map(({ rep, ids }) => {
+      const linked = ids.flatMap((id) => itemsBySupplier.get(id) ?? []);
+      const balance = ids.reduce<SupplierBalance>(
+        (acc, id) => {
+          const b = computeSupplierBalance(suppliers, expenses, payments, id);
+          return {
+            fromReceiving: acc.fromReceiving + b.fromReceiving,
+            billedExpenses: acc.billedExpenses + b.billedExpenses,
+            outstandingExpenses: acc.outstandingExpenses + b.outstandingExpenses,
+            paid: acc.paid + b.paid,
+            billed: acc.billed + b.billed,
+            outstanding: acc.outstanding + b.outstanding,
+            returnCredit: +((acc.returnCredit ?? 0) + (b.returnCredit ?? 0)).toFixed(2),
+          };
+        },
+        { fromReceiving: 0, billedExpenses: 0, outstandingExpenses: 0, paid: 0, billed: 0, outstanding: 0, returnCredit: 0 },
+      );
+      const itemsValue = linked.reduce((sum, it) => sum + it.currentStock * it.unitCost, 0);
+      const idSet = new Set(ids);
+      const openPOs = purchaseOrders.filter((p) => idSet.has(p.supplierId) && isOpenPO(p)).length;
+      return { rep, ids, linked, balance, itemsValue: +itemsValue.toFixed(2), openPOs };
+    });
+  }, [filteredSuppliers, itemsBySupplier, suppliers, expenses, payments, purchaseOrders]);
 
-  /* The banner's Export writes the same clustered rows the table shows. The Paid /
-     Due figures the row computes inline are rebuilt here through the SAME
-     computeSupplierBalance() helper — no second copy of the payable maths. */
+  const stats = useMemo(() => {
+    const active = clusteredRows.filter((r) => r.rep.active).length;
+    const linkedItems = clusteredRows.reduce((s, r) => s + r.linked.length, 0);
+    const openPOs = clusteredRows.reduce((s, r) => s + r.openPOs, 0);
+    const outstanding = clusteredRows.reduce((s, r) => s + r.balance.outstanding, 0);
+    return {
+      total: clusteredRows.length,
+      active,
+      linkedItems,
+      openPOs,
+      outstanding: +outstanding.toFixed(2),
+    };
+  }, [clusteredRows]);
+
   useEffect(
     () =>
       registerExportProvider('suppliers', () => ({
         filename: 'suppliers',
         headers: ['Supplier', 'Contact', 'Categories', 'Items', 'Items Value', 'Paid', 'Due', 'Status'],
-        rows: clusteredSuppliers.map(({ rep: s, ids }) => {
-          const linked = ids.flatMap((id) => itemsBySupplier.get(id) ?? []);
-          const balance = ids.reduce<SupplierBalance>(
-            (acc, id) => {
-              const b = computeSupplierBalance(suppliers, expenses, payments, id);
-              return {
-                fromReceiving: acc.fromReceiving + b.fromReceiving,
-                billedExpenses: acc.billedExpenses + b.billedExpenses,
-                outstandingExpenses: acc.outstandingExpenses + b.outstandingExpenses,
-                paid: acc.paid + b.paid,
-                billed: acc.billed + b.billed,
-                outstanding: acc.outstanding + b.outstanding,
-              };
-            },
-            { fromReceiving: 0, billedExpenses: 0, outstandingExpenses: 0, paid: 0, billed: 0, outstanding: 0 },
-          );
-          const itemsValue = linked.reduce((sum, it) => sum + it.currentStock * it.unitCost, 0);
-          return [
-            s.name,
-            s.contactPerson || '',
-            s.categories.join('; '),
-            linked.length,
-            +itemsValue.toFixed(2),
-            +balance.paid.toFixed(2),
-            +balance.outstanding.toFixed(2),
-            s.active ? 'Active' : 'Inactive',
-          ];
-        }),
+        rows: clusteredRows.map(({ rep: s, linked, balance, itemsValue }) => [
+          s.name,
+          s.contactPerson || '',
+          s.categories.join('; '),
+          linked.length,
+          itemsValue,
+          +balance.paid.toFixed(2),
+          +balance.outstanding.toFixed(2),
+          s.active ? 'Active' : 'Inactive',
+        ]),
       })),
-    [clusteredSuppliers, itemsBySupplier, suppliers, expenses, payments],
+    [clusteredRows],
   );
 
-  /* Read-only order summary for the supplier open in the View popup: every item
-     ever ordered from it, aggregated across all POs (qty ordered / received and
-     spend), plus the PO list. Purely derived — nothing here is editable. */
-  const viewData = useMemo(() => {
-    if (!viewing) return null;
-    return buildSupplierOrderData(purchaseOrders, viewing.ids, viewRange);
-  }, [viewing, purchaseOrders, viewRange]);
-
-  const submitForm = () => {
-    if (!editing) return;
-    if (!editing.name.trim()) {
-      push('Supplier name is required', 'error');
-      return;
-    }
-    saveSupplier({
-      ...editing,
-      name: editing.name.trim(),
-      contactPerson: editing.contactPerson.trim(),
-      email: editing.email.trim(),
-      phone: editing.phone.trim(),
-      address: editing.address.trim(),
-    });
-    push(editing.id ? 'Supplier updated' : 'Supplier added', 'success');
-    setEditing(null);
-  };
-
-  const removeSupplier = (s: Supplier) => {
+  const handleDelete = (s: Supplier) => {
     const linked = itemsBySupplier.get(s.id)?.length ?? 0;
     if (linked > 0) {
       push(`Can't delete — ${linked} inventory item${linked === 1 ? '' : 's'} still sourced from ${s.name}`, 'error');
       return;
     }
     deleteSupplier(s.id);
-    push('Supplier removed', 'success');
+    push(`${s.name} removed`, 'success');
   };
 
   return (
-    <div className="flex h-full flex-col gap-5">
-      {/* Summary */}
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
-        <StatCard label="Suppliers" value={String(suppliers.length)} delta="" positive hint={`${activeCount} active`} icon={Truck} />
-        <StatCard label="Linked Items" value={String(linkedItemCount)} delta="" positive hint="Sourced from a supplier" icon={Boxes} />
-        <StatCard label="Open POs" value={String(purchaseOrders.filter(isOpenPO).length)} delta="" positive hint="Awaiting receipt" icon={ClipboardList} />
-        <StatCard label="Total Outstanding" value={money(totalOutstanding)} delta="" positive={totalOutstanding === 0} hint="Payable to suppliers" icon={Wallet} />
+    <div className="flex h-full min-h-0 flex-col gap-5">
+      {/* KPI Summary */}
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard
+          label="Suppliers"
+          value={String(stats.total)}
+          delta=""
+          positive
+          hint={`${stats.active} active`}
+          icon={Truck}
+        />
+        <StatCard
+          label="Linked Items"
+          value={String(stats.linkedItems)}
+          delta=""
+          positive
+          hint="Sourced from shown suppliers"
+          icon={Boxes}
+        />
+        <StatCard
+          label="Open POs"
+          value={String(stats.openPOs)}
+          delta=""
+          positive
+          hint="Awaiting receipt"
+          icon={ClipboardList}
+        />
+        <StatCard
+          label="Total Outstanding"
+          value={money(stats.outstanding)}
+          delta=""
+          positive={stats.outstanding === 0}
+          hint="Payable to suppliers"
+          icon={Wallet}
+        />
       </div>
 
-      {/* Toolbar — unified card matching the Stock Levels screen: flexing search
-          on the left, the primary action on the right. */}
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+      {/* Search & Filters */}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
         <div className="relative min-w-[200px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
           <input
             type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search name, contact or category..."
-            className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search supplier, contact, phone or category..."
+            aria-label="Search suppliers"
+            className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-[13px] text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
 
-        {/* Status filter — detached custom dropdown, matching Stock Levels */}
-        <div className="relative" ref={statusDropdownRef}>
-          <button
-            type="button"
-            onClick={() => setStatusDropdownOpen((o) => !o)}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
+        {/* Status filter */}
+        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Filter by status"
+              className="relative w-auto min-w-[9.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+            >
+              {STATUS_OPTIONS.find((o) => o.key === statusFilter)?.label ?? 'All Statuses'}
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            align="start"
+            side="bottom"
+            sideOffset={4}
           >
-            {statusFilter === 'all' ? 'All Statuses' : statusFilter === 'active' ? 'Active' : 'Inactive'}
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
-          </button>
-          {statusDropdownOpen && (
-            <div className="scrollbar-hide absolute top-full left-0 right-0 z-50 mt-1 max-h-60 min-w-[9rem] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
-              {([
-                { key: 'all', label: 'All Statuses' },
-                { key: 'active', label: 'Active' },
-                { key: 'inactive', label: 'Inactive' },
-              ] as const).map((o) => (
-                <button
-                  key={o.key}
-                  type="button"
-                  onClick={() => {
-                    setStatusFilter(o.key);
-                    setStatusDropdownOpen(false);
-                  }}
-                  className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
-                    statusFilter === o.key ? 'font-semibold text-gray-900' : 'text-gray-700'
-                  }`}
-                >
-                  {o.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Category filter — detached custom dropdown across supplier categories */}
-        <div className="relative" ref={categoryDropdownRef}>
-          <button
-            type="button"
-            onClick={() => setCategoryDropdownOpen((o) => !o)}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
-          >
-            {categoryFilter === 'All' ? 'All Categories' : categoryFilter}
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
-          </button>
-          {categoryDropdownOpen && (
-            <div className="absolute top-full left-0 right-0 z-50 mt-1 min-w-[9rem] rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
+            {STATUS_OPTIONS.map((o) => (
               <button
+                key={o.key}
                 type="button"
                 onClick={() => {
-                  setCategoryFilter('All');
-                  setCategoryDropdownOpen(false);
+                  setStatusFilter(o.key);
+                  setStatusOpen(false);
                 }}
-                className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
-                  categoryFilter === 'All' ? 'font-semibold text-gray-900' : 'text-gray-700'
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  statusFilter === o.key ? 'font-semibold text-gray-900' : 'text-gray-700'
                 }`}
               >
-                All Categories
+                {o.label}
               </button>
-              {allCategories.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => {
-                    setCategoryFilter(c);
-                    setCategoryDropdownOpen(false);
-                  }}
-                  className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
-                    categoryFilter === c ? 'font-semibold text-gray-900' : 'text-gray-700'
-                  }`}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
-          )}
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        {/* Category filter */}
+        <Popover open={categoryOpen} onOpenChange={setCategoryOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Filter by category"
+              className="relative w-auto min-w-[10.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+            >
+              {categoryFilter === 'All' ? 'All Categories' : categoryFilter}
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            className="inv-no-scrollbar z-[120] max-h-64 w-auto min-w-[var(--radix-popover-trigger-width)] overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            align="end"
+            side="bottom"
+            sideOffset={4}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setCategoryFilter('All');
+                setCategoryOpen(false);
+              }}
+              className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                categoryFilter === 'All' ? 'font-semibold text-gray-900' : 'text-gray-700'
+              }`}
+            >
+              All Categories
+            </button>
+            {allCategories.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => {
+                  setCategoryFilter(c);
+                  setCategoryOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  categoryFilter === c ? 'font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {c}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      {/* Suppliers Table */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${clusteredRows.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: SUPPLIER_TABLE_MIN_W }}
+          >
+            <SupplierColGroup />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Supplier</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Categories</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Items</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Items Value</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Paid</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Due</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Status</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {clusteredRows.length === 0 ? (
+                <tr>
+                  <td colSpan={SUPPLIER_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title={suppliers.length === 0 ? 'No suppliers yet' : 'No suppliers match your filters'} />
+                  </td>
+                </tr>
+              ) : (
+                clusteredRows.map(({ rep: s, ids, linked, balance, itemsValue }) => (
+                  <tr key={s.id} className="text-center transition-colors hover:bg-gray-50">
+                    <td className="px-3 py-2.5 text-left align-middle">
+                      <p className="truncate font-semibold text-gray-900" title={s.name}>
+                        {s.name}
+                      </p>
+                      <p className="truncate text-[11px] leading-tight text-gray-400">
+                        {s.contactPerson || s.phone || '—'}
+                      </p>
+                    </td>
+                    <td className="px-3 py-2.5 align-middle">
+                      {s.categories.length > 0 ? (
+                        <div className="flex flex-wrap items-center justify-center gap-1">
+                          {s.categories.slice(0, 2).map((c) => (
+                            <span
+                              key={c}
+                              className="inline-flex items-center rounded-sm bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-700"
+                            >
+                              {c}
+                            </span>
+                          ))}
+                          {s.categories.length > 2 && (
+                            <span className="inline-flex items-center rounded-sm bg-gray-100 px-1.5 py-0.5 text-[11px] font-medium text-gray-500">
+                              +{s.categories.length - 2}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-gray-400">—</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 align-middle tabular-nums text-gray-900">
+                      {linked.length}
+                    </td>
+                    <td className="px-3 py-2.5 align-middle tabular-nums whitespace-nowrap text-gray-900">
+                      {money(itemsValue)}
+                    </td>
+                    <td className="px-3 py-2.5 align-middle tabular-nums whitespace-nowrap text-emerald-700">
+                      {money(balance.paid)}
+                    </td>
+                    <td
+                      className={`px-3 py-2.5 align-middle tabular-nums whitespace-nowrap font-medium ${
+                        (balance.returnCredit ?? 0) > 0
+                          ? 'text-emerald-700'
+                          : balance.outstanding > 0
+                            ? 'text-red-600'
+                            : 'text-gray-500'
+                      }`}
+                    >
+                      {(balance.returnCredit ?? 0) > 0
+                        ? `Cr ${money(balance.returnCredit ?? 0)}`
+                        : money(balance.outstanding)}
+                    </td>
+                    <td className="px-3 py-2.5 align-middle">
+                      <span
+                        className={`inline-flex w-[84px] items-center justify-center rounded-sm px-2 py-1 text-[11px] font-medium ${
+                          s.active ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-600'
+                        }`}
+                      >
+                        {s.active ? 'Active' : 'Inactive'}
+                      </span>
+                    </td>
+                    <td className="px-2 py-2.5 align-middle">
+                      <div className="flex items-center justify-center gap-1">
+                        {(balance.outstanding > 0 || (balance.returnCredit ?? 0) > 0) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPayingFor({
+                                rep: s,
+                                ids,
+                                outstanding: balance.outstanding,
+                                returnCredit: balance.returnCredit ?? 0,
+                              })
+                            }
+                            title={
+                              (balance.returnCredit ?? 0) > 0
+                                ? `Record refund from ${s.name}`
+                                : `Pay receipts for ${s.name}`
+                            }
+                            aria-label={`Pay receipts for ${s.name}`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-emerald-700 transition-colors hover:bg-emerald-50 hover:text-emerald-800"
+                          >
+                            <Wallet className="h-4 w-4" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setViewing({ rep: s, ids })}
+                          title={`Orders placed with ${s.name}`}
+                          aria-label={`Orders placed with ${s.name}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-700 transition-colors hover:bg-gray-100 hover:text-black"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReceiptFor({
+                              name: s.name,
+                              ids,
+                              billed: balance.billed,
+                              paid: balance.paid,
+                              outstanding: balance.outstanding,
+                              returnCredit: balance.returnCredit ?? 0,
+                            })
+                          }
+                          title={`Joint receipt for ${s.name}`}
+                          aria-label={`Joint receipt for ${s.name}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-700 transition-colors hover:bg-gray-100 hover:text-black"
+                        >
+                          <ReceiptIcon className="h-4 w-4" />
+                        </button>
+                        <ReturnActionButton
+                          scope={{ kind: 'supplier', id: s.id, ids }}
+                          label={`Return goods to ${s.name}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-700 transition-colors hover:bg-gray-100 hover:text-black"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setEditing({ ...s })}
+                          title={`Edit ${s.name}`}
+                          aria-label={`Edit ${s.name}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-900 transition-colors hover:bg-gray-100"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(s)}
+                          title={`Delete ${s.name}`}
+                          aria-label={`Delete ${s.name}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-900 transition-colors hover:bg-red-50"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      {/* Directory */}
-      <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {/*
-          The black column header stays mounted when the directory is empty, the
-          same way Stock Levels does it: the header row renders and the message
-          sits below the table, instead of replacing the whole table.
-        */}
-          <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-hidden">
-            {/* Fixed header — the vertical scrollbar below affects only the supplier rows */}
-            <table className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: SUPPLIER_TABLE_MIN_WIDTH }}>
-              <SupplierColGroup />
-              <thead>
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                  {['Supplier', 'Categories', 'Items', 'Items Value', 'Paid', 'Due', 'Status', 'Actions'].map((h, idx) => (
-                    <th key={`${h}-${idx}`} className={`text-[12px] whitespace-nowrap px-3 py-3 font-normal ${h === 'Supplier' ? 'text-left pl-16' : 'text-center'}`}>
-                      <div className={`flex items-center ${h === 'Supplier' ? 'justify-start' : 'justify-center'}`}>{h}</div>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-            </table>
-            {/* Scrollable body — vertical scrollbar starts here, below the header */}
-            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto" style={{ minWidth: SUPPLIER_TABLE_MIN_WIDTH }}>
-              <table className={`w-full table-fixed border-collapse text-[12px]${clusteredSuppliers.length === 0 ? ' h-full' : ''}`} style={{ minWidth: SUPPLIER_TABLE_MIN_WIDTH }}>
-                <SupplierColGroup />
-                <tbody>
-                  {clusteredSuppliers.length === 0 && (
-                    <tr>
-                      <td colSpan={8} className="px-3 py-0 align-middle">
-                        <LiveEmptyState
-                          filtered={suppliers.length > 0}
-                          title="No suppliers yet"
-                          filteredTitle="No suppliers match your search"
-                          body="Suppliers created with New Supplier appear here."
-                          filteredBody={<>No suppliers match the current search.<br />Try clearing the filters.</>}
-                          glyph={<img src="/icons/supplier-handover.png" alt="" aria-hidden="true" className="w-8 h-8" />}
-                        />
-                      </td>
-                    </tr>
-                  )}
-                  {clusteredSuppliers.map(({ rep: s, ids }) => {
-                  const linked = ids.flatMap((id) => itemsBySupplier.get(id) ?? []);
-                  // Combine every linked account into one payable balance.
-                  const balance = ids.reduce<SupplierBalance>(
-                    (acc, id) => {
-                      const b = computeSupplierBalance(suppliers, expenses, payments, id);
-                      return {
-                        fromReceiving: acc.fromReceiving + b.fromReceiving,
-                        billedExpenses: acc.billedExpenses + b.billedExpenses,
-                        outstandingExpenses: acc.outstandingExpenses + b.outstandingExpenses,
-                        paid: acc.paid + b.paid,
-                        billed: acc.billed + b.billed,
-                        outstanding: acc.outstanding + b.outstanding,
-                      };
-                    },
-                    {
-                      fromReceiving: 0,
-                      billedExpenses: 0,
-                      outstandingExpenses: 0,
-                      paid: 0,
-                      billed: 0,
-                      outstanding: 0,
-                    },
-                  );
-                  const outstanding = balance.outstanding;
-                  // Stock-Levels link: combined on-hand value (currentStock ×
-                  // unitCost) of every item sourced from this supplier.
-                  const itemsValue = linked.reduce((s, it) => s + it.currentStock * it.unitCost, 0);
-                  return (
-                    <tr key={s.id} className="group border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50">
-                      <td className="text-[12px] font-normal px-3 py-3">
-                        <div className="flex items-center gap-3 pl-3">
-                          <div className="min-w-0">
-                            <div className="block truncate font-normal text-gray-900">{s.name}</div>
-                            <div className="truncate text-[12px] text-gray-400">{s.contactPerson || '—'}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="text-[12px] font-normal px-3 py-3">
-                      <div className="flex flex-col items-center gap-1">
-                        {s.categories.length ? (
-                          s.categories.map((c) => (
-                            <Badge key={c} className="w-full justify-center bg-gray-100 text-gray-600 text-[12px]">{c}</Badge>
-                          ))
-                        ) : (
-                          <span className="text-gray-400">—</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="text-[12px] font-normal px-3 py-3 text-center">
-                        <span className="inline-flex items-center gap-1.5 font-normal text-gray-700">
-                          {linked.length}
-                        </span>
-                      </td>
-                      <td className="text-[12px] font-normal whitespace-nowrap px-3 py-3 text-center tabular-nums text-gray-900">
-                        {money(itemsValue)}
-                      </td>
-                      <td className="text-[12px] font-normal whitespace-nowrap px-3 py-3 text-center tabular-nums text-emerald-600">
-                        {money(balance.paid)}
-                      </td>
-                      <td className={`text-[12px] font-normal whitespace-nowrap px-3 py-3 text-center tabular-nums ${outstanding > 0 ? 'text-red-600' : 'text-gray-500'}`}>
-                        {money(outstanding)}
-                      </td>
-                      <td className="text-[12px] font-normal px-3 py-3 text-center">
-                        <Badge className={`w-28 justify-center !px-1 !py-1 text-[12px] ${s.active ? 'bg-emerald-600 text-white' : 'bg-gray-500 text-white'}`}>
-                          {s.active ? 'Active' : 'Inactive'}
-                        </Badge>
-                      </td>
-                      <td className="text-[12px] font-normal px-3 py-3">
-                        <div className="flex items-center justify-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100 [&>*]:shrink-0">
-                          <button onClick={() => setViewing({ rep: s, ids })} aria-label={`Orders placed with ${s.name}`} title="Orders" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"><Eye className="h-[15px] w-[15px]" /></button>
-                          <button onClick={() => setReceiptFor({ name: s.name, ids, billed: balance.billed, paid: balance.paid, outstanding })} aria-label={`Joint receipt for ${s.name}`} title="Joint receipt" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"><ReceiptIcon className="h-[15px] w-[15px]" /></button>
-                          {/* §18 Return to supplier — only shows when this
-                              supplier still has unused (available) batch stock
-                              from a GRN; consumed stock is excluded automatically. */}
-                          <ReturnActionButton
-                            scope={{ kind: 'supplier', id: s.id, ids }}
-                  label={`Return goods to ${s.name}`}
-                  className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"
-                          />
-                          <button onClick={() => setEditing({ ...s })} aria-label={`Edit ${s.name}`} title="Edit" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"><img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
-                          <button onClick={() => removeSupplier(s)} aria-label={`Delete ${s.name}`} title="Delete" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50"><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-      </Card>
+      {/* Add / Edit Supplier Modal */}
+      {editing && (
+        <SupplierFormModal
+          initial={editing}
+          allCategories={allCategories}
+          onClose={() => setEditing(null)}
+          onSaved={(msg) => {
+            push(msg, 'success');
+            setEditing(null);
+          }}
+        />
+      )}
 
-      {/* Add / edit supplier */}
-      <Modal
-        open={!!editing}
-        onClose={() => setEditing(null)}
-        title={editing?.id ? 'Edit Supplier' : 'New Supplier'}
-        subtitle="Suppliers are shared across Procurement, Receiving and Payments"
-        icon={<Truck className="h-5 w-5" />}
-        panelClassName="mt-12"
-        bodyClassName="overflow-hidden"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setEditing(null)}>Cancel</Button>
-            <Button onClick={submitForm}>
-              <Plus className="h-4 w-4" />
-              {editing?.id ? 'Save Changes' : 'Add Supplier'}
-            </Button>
-          </>
-        }
-      >
-        {editing && (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Supplier name" className="sm:col-span-2">
-              <Input value={editing.name} onChange={(e) => setEditing((f) => ({ ...f!, name: e.target.value }))} placeholder="e.g. Fresh Valley Farms" />
-            </Field>
-            <Field label="Contact person">
-              <Input value={editing.contactPerson} onChange={(e) => setEditing((f) => ({ ...f!, contactPerson: e.target.value }))} placeholder="e.g. Imran Sheikh" />
-            </Field>
-            <Field label="Phone">
-              <Input value={editing.phone} onChange={(e) => setEditing((f) => ({ ...f!, phone: e.target.value }))} placeholder="e.g. +92 300 1234567" />
-            </Field>
-            <Field label="Email">
-              <Input value={editing.email} onChange={(e) => setEditing((f) => ({ ...f!, email: e.target.value }))} placeholder="sales@example.pk" />
-            </Field>
-            <Field label="Address">
-              <Input value={editing.address} onChange={(e) => setEditing((f) => ({ ...f!, address: e.target.value }))} placeholder="City, area" />
-            </Field>
-            <Field label="Payment terms">
-              <Select value={editing.paymentTerms} onChange={(e) => setEditing((f) => ({ ...f!, paymentTerms: e.target.value }))}>
-                {PAYMENT_TERMS.map((t) => <option key={t}>{t}</option>)}
-              </Select>
-            </Field>
-            <Field label="Lead time (days)">
-              <Input type="number" min={0} value={editing.leadTime} onChange={(e) => setEditing((f) => ({ ...f!, leadTime: Math.max(0, Number(e.target.value)) }))} />
-            </Field>
-            <Field label="Credit limit (Rs)">
-              <Input type="number" min={0} value={editing.creditLimit} onChange={(e) => setEditing((f) => ({ ...f!, creditLimit: Math.max(0, Number(e.target.value)) }))} />
-            </Field>
+      {/* Orders History Modal */}
+      {viewing && (
+        <SupplierOrdersModal
+          supplier={viewing.rep}
+          ids={viewing.ids}
+          purchaseOrders={purchaseOrders}
+          receipts={receipts}
+          onClose={() => setViewing(null)}
+        />
+      )}
 
-            <Field label="Active supplier">
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setActiveDropdownOpen((o) => !o)}
-                  className="w-full px-3 py-2 pr-9 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-[13px] font-normal transition-colors cursor-pointer text-left"
-                >
-                  {editing.active ? 'Active' : 'Inactive'}
-                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-black" />
-                </button>
-                {activeDropdownOpen && (
-                  <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-300 rounded-[7px] shadow-lg z-50">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditing((f) => ({ ...f!, active: true }));
-                        setActiveDropdownOpen(false);
-                      }}
-                      className="w-full px-3 py-2 text-left text-black text-[13px] hover:bg-gray-100"
-                    >
-                      Active
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditing((f) => ({ ...f!, active: false }));
-                        setActiveDropdownOpen(false);
-                      }}
-                      className="w-full px-3 py-2 text-left text-black text-[13px] hover:bg-gray-100"
-                    >
-                      Inactive
-                    </button>
-                  </div>
-                )}
-              </div>
-            </Field>
+      {/* Pay Supplier / Settle Receipts Modal */}
+      {payingFor && (
+        <SupplierPayModal
+          supplier={payingFor.rep}
+          ids={payingFor.ids}
+          outstanding={payingFor.outstanding}
+          returnCredit={payingFor.returnCredit}
+          receipts={receipts}
+          payments={payments}
+          returns={returns}
+          purchaseOrders={purchaseOrders}
+          onClose={() => setPayingFor(null)}
+          onPaid={(msg) => {
+            push(msg, 'success');
+            setPayingFor(null);
+          }}
+        />
+      )}
 
-            <Field label="Supplies categories" className="sm:col-span-2">
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {allCategories.map((c) => {
-                  const on = editing.categories.includes(c);
-                  return (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() =>
-                        setEditing((f) => ({
-                          ...f!,
-                          categories: on ? f!.categories.filter((x) => x !== c) : [...f!.categories, c as ItemCategory],
-                        }))
-                      }
-                      className={`flex h-10 items-center justify-center rounded-lg border text-center text-[13px] font-normal transition-colors ${
-                        on ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-200 text-gray-600 hover:bg-gray-50'
-                      }`}
-                    >
-                      {c}
-                    </button>
-                  );
-                })}
-              </div>
-            </Field>
-          </div>
-        )}
-      </Modal>
-
-      {/* Read-only ordered-items summary */}
-      <Modal
-        open={!!viewing}
-        onClose={() => setViewing(null)}
-        title={viewing ? `Orders — ${viewing.rep.name}` : 'Orders'}
-        subtitle="Everything ordered from this supplier · view only"
-        icon={<Eye className="h-5 w-5" />}
-        footer={<Button variant="secondary" onClick={() => setViewing(null)}>Close</Button>}
-      >
-        {viewing && viewData && (
-          <div className="flex h-full min-h-0 flex-col gap-4">
-            {/* Time window filter — cashier-style dropdown */}
-            <div className="space-y-1.5">
-              <label className="block text-[13px] font-normal uppercase text-gray-600">Ordered in</label>
-              <div className="relative w-56">
-                <button
-                  onClick={() => setRangeDropdownOpen(!rangeDropdownOpen)}
-                  className="w-full cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-2 pr-9 text-left text-[13px] font-normal text-black shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-black/20"
-                >
-                  {RANGE_OPTIONS.find((o) => o.days === viewRange)?.label ?? 'All time'}
-                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-black" />
-                </button>
-                {rangeDropdownOpen && (
-                  <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-y-auto rounded-[7px] border border-gray-300 bg-white shadow-lg" style={{ maxHeight: '360px' }}>
-                    {RANGE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.days}
-                        onClick={() => {
-                          setViewRange(opt.days);
-                          setRangeDropdownOpen(false);
-                        }}
-                        className={`w-full px-3 py-2 text-left text-[13px] ${
-                          viewRange === opt.days
-                            ? 'bg-gray-100 font-normal text-black'
-                            : 'text-black hover:bg-gray-100'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-            {viewData.rows.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-gray-200 py-10 text-center text-[13px] text-gray-400">
-                {viewRange === 0
-                  ? 'No purchase orders have been raised for this supplier yet.'
-                  : 'No purchase orders from this supplier in the selected period.'}
-              </div>
-            ) : (
-              <>
-                {/* Aggregated per-item order totals */}
-                <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-xl border border-gray-200">
-                  <table className="w-full border-collapse text-[12px]">
-                    <thead>
-                      <tr className="sticky top-0 z-10 border-b border-gray-200 bg-gray-50 text-left text-[12px] font-normal text-gray-500 shadow-[inset_0_-1px_0_0_rgb(229,231,235)]">
-                        <th className="text-[12px] font-normal px-4 py-2.5">Item</th>
-                        <th className="text-[12px] font-normal px-4 py-2.5 text-center">Ordered</th>
-                        <th className="text-[12px] font-normal px-4 py-2.5 text-center">Delivered</th>
-                        <th className="text-[12px] font-normal px-4 py-2.5 text-center" title="Accepted into stock (net of returns) — the basis for your dues">Accepted</th>
-                        <th className="text-[12px] font-normal px-4 py-2.5 text-right">Avg Unit Cost</th>
-                        <th className="text-[12px] font-normal px-4 py-2.5 text-right">Total Cost</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {viewData.rows.map((r, i) => (
-                        <tr key={i} className="border-b border-gray-100 last:border-0">
-                          <td className="text-[12px] font-normal px-4 py-2.5 text-gray-900">{r.itemName}</td>
-                          <td className="text-[12px] font-normal px-4 py-2.5 text-center tabular-nums text-gray-700">{r.qtyOrdered}</td>
-                          <td className="text-[12px] font-normal px-4 py-2.5 text-center tabular-nums text-gray-500">{r.qtyDelivered}</td>
-                          <td className="text-[12px] font-normal px-4 py-2.5 text-center tabular-nums text-emerald-600">{r.qtyAccepted}</td>
-                          <td className="text-[12px] font-normal whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-gray-700">{money(r.unitCost)}</td>
-                          <td className="text-[12px] font-normal whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-gray-900">{money(r.total)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    <tfoot>
-                      <tr className="sticky bottom-0 z-10 border-t border-gray-200 bg-gray-50 shadow-[inset_0_1px_0_0_rgb(229,231,235)]">
-                        <td className="text-[12px] font-normal px-4 py-2.5 text-gray-900" colSpan={4}>Total ordered value</td>
-                        <td className="text-[12px] font-normal whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-gray-900">{money(viewData.grandTotal)}</td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-
-                {/* Individual purchase orders */}
-                <div>
-                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
-                    Purchase orders ({viewData.pos.length})
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    {viewData.pos.map((p) => (
-                      <div key={p.id} className="flex items-center justify-between rounded-lg border border-gray-200 px-4 py-2.5 text-sm">
-                        <div className="min-w-0">
-                          <div className="font-semibold text-gray-900">{p.poNumber}</div>
-                          <div className="text-[11px] text-gray-400">{p.createdAt} · {p.items.length} item{p.items.length === 1 ? '' : 's'}</div>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <Badge className="w-28 justify-center !px-1 !py-1 text-[12px] bg-gray-100 text-gray-600">{p.status}</Badge>
-                          <span className="font-semibold tabular-nums text-gray-900">{money(p.totalCost)}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </Modal>
-
-      {/* Joint supplier receipt slip */}
+      {/* Printable Joint Receipt Modal */}
       {receiptFor && (
         <SupplierReceiptModal
           supplierName={receiptFor.name}
@@ -842,29 +728,426 @@ export default function Suppliers() {
           billed={receiptFor.billed}
           paid={receiptFor.paid}
           outstanding={receiptFor.outstanding}
+          returnCredit={receiptFor.returnCredit}
           onClose={() => setReceiptFor(null)}
         />
       )}
 
+      {/* Supplier Reliability Modal */}
+      {showReliability && (
+        <Modal
+          open
+          onClose={() => setShowReliability(false)}
+          title="Supplier Reliability & Delivery Performance"
+          subtitle="Computed from PO fulfillment rates, GRN delivery dates, damaged lines, and unit-cost movement"
+          maxWidth="max-w-4xl"
+          footer={
+            <Button variant="secondary" onClick={() => setShowReliability(false)}>
+              Close
+            </Button>
+          }
+        >
+          <SupplierIntelPanel />
+        </Modal>
+      )}
     </div>
   );
 }
 
-/* ------------------------------- small bits ------------------------------- */
+/* ----------------------------- Form Modal --------------------------------- */
 
-/**
- * Joint supplier RECEIPT — mirrors the procurement receipt slip, but settles the
- * WHOLE supplier deal on one slip: every item ordered from this supplier rolled
- * up by name (combined quantity + cost), the joint total across all orders, the
- * payment installments recorded against it with their running balance, and the
- * remaining due — all in the exact same printed slip look.
- */
+function SupplierFormModal({
+  initial,
+  allCategories,
+  onClose,
+  onSaved,
+}: {
+  initial: FormState;
+  allCategories: ItemCategory[];
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const [form, setForm] = useState<FormState>(initial);
+  const [termsOpen, setTermsOpen] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = () => {
+    setError('');
+    if (!form.name.trim()) {
+      setError('Supplier name is required.');
+      return;
+    }
+    saveSupplier({
+      ...form,
+      name: form.name.trim(),
+      contactPerson: form.contactPerson.trim(),
+      email: form.email.trim(),
+      phone: form.phone.trim(),
+      address: form.address.trim(),
+    });
+    onSaved(form.id ? `${form.name.trim()} updated` : `${form.name.trim()} added`);
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={form.id ? 'Edit Supplier' : 'New Supplier'}
+      subtitle="Shared across Procurement, Receiving, and Payments"
+      maxWidth="max-w-2xl"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={handleSubmit}>{form.id ? 'Save Changes' : 'Add Supplier'}</Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <FieldLabel>Supplier Name *</FieldLabel>
+            <Input
+              value={form.name}
+              onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+              placeholder="e.g. Fresh Valley Farms"
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Contact Person</FieldLabel>
+            <Input
+              value={form.contactPerson}
+              onChange={(e) => setForm((f) => ({ ...f, contactPerson: e.target.value }))}
+              placeholder="e.g. Imran Sheikh"
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Phone</FieldLabel>
+            <Input
+              value={form.phone}
+              onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+              placeholder="e.g. +92 300 1234567"
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Email</FieldLabel>
+            <Input
+              type="email"
+              value={form.email}
+              onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+              placeholder="sales@example.pk"
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Address</FieldLabel>
+            <Input
+              value={form.address}
+              onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
+              placeholder="City, area"
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Payment Terms</FieldLabel>
+            <Popover open={termsOpen} onOpenChange={setTermsOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+                >
+                  <span>{form.paymentTerms}</span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[160] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                {PAYMENT_TERMS.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => {
+                      setForm((f) => ({ ...f, paymentTerms: t }));
+                      setTermsOpen(false);
+                    }}
+                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                      form.paymentTerms === t ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          <div>
+            <FieldLabel>Lead Time (Days)</FieldLabel>
+            <Input
+              type="number"
+              min={0}
+              value={form.leadTime}
+              onChange={(e) => setForm((f) => ({ ...f, leadTime: Math.max(0, Number(e.target.value)) }))}
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Credit Limit (Rs)</FieldLabel>
+            <Input
+              type="number"
+              min={0}
+              value={form.creditLimit}
+              onChange={(e) => setForm((f) => ({ ...f, creditLimit: Math.max(0, Number(e.target.value)) }))}
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Status</FieldLabel>
+            <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+                >
+                  <span>{form.active ? 'Active' : 'Inactive'}</span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[160] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                {[
+                  { val: true, label: 'Active' },
+                  { val: false, label: 'Inactive' },
+                ].map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => {
+                      setForm((f) => ({ ...f, active: opt.val }));
+                      setStatusOpen(false);
+                    }}
+                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                      form.active === opt.val ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          </div>
+        </div>
+
+        <div>
+          <FieldLabel>Supplies Categories</FieldLabel>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {allCategories.map((c) => {
+              const on = form.categories.includes(c);
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() =>
+                    setForm((f) => ({
+                      ...f,
+                      categories: on ? f.categories.filter((x) => x !== c) : [...f.categories, c],
+                    }))
+                  }
+                  className={`flex h-9 items-center justify-center rounded-lg border px-2 text-center text-[12px] font-medium transition-colors ${
+                    on
+                      ? 'border-black bg-black text-white'
+                      : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                  }`}
+                >
+                  {c}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {error && (
+          <p role="alert" className="text-[12px] text-red-600">
+            {error}
+          </p>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/* ----------------------------- Orders Modal ------------------------------- */
+
+function SupplierOrdersModal({
+  supplier,
+  ids,
+  purchaseOrders,
+  receipts,
+  onClose,
+}: {
+  supplier: Supplier;
+  ids: number[];
+  purchaseOrders: PurchaseOrder[];
+  receipts: ReceivingLog[];
+  onClose: () => void;
+}) {
+  const [rangeDays, setRangeDays] = useState(0);
+  const [rangeOpen, setRangeOpen] = useState(false);
+
+  const data = useMemo(
+    () => buildSupplierOrderData(purchaseOrders, receipts, ids, rangeDays),
+    [purchaseOrders, receipts, ids, rangeDays],
+  );
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Orders — ${supplier.name}`}
+      subtitle="Aggregated items and purchase orders · view only"
+      maxWidth="max-w-3xl"
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <div className="space-y-4">
+        <div className="w-52">
+          <FieldLabel>Ordered In</FieldLabel>
+          <Popover open={rangeOpen} onOpenChange={setRangeOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+              >
+                <span>{RANGE_OPTIONS.find((o) => o.days === rangeDays)?.label ?? 'All time'}</span>
+                <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              className="inv-no-scrollbar z-[160] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+              align="start"
+              side="bottom"
+              sideOffset={4}
+            >
+              {RANGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.days}
+                  type="button"
+                  onClick={() => {
+                    setRangeDays(opt.days);
+                    setRangeOpen(false);
+                  }}
+                  className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                    rangeDays === opt.days ? 'font-semibold text-gray-900' : 'text-gray-700'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+        </div>
+
+        {data.rows.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-gray-200 py-10 text-center text-[12px] text-gray-400">
+            {rangeDays === 0
+              ? 'No purchase orders have been raised for this supplier yet.'
+              : 'No purchase orders from this supplier in the selected period.'}
+          </div>
+        ) : (
+          <>
+            <div className="inv-no-scrollbar max-h-64 overflow-y-auto rounded-lg border border-gray-200">
+              <table data-erp-table="true" className="w-full border-collapse text-[12px]">
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-white/90">
+                    <th className="px-3 py-2.5 text-left font-normal">Item</th>
+                    <th className="px-3 py-2.5 text-center font-normal">Ordered</th>
+                    <th className="px-3 py-2.5 text-center font-normal">Delivered</th>
+                    <th className="px-3 py-2.5 text-center font-normal">Accepted</th>
+                    <th className="px-3 py-2.5 text-right font-normal">Avg Cost</th>
+                    <th className="px-3 py-2.5 text-right font-normal">Total Cost</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {data.rows.map((r, i) => (
+                    <tr key={i}>
+                      <td className="px-3 py-2 font-medium text-gray-900">{r.itemName}</td>
+                      <td className="px-3 py-2 text-center tabular-nums text-gray-700">{r.qtyOrdered}</td>
+                      <td className="px-3 py-2 text-center tabular-nums text-gray-500">{r.qtyDelivered}</td>
+                      <td className="px-3 py-2 text-center tabular-nums text-emerald-700">{r.qtyAccepted}</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-gray-700">{money(r.unitCost)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums font-medium text-gray-900">{money(r.total)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t border-gray-200 bg-gray-50 font-semibold text-gray-900">
+                    <td className="px-3 py-2.5" colSpan={5}>
+                      Total Ordered Value
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">{money(data.grandTotal)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">
+                Purchase Orders ({data.pos.length})
+              </p>
+              <div className="inv-no-scrollbar max-h-44 space-y-1.5 overflow-y-auto">
+                {data.pos.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between rounded-lg border border-gray-200 px-3.5 py-2 text-[12px]"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-gray-900">{p.poNumber}</p>
+                      <p className="text-[11px] text-gray-400">
+                        {p.createdAt} · {p.items.length} item{p.items.length === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="inline-flex w-[112px] items-center justify-center rounded-sm bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-700">
+                        {p.status}
+                      </span>
+                      <span className="font-semibold tabular-nums text-gray-900">{money(p.totalCost)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/* ----------------------------- Receipt Modal ------------------------------ */
+
 function SupplierReceiptModal({
   supplierName,
   ids,
   billed,
   paid,
   outstanding,
+  returnCredit = 0,
   onClose,
 }: {
   supplierName: string;
@@ -872,37 +1155,54 @@ function SupplierReceiptModal({
   billed: number;
   paid: number;
   outstanding: number;
+  returnCredit?: number;
   onClose: () => void;
 }) {
   const payments = useSupplierPayments();
   const brand = useBrand();
   const purchaseOrders = usePurchaseOrders();
+  const receipts = useReceipts();
+  const returns = useSupplierReturns();
+  const printRef = useRef<HTMLDivElement>(null);
+  const sym = getCurrency().symbol;
 
   const idSet = useMemo(() => new Set(ids), [ids]);
   const supplierOrders = useMemo(
     () => purchaseOrders.filter((p) => idSet.has(p.supplierId) && p.status !== 'Cancelled'),
     [purchaseOrders, idSet],
   );
-  const orderCount = supplierOrders.length;
+  const supplierReceipts = useMemo(
+    () => receipts.filter((r) => idSet.has(r.supplierId)),
+    [receipts, idSet],
+  );
+  const supplierReturns = useMemo(
+    () => returns.filter((rt) => idSet.has(rt.supplierId)),
+    [returns, idSet],
+  );
+  const orderCount =
+    supplierOrders.length + supplierReceipts.filter((r) => r.poId === null).length;
 
-  // Roll every line across all of this supplier's orders up by item name. AP is
-  // billed for goods RECEIVED (qtyReceived × unitCost) — the same basis that
-  // feeds stock batches and the supplier payable — NOT the ordered quantity, so
-  // the item subtotal here reconciles to Total Billed instead of drifting when
-  // received ≠ ordered.
+  // Canonical line items from ALL received GRNs (PO-linked + Direct Receive),
+  // honoring damaged exclusion identically to receiveGoods & Procurement.
   const lineItems = useMemo(() => {
     const byName = new Map<
       string,
-      { name: string; qtyOrdered: number; qtyReceived: number; unitCost: number; total: number }
+      { name: string; qtyReceived: number; unitCost: number; total: number }
     >();
-    for (const po of supplierOrders) {
-      for (const it of po.items) {
+    for (const r of supplierReceipts) {
+      for (const it of r.items) {
+        if (r.excludeDamagedFromPayable && it.condition === 'Damaged') continue;
+        const accepted = receiptLineAccepted(it);
+        if (accepted <= 0) continue;
         const key = it.itemName;
-        const prev =
-          byName.get(key) ?? { name: it.itemName, qtyOrdered: 0, qtyReceived: 0, unitCost: it.unitCost, total: 0 };
-        prev.qtyOrdered += it.qtyOrdered;
-        prev.qtyReceived += it.qtyReceived;
-        prev.total += it.qtyReceived * it.unitCost;
+        const prev = byName.get(key) ?? {
+          name: it.itemName,
+          qtyReceived: 0,
+          unitCost: it.unitCost,
+          total: 0,
+        };
+        prev.qtyReceived += accepted;
+        prev.total += accepted * it.unitCost;
         prev.unitCost = prev.qtyReceived > 0 ? prev.total / prev.qtyReceived : it.unitCost;
         byName.set(key, prev);
       }
@@ -910,11 +1210,11 @@ function SupplierReceiptModal({
     return Array.from(byName.values())
       .map((r) => ({ ...r, total: +r.total.toFixed(2) }))
       .sort((a, b) => b.total - a.total);
-  }, [supplierOrders]);
-  const itemsSubtotal = +lineItems.reduce((s, it) => s + it.total, 0).toFixed(2);
+  }, [supplierReceipts]);
 
-  // Every payment recorded against this supplier, oldest first — these become
-  // the receipt's installment lines.
+  const itemsSubtotal = +lineItems.reduce((s, it) => s + it.total, 0).toFixed(2);
+  const returnsTotal = +supplierReturns.reduce((s, rt) => s + rt.creditAmount, 0).toFixed(2);
+
   const installments = useMemo(
     () =>
       payments
@@ -925,22 +1225,53 @@ function SupplierReceiptModal({
 
   const total = +Math.max(0, billed).toFixed(2);
   const balance = +Math.max(0, outstanding).toFixed(2);
-  // Anything billed beyond received goods (e.g. linked expenses) — shown as a
-  // reconciling line so goods + other charges always equals Total Billed.
-  const otherCharges = +(total - itemsSubtotal).toFixed(2);
+  const netGoods = +Math.max(0, itemsSubtotal - returnsTotal).toFixed(2);
+  const otherCharges = +(total - netGoods).toFixed(2);
+  const statusLabel =
+    returnCredit > 0
+      ? 'Refund Due'
+      : balance <= 0 && total > 0
+        ? 'Settled'
+        : paid > 0
+          ? 'Partial'
+          : 'Unpaid';
 
-  // Carry the running balance down so each installment shows what it left owing.
   let running = total;
   const schedule = installments.map((p) => {
     running = +Math.max(0, running - p.amount).toFixed(2);
     return { ...p, balanceAfter: running };
   });
+  const lastId = schedule[schedule.length - 1]?.id ?? null;
 
-  const today = new Date().toLocaleDateString(undefined, {
+  const today = new Date().toLocaleDateString('en-GB', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
   });
+
+  const fmtDMY = (iso: string) => {
+    const ms = Date.parse(`${iso.slice(0, 10)}T00:00:00`);
+    if (Number.isNaN(ms)) return iso;
+    return new Date(ms).toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  };
+
+  const handlePrint = () => {
+    if (printRef.current) {
+      void printScreenNode(
+        printRef.current,
+        `Joint Receipt — ${supplierName}`,
+        undefined,
+        undefined,
+        'Poppins, sans-serif',
+      );
+    } else {
+      window.print();
+    }
+  };
 
   return (
     <Modal
@@ -948,118 +1279,199 @@ function SupplierReceiptModal({
       onClose={onClose}
       title="Joint Receipt"
       subtitle={supplierName}
-      panelClassName="!absolute !right-4 !top-[calc(6rem+7px)] !bottom-auto !h-[calc(100vh-6rem)] !max-h-[calc(100vh-7.5rem)] !w-[400px] !max-w-[92vw] !overflow-hidden !rounded-2xl"
+      panelClassName="!w-[360px] !max-w-[94vw] !h-auto !max-h-[92vh] overflow-y-auto"
+      hideCloseButton
+      headerAction={
+        <button
+          type="button"
+          onClick={handlePrint}
+          aria-label="Print Receipt"
+          title="Print Receipt"
+          className="flex items-center gap-1.5 rounded-[4px] bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20"
+        >
+          <Printer className="h-4 w-4" />
+          <span>Print</span>
+        </button>
+      }
     >
-      <div className="mx-auto w-full max-w-[360px] bg-white text-[11px] leading-relaxed text-black" style={{ fontFamily: '"Poppins", sans-serif' }}>
-        <div className="px-4 pb-6 pt-0">
-          {/* Brand header — matches the procurement / cashier receipt branding */}
-          <div className="mb-3 px-2 pb-2 pt-0 text-center border-b-2 border-black">
-            <div className="mb-1">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/bro%20food-lpfl4fSz3d69nbbkHys7noMoXxbSvE.png"
-                alt="Logo"
-                width={40}
-                height={40}
-                className="mx-auto"
-              />
+      <div className="flex flex-col gap-3">
+        <div
+          ref={printRef}
+          className="rounded-[4px] border border-gray-200 bg-white py-1"
+        >
+          <div className="mx-auto w-full max-w-[300px] bg-white py-2 text-black">
+            {/* Store Branding — mirrors Procurement / Cashier ReceiptSlip */}
+            <div className="mx-2 mt-1 border-b-2 border-black px-2 pb-2 text-center">
+              <div className="mb-1">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/bro%20food-lpfl4fSz3d69nbbkHys7noMoXxbSvE.png"
+                  alt="Logo"
+                  width={40}
+                  height={40}
+                  className="mx-auto"
+                />
+              </div>
+              <h2 className="text-[10px] font-bold">{brand.name.toUpperCase()}</h2>
+              <p className="text-[10px] text-black">&quot;{brand.tagline}&quot;</p>
             </div>
-            <h2 className="font-bold text-[10px]">{brand.name.toUpperCase()}</h2>
-            <p className="text-[10px] text-black">{`"${brand.tagline}"`}</p>
-          </div>
 
-          {/* Meta */}
-          <div className="flex flex-col gap-0.5">
-            <div className="flex justify-between gap-3"><span className="uppercase tracking-wide text-black">Supplier</span><span className="min-w-0 truncate text-right font-semibold text-black">{supplierName}</span></div>
-            <div className="flex justify-between gap-3"><span className="uppercase tracking-wide text-black">Paid By</span><span className="min-w-0 truncate text-right font-semibold text-black">{brand.name}</span></div>
-            <div className="flex justify-between"><span className="uppercase tracking-wide text-black">Orders</span><span className="tabular-nums text-black">{orderCount}</span></div>
-            <div className="flex justify-between"><span className="uppercase tracking-wide text-black">Date</span><span className="tabular-nums text-black">{today}</span></div>
-          </div>
-
-          <div className="my-2.5 border-t-2 border-black" />
-
-          {/* Itemized breakdown — every item across all this supplier's orders,
-              rolled up by name with its combined quantity and cost. */}
-          <div className="mb-1 flex items-baseline justify-between">
-            <p className="text-[9px] font-semibold uppercase tracking-[0.25em] text-black">Items</p>
-            <p className="text-[9px] tabular-nums text-black">{lineItems.length} item{lineItems.length === 1 ? '' : 's'}</p>
-          </div>
-          {lineItems.length === 0 ? (
-            <p className="py-1 text-center text-[10px] text-gray-500">No items on record</p>
-          ) : (
-            <div className="flex flex-col">
-              {lineItems.map((it) => (
-                <div key={it.name} className="-mx-1 flex items-start justify-between gap-2 px-1 py-1">
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold text-black">{it.name}</p>
-                    <p className="text-[9px] tabular-nums text-gray-600">
-                      {(+it.qtyReceived.toFixed(2)).toLocaleString()} recv × {money(+it.unitCost.toFixed(2))}
-                      {it.qtyOrdered !== it.qtyReceived ? ` · ${(+it.qtyOrdered.toFixed(2)).toLocaleString()} ordered` : ''}
-                    </p>
-                  </div>
-                  <span className="whitespace-nowrap tabular-nums font-semibold text-black">{money(+it.total.toFixed(2))}</span>
+            {/* Meta */}
+            <div className="mx-2 mb-0.5 mt-1 border-b-2 border-black p-2">
+              <div className="space-y-1 text-[11px] font-semibold">
+                <div className="flex justify-between">
+                  <span>Orders</span>
+                  <span className="font-semibold tabular-nums">{orderCount}</span>
                 </div>
-              ))}
-            </div>
-          )}
-
-          <div className="my-2.5 border-t border-dashed border-black" />
-          <div className="flex justify-between gap-3">
-            <span className="min-w-0 truncate font-semibold text-black">Goods received ({orderCount} order{orderCount === 1 ? '' : 's'})</span>
-            <span className="whitespace-nowrap font-semibold tabular-nums text-black">{money(itemsSubtotal)}</span>
-          </div>
-          {Math.abs(otherCharges) >= 0.01 && (
-            <div className="mt-0.5 flex justify-between gap-3">
-              <span className="min-w-0 truncate text-black">{otherCharges > 0 ? 'Other charges' : 'Adjustment'}</span>
-              <span className="whitespace-nowrap tabular-nums text-black">{money(otherCharges)}</span>
-            </div>
-          )}
-
-          {/* Installments — every payment recorded against this supplier */}
-          {schedule.length === 0 ? null : (
-            <>
-              <div className="my-2.5 border-t-2 border-black" />
-              <div className="mb-1 flex items-baseline justify-between">
-                <p className="text-[9px] font-semibold uppercase tracking-[0.25em] text-black">Installments</p>
-                <p className="text-[9px] tabular-nums text-black">{schedule.length} paid</p>
+                <div className="flex justify-between">
+                  <span>Date</span>
+                  <span className="font-semibold tabular-nums">{today}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Status</span>
+                  <span className="font-semibold tabular-nums">{statusLabel}</span>
+                </div>
               </div>
-              <div className="flex flex-col">
-                {schedule.map((p, i) => (
-                  <div key={p.id} className="-mx-1 px-1 py-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-black">Installment {i + 1}</span>
-                      <span className="tabular-nums font-bold text-black">{money(p.amount)}</span>
+            </div>
+
+            {/* Statement Banner */}
+            <div className="mx-2 mb-0.5 border-b-2 border-black">
+              <div className="p-1 text-center">
+                <p className="mb-0 text-[11px] font-semibold text-black">SUPPLIER STATEMENT</p>
+                <p className="truncate text-[11px] font-bold">{supplierName}</p>
+              </div>
+            </div>
+
+            {/* Supplier & Payer Info */}
+            <div className="mx-2 space-y-1 border-b-2 border-black p-2">
+              <div className="flex justify-between gap-2 text-[11px] font-semibold text-black">
+                <span>Supplier: {supplierName}</span>
+              </div>
+              <div className="flex justify-between gap-2 text-[11px] font-semibold text-black">
+                <span>Paid By: {brand.name}</span>
+              </div>
+            </div>
+
+            {/* 4-column Item Header */}
+            <div className="mx-2 border-b-2 border-black p-2">
+              <div
+                className="grid gap-1 text-[11px] font-semibold text-black"
+                style={{ gridTemplateColumns: '2fr 0.65fr 0.75fr 0.8fr' }}
+              >
+                <span>ITEM</span>
+                <span className="text-center">QTY</span>
+                <span className="text-center">RATE</span>
+                <span className="text-right">TOTAL</span>
+              </div>
+            </div>
+
+            {/* Item Rows */}
+            <div className="mx-2 border-b-2 border-black">
+              {lineItems.length === 0 ? (
+                <p className="px-2 py-2 text-center text-[10px] font-semibold text-gray-500">
+                  No items on record
+                </p>
+              ) : (
+                <div className="divide-y divide-gray-200 px-2 py-1">
+                  {lineItems.map((it) => (
+                    <div key={it.name} className="py-1">
+                      <div
+                        className="grid gap-1 text-[11px] font-semibold tabular-nums"
+                        style={{ gridTemplateColumns: '2fr 0.65fr 0.75fr 0.8fr' }}
+                      >
+                        <span className="truncate font-semibold">{it.name}</span>
+                        <span className="text-center font-semibold">
+                          {(+it.qtyReceived.toFixed(2)).toLocaleString()}
+                        </span>
+                        <span className="text-center font-semibold">
+                          {sym}
+                          {Math.round(it.unitCost)}
+                        </span>
+                        <span className="text-right font-semibold">
+                          {sym}
+                          {Math.round(it.total)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="mt-0.5 flex items-center justify-between text-[9px] text-black">
-                      <span className="min-w-0 truncate pr-2 tabular-nums">
-                        {p.date}{p.reference ? ` · ${p.reference}` : ''}
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Totals Breakdown */}
+            <div className="mx-2 space-y-0.5 px-2 py-1">
+              <div className="flex justify-between text-[11px] font-semibold tabular-nums">
+                <span>Goods Received</span>
+                <span>{money(itemsSubtotal)}</span>
+              </div>
+              {returnsTotal > 0 && (
+                <div className="flex justify-between text-[11px] font-semibold tabular-nums">
+                  <span>Returns Credit</span>
+                  <span>-{money(returnsTotal)}</span>
+                </div>
+              )}
+              {Math.abs(otherCharges) >= 0.01 && (
+                <div className="flex justify-between text-[11px] font-semibold tabular-nums">
+                  <span>{otherCharges > 0 ? 'Other Charges' : 'Adjustment'}</span>
+                  <span>{money(otherCharges)}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-[11px] font-semibold tabular-nums">
+                <span>Net Billed</span>
+                <span>{money(total)}</span>
+              </div>
+              <div className="flex justify-between text-[11px] font-semibold tabular-nums">
+                <span>Total Paid</span>
+                <span>{money(paid)}</span>
+              </div>
+            </div>
+
+            {/* Balance Due */}
+            <div className="mx-2 border-b-2 border-t-2 border-black p-2">
+              <div className="flex justify-between text-[11px] font-bold tabular-nums">
+                <span>{returnCredit > 0 ? 'Refund Due' : 'Balance Due'}</span>
+                <span>
+                  {returnCredit > 0
+                    ? money(returnCredit)
+                    : balance <= 0
+                      ? `${sym} 0 (SETTLED)`
+                      : money(balance)}
+                </span>
+              </div>
+            </div>
+
+            {/* Payments */}
+            {schedule.length > 0 && (
+              <div className="mx-2 border-b-2 border-black px-2 py-1.5">
+                <p className="mb-1 text-[10px] font-bold uppercase text-black">
+                  Payments ({schedule.length})
+                </p>
+                <div className="space-y-1">
+                  {schedule.map((p, i) => (
+                    <div
+                      key={p.id}
+                      className={`flex justify-between gap-2 text-[10px] tabular-nums ${
+                        lastId === p.id ? 'font-bold' : 'font-semibold'
+                      }`}
+                    >
+                      <span className="truncate">
+                        #{i + 1} · {fmtDMY(p.date)}
+                        {p.reference ? ` (${p.reference})` : ''}
                       </span>
-                      <span className="whitespace-nowrap tabular-nums">Due {money(p.balanceAfter)}</span>
+                      <span className="shrink-0">{money(p.amount)}</span>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            </>
-          )}
+            )}
 
-          <div className="my-2.5 border-t-2 border-black" />
-
-          {/* Totals */}
-          <div className="flex flex-col gap-0.5">
-            <div className="flex justify-between"><span className="uppercase tracking-wide text-black">Total Billed</span><span className="tabular-nums text-black">{money(total)}</span></div>
-            <div className="flex justify-between"><span className="uppercase tracking-wide text-black">Total Paid ({schedule.length} installment{schedule.length === 1 ? '' : 's'})</span><span className="tabular-nums text-black">{money(paid)}</span></div>
-          </div>
-
-          {/* Remaining balance — the headline number of the slip */}
-          <div className="mt-2.5 flex items-center justify-between border-y-2 border-double border-black py-1.5">
-            <span className="text-[10px] font-semibold uppercase tracking-widest text-black">Due</span>
-            <span className="text-sm font-bold tabular-nums text-black">{money(balance)}</span>
-          </div>
-
-          {/* Footer */}
-          <div className="px-2 py-0.5 text-[10px] space-y-1 flex flex-col justify-center">
-            <p className="font-semibold mt-0.5 text-center text-black">Thank you for choosing {brand.name}!</p>
-            <p className="text-gray-600 text-[10px] mt-0.5 text-center">Powered by <span className="text-black font-semibold">dev2desk</span></p>
+            {/* Footer */}
+            <div className="flex flex-col justify-center space-y-1 px-2 pt-2 text-center text-[10px]">
+              <p className="font-semibold">Thank you for choosing {brand.name}!</p>
+              <p className="text-[10px] text-gray-600">
+                Powered by <span className="font-semibold text-black">dev2desk</span>
+              </p>
+            </div>
           </div>
         </div>
       </div>
@@ -1067,11 +1479,374 @@ function SupplierReceiptModal({
   );
 }
 
-function Field({ label, className = '', children }: { label: string; className?: string; children: React.ReactNode }) {
+/* ----------------------------- Pay Receipts Modal ------------------------- */
+
+const PAY_METHODS: PaymentMethod[] = ['Cash', 'Bank Transfer', 'Cheque', 'Card'];
+
+function SupplierPayModal({
+  supplier,
+  ids,
+  outstanding,
+  returnCredit,
+  receipts,
+  payments,
+  returns,
+  purchaseOrders,
+  onClose,
+  onPaid,
+}: {
+  supplier: Supplier;
+  ids: number[];
+  outstanding: number;
+  returnCredit: number;
+  receipts: ReceivingLog[];
+  payments: ReturnType<typeof useSupplierPayments>;
+  returns: SupplierReturn[];
+  purchaseOrders: PurchaseOrder[];
+  onClose: () => void;
+  onPaid: (message: string) => void;
+}) {
+  const isRefund = returnCredit > 0 && outstanding <= 0.005;
+
+  // Build every unpaid GRN across all clustered supplier account IDs using the
+  // exact same computeReceiptSettlements() engine used by Receiving & Payments.
+  const openReceipts = useMemo(() => {
+    const poById = new Map(purchaseOrders.map((p) => [p.id, p]));
+    const rows: {
+      receipt: ReceivingLog;
+      poNumber: string;
+      billed: number;
+      paid: number;
+      balance: number;
+    }[] = [];
+    for (const sid of ids) {
+      const settlements = computeReceiptSettlements(receipts, payments, sid, returns);
+      const mine = receipts
+        .filter((r) => r.supplierId === sid)
+        .sort((a, b) => (a.dateReceived < b.dateReceived ? -1 : a.dateReceived > b.dateReceived ? 1 : a.id - b.id));
+      for (const r of mine) {
+        const s = settlements.get(r.id);
+        if (!s || s.balance <= 0.005) continue;
+        const po = r.poId != null ? poById.get(r.poId) : undefined;
+        rows.push({
+          receipt: r,
+          poNumber: po?.poNumber ?? 'Direct Receive',
+          billed: s.billed,
+          paid: s.paid,
+          balance: s.balance,
+        });
+      }
+    }
+    return rows;
+  }, [ids, receipts, payments, returns, purchaseOrders]);
+
+  const [selectedIds, setSelectedIds] = useState<number[]>(() =>
+    openReceipts.map((r) => r.receipt.id),
+  );
+  const selectedTotal = useMemo(
+    () =>
+      +openReceipts
+        .filter((r) => selectedIds.includes(r.receipt.id))
+        .reduce((s, r) => s + r.balance, 0)
+        .toFixed(2),
+    [openReceipts, selectedIds],
+  );
+
+  const [amount, setAmount] = useState<string>(() =>
+    isRefund
+      ? String(returnCredit)
+      : String(selectedTotal > 0 ? selectedTotal : outstanding),
+  );
+  const [method, setMethod] = useState<PaymentMethod>('Cash');
+  const [methodOpen, setMethodOpen] = useState(false);
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reference, setReference] = useState('');
+  const [notes, setNotes] = useState('');
+  const [error, setError] = useState('');
+
+  const toggleReceipt = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      const nextSum = +openReceipts
+        .filter((r) => next.includes(r.receipt.id))
+        .reduce((s, r) => s + r.balance, 0)
+        .toFixed(2);
+      setAmount(nextSum > 0 ? String(nextSum) : '');
+      return next;
+    });
+  };
+
+  const handleSubmit = () => {
+    setError('');
+    const parsed = Number(amount);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setError('Enter a valid amount greater than zero.');
+      return;
+    }
+
+    if (isRefund) {
+      if (parsed > returnCredit + 0.01) {
+        setError(`Refund cannot exceed credit due (${money(returnCredit)}).`);
+        return;
+      }
+      recordSupplierPayment({
+        supplierId: supplier.id,
+        amount: -parsed,
+        method,
+        date,
+        reference: reference.trim() || 'Supplier Refund',
+        notes: notes.trim() || `Refund received from ${supplier.name}`,
+        linkedReceiptIds: [],
+      });
+      onPaid(`Recorded ${money(parsed)} refund from ${supplier.name}`);
+      return;
+    }
+
+    const chosen = openReceipts.filter((r) => selectedIds.includes(r.receipt.id));
+    if (chosen.length === 0) {
+      // No receipts selected — apply as general supplier payment against outstanding.
+      if (parsed > outstanding + 0.01) {
+        setError(`Payment cannot exceed outstanding balance (${money(outstanding)}).`);
+        return;
+      }
+      recordSupplierPayment({
+        supplierId: supplier.id,
+        amount: parsed,
+        method,
+        date,
+        reference: reference.trim() || 'Supplier Payment',
+        notes: notes.trim() || `Payment to ${supplier.name}`,
+        linkedReceiptIds: [],
+      });
+      onPaid(`Recorded ${money(parsed)} payment to ${supplier.name}`);
+      return;
+    }
+
+    // Allocate across selected receipts oldest-first, grouping by receipt.supplierId
+    // so every chosen GRN immediately settles in Procurement, Receiving, and Payments.
+    let remaining = parsed;
+    const bySupplier = new Map<number, { amount: number; receiptIds: number[]; singleLine?: { poId: number; itemId: number } }>();
+    for (const row of chosen) {
+      if (remaining <= 0.005) break;
+      const take = +Math.min(remaining, row.balance).toFixed(2);
+      if (take <= 0) continue;
+      remaining = +(remaining - take).toFixed(2);
+      const sid = row.receipt.supplierId;
+      const entry = bySupplier.get(sid) ?? { amount: 0, receiptIds: [] };
+      entry.amount = +(entry.amount + take).toFixed(2);
+      entry.receiptIds.push(row.receipt.id);
+      if (
+        chosen.length === 1 &&
+        row.receipt.poId != null &&
+        row.receipt.items.length === 1
+      ) {
+        entry.singleLine = { poId: row.receipt.poId, itemId: row.receipt.items[0].itemId };
+      }
+      bySupplier.set(sid, entry);
+    }
+
+    // If user paid slightly more than selected receipts (within total outstanding), put remainder on primary supplier.
+    if (remaining > 0.005) {
+      const entry = bySupplier.get(supplier.id) ?? { amount: 0, receiptIds: [] };
+      entry.amount = +(entry.amount + remaining).toFixed(2);
+      bySupplier.set(supplier.id, entry);
+    }
+
+    const refLabel =
+      reference.trim() ||
+      (chosen.length === 1
+        ? `Settlement — ${chosen[0].receipt.receiptNumber}`
+        : `Settlement — ${chosen.length} receipts`);
+    const noteLabel =
+      notes.trim() ||
+      `Paid from Suppliers (${chosen.map((c) => c.receipt.receiptNumber).join(', ')})`;
+
+    for (const [sid, entry] of bySupplier.entries()) {
+      recordSupplierPayment({
+        supplierId: sid,
+        amount: entry.amount,
+        method,
+        date,
+        reference: refLabel,
+        notes: noteLabel,
+        linkedReceiptIds: entry.receiptIds,
+        poId: entry.singleLine?.poId ?? null,
+        itemId: entry.singleLine?.itemId ?? null,
+      });
+    }
+
+    onPaid(
+      `Paid ${money(parsed)} to ${supplier.name} — synced to Procurement & Receiving`,
+    );
+  };
+
   return (
-    <div className={className}>
-      <FieldLabel>{label}</FieldLabel>
-      {children}
-    </div>
+    <Modal
+      open
+      onClose={onClose}
+      title={isRefund ? `Record Refund — ${supplier.name}` : `Pay Supplier — ${supplier.name}`}
+      subtitle={
+        isRefund
+          ? 'Reconciles supplier return credit across Suppliers and Procurement'
+          : 'Select receipts to settle — paid receipts update immediately in Procurement & Receiving'
+      }
+      maxWidth="max-w-2xl"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={handleSubmit}>
+            {isRefund ? 'Record Refund' : 'Record Payment'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {/* Open Receipts Checklist */}
+        {!isRefund && openReceipts.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <FieldLabel>Unpaid Receipts ({openReceipts.length})</FieldLabel>
+              <button
+                type="button"
+                onClick={() => {
+                  const all = selectedIds.length === openReceipts.length;
+                  const next = all ? [] : openReceipts.map((r) => r.receipt.id);
+                  setSelectedIds(next);
+                  const sum = +openReceipts
+                    .filter((r) => next.includes(r.receipt.id))
+                    .reduce((s, r) => s + r.balance, 0)
+                    .toFixed(2);
+                  setAmount(sum > 0 ? String(sum) : '');
+                }}
+                className="text-[11px] font-medium text-gray-600 hover:text-black"
+              >
+                {selectedIds.length === openReceipts.length ? 'Clear all' : 'Select all'}
+              </button>
+            </div>
+            <div className="inv-no-scrollbar max-h-48 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 bg-white">
+              {openReceipts.map((row) => {
+                const checked = selectedIds.includes(row.receipt.id);
+                return (
+                  <label
+                    key={row.receipt.id}
+                    className={`flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-[12px] transition-colors ${
+                      checked ? 'bg-gray-50' : 'hover:bg-gray-50/60'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleReceipt(row.receipt.id)}
+                        className="h-4 w-4 shrink-0 accent-black"
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-gray-900">
+                          {row.receipt.receiptNumber}{' '}
+                          <span className="font-normal text-gray-400">· {row.poNumber}</span>
+                        </p>
+                        <p className="truncate text-[11px] text-gray-500">
+                          {row.receipt.dateReceived} · {row.receipt.items.map((i) => i.itemName).join(', ')}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right tabular-nums">
+                      <p className="font-semibold text-gray-900">{money(row.balance)}</p>
+                      {row.paid > 0 && (
+                        <p className="text-[10px] text-emerald-700">Paid {money(row.paid)}</p>
+                      )}
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Payment Details */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <FieldLabel>{isRefund ? 'Refund Amount (Rs)' : 'Amount (Rs)'}</FieldLabel>
+            <Input
+              type="number"
+              min={0}
+              step="any"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="0"
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Method</FieldLabel>
+            <Popover open={methodOpen} onOpenChange={setMethodOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+                >
+                  <span>{method}</span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[160] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                {PAY_METHODS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      setMethod(m);
+                      setMethodOpen(false);
+                    }}
+                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                      method === m ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          <div>
+            <FieldLabel>Date</FieldLabel>
+            <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <FieldLabel>Reference</FieldLabel>
+            <Input
+              value={reference}
+              onChange={(e) => setReference(e.target.value)}
+              placeholder="e.g. Slip #, Bank Ref, Cheque #"
+            />
+          </div>
+          <div>
+            <FieldLabel>Notes</FieldLabel>
+            <Input
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Optional payment note"
+            />
+          </div>
+        </div>
+
+        {error && (
+          <p role="alert" className="text-[12px] text-red-600">
+            {error}
+          </p>
+        )}
+      </div>
+    </Modal>
   );
 }

@@ -12,7 +12,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, DollarSign, ShoppingBag, Star } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { FilterSelect, SearchInput } from '@/components/operations/operations-ui';
-import { LiveEmptyState } from '@/components/operations/live-orders';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import { registerExportProvider } from '@/lib/csv-export';
 import { RANGES, type RangeId } from '@/lib/dashboard-filters';
 import { ordersInRange } from '@/lib/pos-analytics';
@@ -119,7 +119,7 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
       value: scoredCount.toLocaleString(),
       delta: '',
       positive: true,
-      hint: `${rangeLabel} · ${tailCount} sold nothing`,
+      hint: `${rangeLabel} · ${tailCount} unsold`,
       icon: ShoppingBag,
     },
     {
@@ -127,7 +127,7 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
       value: report.counts.star.toLocaleString(),
       delta: '',
       positive: report.counts.star > 0,
-      hint: 'Popular and profitable — protect these',
+      hint: 'Popular & profitable',
       icon: Star,
     },
     {
@@ -135,7 +135,7 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
       value: report.counts.dog.toLocaleString(),
       delta: '',
       positive: report.counts.dog === 0,
-      hint: `${formatMoney(report.totals.dogRevenue)} of revenue sits here`,
+      hint: `${formatMoney(report.totals.dogRevenue)} revenue`,
       icon: AlertTriangle,
     },
     {
@@ -143,19 +143,44 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
       value: formatMoney(report.totals.margin),
       delta: '',
       positive: report.totals.margin >= 0,
-      hint: `${marginPct}% of ${formatMoney(report.totals.revenue)} rang up`,
+      hint: `${marginPct}% of revenue`,
       icon: DollarSign,
     },
   ];
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-5">
-      <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
+    <div className="dashboard-subpage inv-no-scrollbar flex h-full min-h-0 min-w-0 flex-col gap-3 overflow-y-auto">
+      <div className="flex h-full min-h-fit shrink-0 flex-col gap-3">
+      <div className="grid w-full min-w-0 shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-8">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
+      <div className="contents" role="group" aria-label="Menu performance quick filters">
+        {MENU_VERDICT_ORDER.map((key) => {
+          const meta = MENU_VERDICTS[key];
+          const descriptions = { star: 'Popular & profitable', puzzle: 'High profit, low demand', plowhorse: 'Popular, low profit', dog: 'Low demand & profit' };
+          const active = verdict === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setVerdict(active ? '' : key)}
+              className="min-w-0 rounded-[4px] text-left transition-colors focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <StatCard
+                label={meta.label}
+                value={report.counts[key]}
+                delta=""
+                positive={true}
+                hint={descriptions[key]}
+                className={`h-full transition-colors ${active ? 'border-black ring-1 ring-black' : 'hover:border-gray-300 hover:bg-gray-50/70'}`}
+              />
+            </button>
+          );
+        })}
       </div>
-
+      </div>
       <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
         <SearchInput
           value={query}
@@ -186,9 +211,9 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
         />
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+      <div className="flex min-h-[200px] flex-1 basis-0 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
         <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-          <table
+          <table data-erp-table="true"
             className={`w-full border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`}
             style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
           >
@@ -213,18 +238,10 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
             <tbody className="divide-y divide-gray-100">
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={COL_W.length} className="align-middle">
-                    <LiveEmptyState
-                      filtered={isFiltered}
-                      title="Nothing sold in this period"
-                      filteredTitle="No items match your filters"
-                      body={
-                        <>
-                          Punch an order on the till, or widen the period in the banner.
-                          <br />
-                          Menu engineering scores what actually sold.
-                        </>
-                      }
+                  <td colSpan={COL_W.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel
+                      row
+                      title={isFiltered ? 'No items match your filters' : 'Nothing sold in this period'}
                     />
                   </td>
                 </tr>
@@ -234,11 +251,11 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
                   const costed = r.costSource !== 'none';
                   const pct = r.price > 0 && costed ? `${Math.round((r.margin / r.price) * 100)}%` : '—';
                   return (
-                    <tr key={r.key} className={`group text-center transition-colors hover:bg-gray-50${r.sold ? '' : ' text-gray-400'}`}>
-                      <td className="px-3 py-1.5 text-left align-middle">
-                        <p className="truncate text-[12px] font-normal text-gray-900">
+                    <tr key={r.key} className={`group text-center transition-colors even:bg-gray-50/40 hover:bg-gray-50/90 [&>td]:border-r [&>td]:border-gray-100/80 [&>td:last-child]:border-r-0${r.sold ? '' : ' text-gray-400'}`}>
+                      <td className="px-3 py-2 text-left align-middle">
+                        <p className="truncate text-[12px] font-semibold text-gray-900">
                           {r.name}
-                          {r.variant ? <span className="text-gray-500"> · {r.variant}</span> : null}
+                          {r.variant ? <span className="font-normal text-gray-500"> · {r.variant}</span> : null}
                         </p>
                         <p className="truncate text-[11px] leading-tight text-gray-400">
                           {r.category ? `${r.category} · ` : ''}
@@ -257,7 +274,7 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
                       <td className="px-3 py-3 tabular-nums">{pct}</td>
                       <td className="px-3 py-3">
                         <span
-                          className={`inline-flex w-full justify-center whitespace-nowrap rounded-sm px-2 py-1 text-[12px] font-semibold text-white ${meta.chip}`}
+                          className={`inline-flex w-full justify-center whitespace-nowrap rounded-md px-2.5 py-1 text-[12px] font-normal text-white ${meta.chip}`}
                         >
                           {meta.label}
                         </span>
@@ -274,6 +291,7 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
             </tbody>
           </table>
         </div>
+      </div>
       </div>
     </div>
   );

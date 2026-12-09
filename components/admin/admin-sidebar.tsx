@@ -113,7 +113,14 @@ export default function AdminSidebar({
   const flyoutRef = useRef<HTMLDivElement | null>(null);
   const flyoutTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const transition = reducedMotion ? '' : 'transition-all duration-150 ease-[cubic-bezier(0.4,0,0.2,1)]';
+  // Only the aside's width animates on collapse; contents stay mounted and fade so
+  // nothing pops — labels dissolve while the edge sweeps over them. The curve
+  // attacks hard and settles smoothly, which reads faster than its clock time.
+  const widthTransition = reducedMotion ? '' : 'transition-[width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]';
+  const labelTransition = reducedMotion ? '' : 'transition-opacity duration-[160ms]';
+  const itemTransition = reducedMotion ? '' : 'transition-[color,background-color,padding] duration-[240ms] motion-reduce:transition-none';
+  const iconTransition = reducedMotion ? '' : 'transition-[left,transform,width,height] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]';
+  const chevronTransition = reducedMotion ? '' : 'transition-transform duration-150';
 
   // Anchor the fixed-position flyout to the trigger element's viewport rect.
   // Fixed positioning is required because the scrollable <nav> clips overflow-x.
@@ -164,34 +171,37 @@ export default function AdminSidebar({
 
   const baseItemClasses = `flex w-full items-center gap-3 rounded-lg text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
     collapsed ? 'px-0 py-2.5' : 'px-3 py-2.5'
-  } ${transition}`;
+  } relative ${itemTransition}`;
 
   // Renders a leaf button (top level or child).
   const renderLeaf = (item: AdminNavItem, opts: { child?: boolean } = {}) => {
     const Icon = item.icon;
     const isActive = item.id === activeId;
+    const topCollapsed = collapsed && !opts.child;
     return (
       <li key={item.id}>
         <button
           onClick={() => onNavigate(item.id)}
           aria-current={isActive ? 'page' : undefined}
-          aria-label={collapsed && !opts.child ? item.label : undefined}
+          aria-label={topCollapsed ? item.label : undefined}
           className={`${baseItemClasses} relative ${opts.child ? 'py-2 text-sm' : ''} ${
             isActive
               ? 'bg-white/20 text-white backdrop-blur-md'
               : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
-          } ${collapsed && !opts.child ? 'justify-center px-0' : ''}`}
+          } ${topCollapsed ? 'justify-center px-0' : ''}`}
         >
           {isActive && !collapsed && (
             <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-white" aria-hidden="true" />
           )}
-          <Icon className={`flex-shrink-0 ${isActive ? 'text-white' : ''} ${collapsed && !opts.child ? 'h-[18px] w-[18px]' : 'h-5 w-5'}`} />
-          {(!collapsed || opts.child) && <span className="flex-1 text-left">{item.label}</span>}
+          {/* Absolute-centered when collapsed so the icon glides with the animating
+              width instead of jumping to its resting spot. */}
+          <Icon className={`${iconTransition} flex-shrink-0 ${isActive ? 'text-white' : ''} ${topCollapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 h-5 w-5 translate-x-0'}`} />
+          <span className={`flex-1 overflow-hidden whitespace-nowrap pl-8 text-left ${labelTransition} ${topCollapsed ? 'opacity-0' : 'opacity-100'}`}>{item.label}</span>
           {(!collapsed || opts.child) && <BadgeIndicator item={item} />}
-          {collapsed && !opts.child && (
+          {topCollapsed && (
             <BadgeIndicator item={item} className="absolute right-1.5 top-1.5" />
           )}
-          {collapsed && !opts.child && isActive && (
+          {topCollapsed && isActive && (
             <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-white" aria-hidden="true" />
           )}
         </button>
@@ -228,12 +238,12 @@ export default function AdminSidebar({
               : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
           } ${collapsed ? 'relative justify-center px-0' : ''}`}
         >
-          <Icon className={`flex-shrink-0 ${collapsed ? 'h-[18px] w-[18px]' : 'h-5 w-5'}`} />
-          {!collapsed && <span className="flex-1 text-left">{group.label}</span>}
+          <Icon className={`${iconTransition} flex-shrink-0 ${collapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 h-5 w-5 translate-x-0'}`} />
+          <span className={`flex-1 overflow-hidden whitespace-nowrap pl-8 text-left ${labelTransition} ${collapsed ? 'opacity-0' : 'opacity-100'}`}>{group.label}</span>
           {!collapsed && <BadgeIndicator item={group} />}
           {!collapsed && (
             <ChevronRight
-              className={`h-4 w-4 flex-shrink-0 ${transition} ${showFlyout ? 'rotate-90' : ''}`}
+              className={`h-4 w-4 flex-shrink-0 ${chevronTransition} ${showFlyout ? 'rotate-90' : ''}`}
             />
           )}
           {collapsed && <BadgeIndicator item={group} className="absolute right-1.5 top-1.5" />}
@@ -289,27 +299,25 @@ export default function AdminSidebar({
 
   return (
     <aside
-        style={{ fontFamily: 'Rubik, sans-serif' }}
-        className={`m-4 flex ${collapsed ? 'w-16' : 'w-64'} flex-shrink-0 flex-col overflow-hidden rounded-2xl bg-black text-white shadow-2xl shadow-black/30 ring-1 ring-white/10 ${transition}`}
+        style={{ fontFamily: 'Poppins, sans-serif' }}
+        className={`m-4 flex ${collapsed ? 'w-16' : 'w-64'} flex-shrink-0 flex-col overflow-hidden rounded-2xl bg-black text-white shadow-2xl shadow-black/30 ring-1 ring-white/10 ${widthTransition}`}
     >
       {/* Brand / outlet switcher */}
-      <div className={`flex items-center px-4 py-5 ${collapsed ? 'justify-center px-0' : 'justify-between gap-3'}`}>
-        {!collapsed && (
-      <div className="ml-3 leading-tight">
+      <div className={`relative h-[84px] shrink-0 flex items-center px-4 py-5 ${collapsed ? 'justify-center px-0' : 'justify-between gap-3'}`}>
+        <div className={`whitespace-nowrap overflow-hidden leading-tight ${labelTransition} ${collapsed ? 'w-0 opacity-0' : 'ml-3 opacity-100'}`}>
         <p className="text-sm font-bold tracking-tight">{brandName}</p>
         <p className="text-[11px] text-white/40">{brand.name}</p>
       </div>
-        )}
         <button
           onClick={onToggleCollapse}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           aria-expanded={!collapsed}
-          className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-white/70 outline-none transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70 ${transition}`}
+          className="absolute right-4 top-1/2 -translate-y-1/2 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-white/70 outline-none transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70"
         >
           {collapsed ? (
-            <Menu className={`h-4 w-4 ${transition}`} />
+            <Menu className="h-4 w-4" />
           ) : (
-            <PanelLeftClose className={`h-4 w-4 ${transition}`} />
+            <PanelLeftClose className="h-4 w-4" />
           )}
         </button>
       </div>
@@ -317,7 +325,7 @@ export default function AdminSidebar({
       <div className="mx-4 border-t border-white/[0.06]" />
 
       {/* Primary navigation */}
-      <nav className={`scrollbar-hide flex-1 overflow-y-auto overflow-x-visible py-3 ${collapsed ? 'px-2' : 'px-3'}`}>
+      <nav className={`motion-reduce:transition-none transition-[padding] duration-[240ms] scrollbar-hide flex-1 overflow-y-auto overflow-x-visible py-3 ${collapsed ? 'px-2' : 'px-3'}`}>
         <ul className="flex flex-col gap-1">
           {items.map((item) => (item.children ? renderGroup(item) : renderLeaf(item)))}
         </ul>
@@ -327,12 +335,12 @@ export default function AdminSidebar({
           <button
             onClick={onLaunchPOS}
             aria-label="Launch POS"
-            className={`mt-3 flex w-full items-center gap-3 rounded-lg bg-white px-3 py-2.5 text-sm font-bold text-black outline-none transition-colors hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-white/70 ${
+            className={`relative mt-3 flex w-full items-center gap-3 rounded-lg bg-white px-3 py-2.5 text-sm font-bold text-black outline-none transition-colors hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-white/70 ${
               collapsed ? 'justify-center px-0' : ''
             }`}
           >
-            <MonitorPlay className={`flex-shrink-0 ${collapsed ? 'h-[18px] w-[18px]' : 'h-5 w-5'}`} />
-            {!collapsed && <span>Launch POS</span>}
+            <MonitorPlay className={`${iconTransition} flex-shrink-0 ${collapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 h-5 w-5 translate-x-0'}`} />
+            <span className={`pl-8 overflow-hidden whitespace-nowrap ${labelTransition} ${collapsed ? 'opacity-0' : 'opacity-100'}`}>Launch POS</span>
           </button>
         )}
       </nav>
@@ -347,17 +355,18 @@ export default function AdminSidebar({
         </div>
       )}
 
+
       {/* Logout */}
       <div className="mx-4 border-t border-white/10" />
       <div className="flex flex-col gap-1 px-3 py-3">
         <button
           onClick={onLogout}
-          className={`${baseItemClasses} text-red-400 hover:bg-red-500/10 hover:text-red-300 ${
+          className={`${baseItemClasses} relative text-red-400 hover:bg-red-500/10 hover:text-red-300 ${
             collapsed ? 'justify-center px-0' : ''
           }`}
         >
-          <LogOut className={`flex-shrink-0 ${collapsed ? 'h-[18px] w-[18px]' : 'h-5 w-5'}`} />
-          {!collapsed && <span>Log Out</span>}
+          <LogOut className={`${iconTransition} flex-shrink-0 ${collapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 h-5 w-5 translate-x-0'}`} />
+          <span className={`pl-8 overflow-hidden whitespace-nowrap ${labelTransition} ${collapsed ? 'opacity-0' : 'opacity-100'}`}>Log Out</span>
         </button>
       </div>
     </aside>

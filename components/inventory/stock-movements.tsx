@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, PackageMinus, PackagePlus, Scale } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { FilterSelect, SearchInput } from '@/components/operations/operations-ui';
-import { LiveEmptyState } from '@/components/operations/live-orders';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import { registerExportProvider } from '@/lib/csv-export';
 import { RANGES, isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { formatMoney } from '@/lib/pos-store';
@@ -28,9 +28,10 @@ import { movementDirection, movementLocation } from '@/lib/overview-stock-cards'
 const COL_W = [124, 220, 156, 78, 104, 132, 112, 116, 132, 108];
 const TABLE_MIN_W = COL_W.reduce((a, b) => a + b, 0);
 
-const DIRECTION_CHIP: Record<'In' | 'Out', string> = {
+const DIRECTION_CHIP: Record<'In' | 'Out' | 'Neutral', string> = {
   In: 'bg-emerald-700',
   Out: 'bg-red-600',
+  Neutral: 'bg-gray-500',
 };
 
 const dayLabel = (iso: string) => {
@@ -82,7 +83,7 @@ export default function StockMovements({ range }: { range: RangeId }) {
   const listed = useMemo(() => {
     const q = query.trim().toLowerCase();
     return [...inWindow]
-      .sort((a, b) => b.timestamp.localeCompare(a.timestamp) || b.id - a.id)
+      .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0) || b.id - a.id)
       .filter((t) => {
         if (type && t.type !== type) return false;
         if (direction && movementDirection(t) !== direction) return false;
@@ -144,17 +145,17 @@ export default function StockMovements({ range }: { range: RangeId }) {
     let outCount = 0;
     let inValue = 0;
     let outValue = 0;
-    for (const t of inWindow) {
+    for (const t of listed) {
       if (t.quantity < 0) {
         outCount += 1;
         outValue += Math.abs(t.totalCost);
-      } else {
+      } else if (t.quantity > 0) {
         inCount += 1;
-        inValue += t.totalCost;
+        inValue += Math.abs(t.totalCost);
       }
     }
     return { inCount, outCount, inValue, outValue, net: inValue - outValue };
-  }, [inWindow]);
+  }, [listed]);
 
   const rangeLabel = RANGES.find((r) => r.id === range)?.label ?? '';
   const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
@@ -166,10 +167,12 @@ export default function StockMovements({ range }: { range: RangeId }) {
   const kpis = [
     {
       label: 'Movements',
-      value: String(inWindow.length),
+      value: String(listed.length),
       delta: '',
       positive: true,
-      hint: `${rangeLabel} · ${txns.length} in the ledger`,
+      hint: isFiltered
+        ? `${listed.length} of ${inWindow.length} in ${rangeLabel}`
+        : `${rangeLabel} · ${txns.length} in the ledger`,
       icon: ArrowLeftRight,
     },
     {
@@ -200,7 +203,7 @@ export default function StockMovements({ range }: { range: RangeId }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-5">
-      <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
@@ -246,7 +249,7 @@ export default function StockMovements({ range }: { range: RangeId }) {
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
         <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-          <table
+          <table data-erp-table="true"
             className={`w-full border-collapse text-[12px]${listed.length === 0 ? ' h-full' : ''}`}
             style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
           >
@@ -272,20 +275,8 @@ export default function StockMovements({ range }: { range: RangeId }) {
             <tbody className="divide-y divide-gray-100">
               {listed.length === 0 ? (
                 <tr>
-                  <td colSpan={COL_W.length} className="align-middle">
-                    <LiveEmptyState
-                      filtered={isFiltered}
-                      title="No stock movements in this period"
-                      filteredTitle="No movements match your filters"
-                      body={
-                        <>
-                          Receipts, consumption, transfers, counts and adjustments land here the moment
-                          they are written.
-                          <br />
-                          Widen the period in the banner, or clear the filters.
-                        </>
-                      }
-                    />
+                  <td colSpan={COL_W.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title={isFiltered ? 'No movements match your filters' : 'No stock movements in this period'} />
                   </td>
                 </tr>
               ) : (
@@ -323,7 +314,7 @@ export default function StockMovements({ range }: { range: RangeId }) {
                         {t.previousBalance} → <span className="text-gray-900">{t.newBalance}</span>
                       </td>
                       <td className="px-3 py-3 font-bold tabular-nums whitespace-nowrap">
-                        {formatMoney(t.totalCost)}
+                        {formatMoney(Math.abs(t.totalCost))}
                       </td>
                       <td className="px-3 py-3 whitespace-nowrap">{movementLocation(t, locations)}</td>
                       <td className="px-3 py-3 whitespace-nowrap">

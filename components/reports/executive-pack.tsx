@@ -70,6 +70,7 @@ import {
   StatCard,
   type PeriodId,
 } from '@/components/reports/report-ui';
+import { ReportsSavingsHistoryPanel } from '@/components/shared/decision-panels';
 
 /* table-fixed widths — see the note in financial-report.tsx. */
 const SECTION_COL_W = 130;
@@ -96,16 +97,6 @@ const fmt = (r: Pick<PackRow, 'kind'>, n: number): string =>
   r.kind === 'money' ? currency(n) : r.kind === 'pct' ? `${Math.round(n * 10) / 10}%` : `${Math.round(n * 10) / 10}`;
 
 export default function ExecutivePack({ period = '7d' }: { period?: PeriodId }) {
-  const [range, setRange] = useState<PeriodId>(period);
-  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
-  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
-  const daySet = useMemo(() => new Set(days), [days]);
-  const prevDays = useMemo(() => {
-    const span = days.length;
-    return windowDays(opt.startOffset + span, opt.endOffset + span);
-  }, [days.length, opt.startOffset, opt.endOffset]);
-  const prevSet = useMemo(() => new Set(prevDays), [prevDays]);
-
   const orders = usePosOrders();
   const refunds = usePosRefunds();
   const expenses = useExpenses();
@@ -120,8 +111,33 @@ export default function ExecutivePack({ period = '7d' }: { period?: PeriodId }) 
   const creditTxns = useCreditTransactions();
 
   const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
+
+  const [range, setRange] = useState<PeriodId>(period);
+
+  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
+  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
+  const daySet = useMemo(() => new Set(days), [days]);
+  const prevDays = useMemo(() => {
+    const span = days.length;
+    return windowDays(opt.startOffset + span, opt.endOffset + span);
+  }, [days.length, opt.startOffset, opt.endOffset]);
+  const prevSet = useMemo(() => new Set(prevDays), [prevDays]);
+
+  const movement = useMemo(() => movementRows(transactions, days), [transactions, days]);
+  const prevMovement = useMemo(() => movementRows(transactions, prevDays), [transactions, prevDays]);
+
   const windowOrders = useMemo(() => live.filter((o) => daySet.has(businessDateOf(o.createdAt))), [live, daySet]);
   const prevOrders = useMemo(() => live.filter((o) => prevSet.has(businessDateOf(o.createdAt))), [live, prevSet]);
+
+  // The window is empty when no order, expense, completed refund, credit
+  // payment or ledger movement is booked in it — the page then says so instead
+  // of printing an empty pack.
+  const empty =
+    windowOrders.length === 0 &&
+    !expenses.some((e) => daySet.has(e.date)) &&
+    !refunds.some((r) => r.status === 'completed' && daySet.has(businessDateOf(r.completedAt ?? r.createdAt))) &&
+    !creditTxns.some((t) => t.type === 'Payment Received' && daySet.has(t.date)) &&
+    movement.every((m) => m.consumed === 0 && m.received === 0);
 
   const totals = useMemo(() => sumRows(rollupByDay(days, live, expenses, PAYROLL_EXPENSE_PREFIX)), [days, live, expenses]);
   const prevTotals = useMemo(() => sumRows(rollupByDay(prevDays, live, expenses, PAYROLL_EXPENSE_PREFIX)), [prevDays, live, expenses]);
@@ -144,8 +160,6 @@ export default function ExecutivePack({ period = '7d' }: { period?: PeriodId }) 
 
   const waste = useMemo(() => wastageSummary(wastageLogs, daySet), [wastageLogs, daySet]);
   const prevWaste = useMemo(() => wastageSummary(wastageLogs, prevSet), [wastageLogs, prevSet]);
-  const movement = useMemo(() => movementRows(transactions, days), [transactions, days]);
-  const prevMovement = useMemo(() => movementRows(transactions, prevDays), [transactions, prevDays]);
   const drawn = movement.reduce((s, m) => s + m.consumed, 0);
   const drawnPrev = prevMovement.reduce((s, m) => s + m.consumed, 0);
   const received = movement.reduce((s, m) => s + m.received, 0);
@@ -182,10 +196,10 @@ export default function ExecutivePack({ period = '7d' }: { period?: PeriodId }) 
       value: currency(totals.net),
       delta: changeVs(totals.net, prevTotals.net).delta,
       positive: totals.net >= prevTotals.net,
-      hint: 'collected less every expense logged',
+      hint: 'Collected less every expense',
     },
-    { label: 'Stock at cost', value: stock.value ? currency(stock.value) : '—', delta: 'as of today', positive: true, hint: `${stock.lots} open lots, valued at their stored cost` },
-    { label: 'Owed to vendors', value: owedVendors ? currency(owedVendors) : '—', delta: 'as of today', positive: owedVendors === 0, hint: 'the Payables derivation, across all suppliers' },
+    { label: 'Stock at cost', value: stock.value ? currency(stock.value) : '—', delta: 'as of today', positive: true, hint: `${stock.lots} open lots at stored cost` },
+    { label: 'Owed to vendors', value: owedVendors ? currency(owedVendors) : '—', delta: 'as of today', positive: owedVendors === 0, hint: 'Payables derivation, all suppliers' },
   ];
 
   const pack: PackRow[] = [
@@ -215,8 +229,6 @@ export default function ExecutivePack({ period = '7d' }: { period?: PeriodId }) 
     { section: 'Vendors', metric: 'Owed to suppliers', source: 'Payables balance', kind: 'money', basis: 'position', cur: owedVendors, prev: null },
   ];
 
-  const emptyWindow = totals.tickets === 0 && totals.expenses === 0 && daySet.size > 0 && windowOrders.length === 0 && rowsByDay.every((r) => r.tickets === 0 && r.expenses === 0);
-
   const doExport = () =>
     downloadCsv(
       `executive-pack-${range}-${days[days.length - 1] ?? 'empty'}`,
@@ -230,7 +242,7 @@ export default function ExecutivePack({ period = '7d' }: { period?: PeriodId }) 
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {kpis.map((c) => (
             <StatCard key={c.label} {...c} />
           ))}
@@ -243,94 +255,99 @@ export default function ExecutivePack({ period = '7d' }: { period?: PeriodId }) 
         onPeriodChange={setRange}
       />
 
-      {emptyWindow ? (
-        <Panel title="Window summary" subtitle={opt.label}>
-          <p className="py-10 text-center text-sm text-gray-400">This window holds no sales and no expenses — there is nothing to summarise, and invented zeros are not a report.</p>
-        </Panel>
+      {empty ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
+          <p className="text-sm font-semibold text-gray-900">No data yet</p>
+          <p className="max-w-md text-xs leading-relaxed text-gray-500">
+            Once the venue records activity in this window, the executive summary appears here.
+          </p>
+        </div>
       ) : (
         <>
-          <Panel
-            title="Window vs previous"
-            subtitle={`${opt.label} vs the ${days.length} days before it · “as of today” rows are current positions with no windowed baseline`}
-            action={
-              <button
-                type="button"
-                onClick={doExport}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-[12px] font-medium text-gray-700 transition-colors hover:bg-gray-50"
-              >
-                <Download className="h-3.5 w-3.5" />
-                CSV
-              </button>
-            }
+      <Panel
+        title="Window vs previous"
+        subtitle={`${opt.label} vs the ${days.length} days before it · “as of today” rows are current positions with no windowed baseline`}
+        action={
+          <button
+            type="button"
+            onClick={doExport}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-[12px] font-medium text-gray-700 transition-colors hover:bg-gray-50"
           >
-            <div className="min-h-0 max-h-[600px] overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
-              <table className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: TABLE_MIN_W }}>
-                <colgroup>
-                  <col style={{ width: SECTION_COL_W }} />
-                  <col style={{ width: METRIC_COL_W }} />
-                  <col style={{ width: FIG_COL_W }} />
-                  <col style={{ width: FIG_COL_W }} />
-                  <col style={{ width: CHG_COL_W }} />
-                </colgroup>
-                <thead className="sticky top-0 z-10">
-                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                    <th className="px-3 py-3 text-left font-normal">Domain</th>
-                    <th className="px-3 py-3 text-left font-normal">Metric</th>
-                    <th className="px-3 py-3 text-right font-normal">This window</th>
-                    <th className="px-3 py-3 text-right font-normal">Previous</th>
-                    <th className="px-3 py-3 text-right font-normal">Change</th>
+            <Download className="h-3.5 w-3.5" />
+            CSV
+          </button>
+        }
+      >
+        <div className="min-h-0 max-h-[600px] overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
+          <table data-erp-table="true" className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: TABLE_MIN_W }}>
+            <colgroup>
+              <col style={{ width: SECTION_COL_W }} />
+              <col style={{ width: METRIC_COL_W }} />
+              <col style={{ width: FIG_COL_W }} />
+              <col style={{ width: FIG_COL_W }} />
+              <col style={{ width: CHG_COL_W }} />
+            </colgroup>
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="px-3 py-3 text-left font-normal">Domain</th>
+                <th className="px-3 py-3 text-left font-normal">Metric</th>
+                <th className="px-3 py-3 text-right font-normal">This window</th>
+                <th className="px-3 py-3 text-right font-normal">Previous</th>
+                <th className="px-3 py-3 text-right font-normal">Change</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {pack.map((r) => {
+                const ch = r.basis === 'position' ? null : r.prev === null ? null : changeVs(r.cur, r.prev);
+                const isMoney = r.kind === 'money';
+                // "good direction" follows the metric, not the sign: cost rows
+                // fall green, revenue rows rise green.
+                const goodDown = /Discount|Expenses|payroll|Refunded|Refunds|Wastage|Comped|Late|Owed|Paid to|drawn/i.test(r.metric);
+                const good = ch?.pct === null || ch?.pct === undefined ? true : goodDown ? ch.pct <= 0 : ch.pct >= 0;
+                return (
+                  <tr key={`${r.section}-${r.metric}`} className="group transition-colors hover:bg-gray-100">
+                    <td className="px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-gray-400">{r.section}</td>
+                    <td className="px-3 py-2.5 text-left">
+                      <span className="text-gray-900">{r.metric}</span>
+                      <span className="ml-2 text-[10px] text-gray-400">{r.source}</span>
+                    </td>
+                    <td className={cn('px-3 py-2.5 text-right font-medium tabular-nums', isMoney && r.cur < 0 ? 'text-red-600' : 'text-gray-900')}>
+                      {r.cur === 0 && isMoney ? <span className="text-gray-300">—</span> : fmt(r, r.cur)}
+                      {r.basis === 'position' && <span className="ml-1 text-[10px] font-normal text-gray-400">as of today</span>}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-500">
+                      {r.basis === 'position' || r.prev === null ? <span className="text-gray-300">—</span> : fmt(r, r.prev)}
+                    </td>
+                    <td className={cn('px-3 py-2.5 text-right text-[11px] tabular-nums', ch ? (good ? 'text-emerald-700' : 'text-red-600') : 'text-gray-300')}>
+                      {ch ? ch.delta : r.basis === 'position' ? 'pos.' : '—'}
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {pack.map((r) => {
-                    const ch = r.basis === 'position' ? null : r.prev === null ? null : changeVs(r.cur, r.prev);
-                    const isMoney = r.kind === 'money';
-                    // "good direction" follows the metric, not the sign: cost rows
-                    // fall green, revenue rows rise green.
-                    const goodDown = /Discount|Expenses|payroll|Refunded|Refunds|Wastage|Comped|Late|Owed|Paid to|drawn/i.test(r.metric);
-                    const good = ch?.pct === null || ch?.pct === undefined ? true : goodDown ? ch.pct <= 0 : ch.pct >= 0;
-                    return (
-                      <tr key={`${r.section}-${r.metric}`} className="group transition-colors hover:bg-gray-100">
-                        <td className="px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-gray-400">{r.section}</td>
-                        <td className="px-3 py-2.5 text-left">
-                          <span className="text-gray-900">{r.metric}</span>
-                          <span className="ml-2 text-[10px] text-gray-400">{r.source}</span>
-                        </td>
-                        <td className={cn('px-3 py-2.5 text-right font-medium tabular-nums', isMoney && r.cur < 0 ? 'text-red-600' : 'text-gray-900')}>
-                          {r.cur === 0 && isMoney ? <span className="text-gray-300">—</span> : fmt(r, r.cur)}
-                          {r.basis === 'position' && <span className="ml-1 text-[10px] font-normal text-gray-400">as of today</span>}
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-gray-500">
-                          {r.basis === 'position' || r.prev === null ? <span className="text-gray-300">—</span> : fmt(r, r.prev)}
-                        </td>
-                        <td className={cn('px-3 py-2.5 text-right text-[11px] tabular-nums', ch ? (good ? 'text-emerald-700' : 'text-red-600') : 'text-gray-300')}>
-                          {ch ? ch.delta : r.basis === 'position' ? 'pos.' : '—'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </Panel>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
 
-          <Panel title="Daily collected vs money out" subtitle="the Financial tab's own day rollup, unchanged">
-            <div className="h-[260px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={rowsByDay.map((r) => ({ ...r, label: dayLabel(r.day) }))} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                  <CartesianGrid stroke={GRID_STROKE} vertical={false} />
-                  <XAxis dataKey="label" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
-                  <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} width={52} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
-                  <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} nameMap={{ collected: 'Collected', expenses: 'Money out' }} valueMap={{ collected: currency, expenses: currency }} />} />
-                  <Legend verticalAlign="bottom" height={28} iconType="circle" iconSize={8} formatter={renderLegend({ collected: 'Collected', expenses: 'Money out' })} />
-                  <Bar dataKey="collected" fill={CHART_SERIES[3]} radius={[4, 4, 0, 0]} maxBarSize={28} name="Collected" />
-                  <Line type="monotone" dataKey="expenses" stroke={CHART_MID} strokeWidth={2} dot={{ r: 3, fill: CHART_MID, stroke: '#fff', strokeWidth: 2 }} name="Money out" />
-                </ComposedChart>
-              </ResponsiveContainer>
-            </div>
-          </Panel>
+      <Panel title="Daily collected vs money out" subtitle="the Financial tab's own day rollup, unchanged">
+        <div className="h-[260px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={rowsByDay.map((r) => ({ ...r, label: dayLabel(r.day) }))} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid stroke={GRID_STROKE} vertical={false} />
+              <XAxis dataKey="label" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} dy={4} />
+              <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} width={52} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+              <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} nameMap={{ collected: 'Collected', expenses: 'Money out' }} valueMap={{ collected: currency, expenses: currency }} />} />
+              <Legend verticalAlign="bottom" height={28} iconType="circle" iconSize={8} formatter={renderLegend({ collected: 'Collected', expenses: 'Money out' })} />
+              <Bar dataKey="collected" fill={CHART_SERIES[3]} radius={[4, 4, 0, 0]} maxBarSize={28} name="Collected" />
+              <Line type="monotone" dataKey="expenses" stroke={CHART_MID} strokeWidth={2} dot={{ r: 3, fill: CHART_MID, stroke: '#fff', strokeWidth: 2 }} name="Money out" />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
+      </Panel>
         </>
       )}
+
+      <ReportsSavingsHistoryPanel />
 
       <Panel title="What this pack deliberately does not say" subtitle="the gaps are the report">
         <ul className="flex flex-col gap-2 text-[12px] leading-5 text-gray-600">

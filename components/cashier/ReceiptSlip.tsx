@@ -1,6 +1,5 @@
 'use client';
 
-import Image from 'next/image';
 import { useBrand } from '@/lib/brand-store';
 import { useReceiptSections, type ReceiptSectionId } from '@/lib/receipt-sections';
 import { ReceiptPaymentDisplay } from '@/components/cashier/ReceiptPaymentDisplay';
@@ -16,24 +15,6 @@ import { getCurrency } from '@/lib/pos-store';
  * alone; the token stack is a SIBLING of it now, so printing the customer receipt no
  * longer prints the kitchen tickets with it. This component renders a fragment, not a box.
  */
-
-/** The two footer marks, used until the owner uploads their own in Settings. */
-const DEFAULT_PAYMENT_IMAGE =
-  'https://hebbkx1anhila5yf.public.blob.vercel-storage.com/FBR-WCHjbTsMc0rZz30ntwRzrcstACibPX.png';
-const DEFAULT_QR_IMAGE =
-  'https://hebbkx1anhila5yf.public.blob.vercel-storage.com/QR%20SCAN-BVxVyNTiL42DSz5nW6yoeICQoODhdH.png';
-
-/** An owner's upload is a `data:` URL, and the app renders those with a plain
- *  `<img>` everywhere else (products, combos, the logo tiles) — keeping them off
- *  the Next optimizer also keeps the print iframe from fetching a URL it cannot
- *  resolve. Hosted defaults still go through `next/image`. */
-function FooterImage({ src, alt, size }: { src: string; alt: string; size: number }) {
-  return src.startsWith('data:') ? (
-    <img src={src} alt={alt} width={size} height={size} />
-  ) : (
-    <Image src={src} alt={alt} width={size} height={size} />
-  );
-}
 
 /** `completed` = a settled order (history or just-paid); `draft` = the live ticket.
  *  The two use different containers and only the draft prints item notes. */
@@ -119,12 +100,15 @@ export function ReceiptSlip({
         <div className="p-2 text-center border-b-2 border-black mx-2 mt-2 px-2">
           {show('logo') && (
             <div className="mb-1">
-              <Image
-                src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/bro%20food-lpfl4fSz3d69nbbkHys7noMoXxbSvE.png"
+              {/* The owner's uploaded mark (Settings ▸ Brand identity, stored as a
+                  data URL) or the built-in mark that ships in /public. A plain
+                  <img> because next/image cannot optimize a data: URL. */}
+              <img
+                src={brand.logoLight || brand.logoDark || '/brothers-food-logo.png'}
                 alt="Logo"
                 width={40}
                 height={40}
-                className="mx-auto"
+                className="mx-auto h-10 w-10 object-contain"
               />
             </div>
           )}
@@ -341,9 +325,9 @@ export function ReceiptSlip({
       {show('payments') && paymentOrder && <ReceiptPaymentDisplay order={paymentOrder} />}
 
       {/* Footer Message — four separate switches, so the block itself goes only when
-          all four are off. This is what hid the FBR mark and the QR image: the block
-          still checked the retired `footer` key, which no longer exists in the record. */}
-      {(show('thankYou') || show('poweredBy') || show('fbrLogo') || show('qrCode')) && (
+          all four are off. The two images print only what the owner uploaded in
+          Settings ▸ Brand identity; nothing is substituted for a missing upload. */}
+      {(show('thankYou') || show('poweredBy') || (show('fbrLogo') && brand.paymentImage) || (show('qrCode') && brand.qrImage)) && (
         <div className="px-2 py-0.5 text-[10px] space-y-1 flex flex-col justify-center">
           {show('thankYou') && (
             <p className="font-semibold mt-0.5 text-center">Thank you for choosing {brand.name}!</p>
@@ -353,19 +337,13 @@ export function ReceiptSlip({
               Powered by <span className="text-black font-semibold">dev2desk</span>
             </p>
           )}
-          {(show('fbrLogo') || show('qrCode')) && (
+          {((show('fbrLogo') && brand.paymentImage) || (show('qrCode') && brand.qrImage)) && (
             <div className="flex gap-8 items-center justify-center py-1">
-              {show('fbrLogo') && (
-                /* Owner's payment-method image when Settings ▸ Receipt has one; the
-                   hosted mark is only the fallback, so nothing changes until upload. */
-                <FooterImage
-                  src={brand.paymentImage || DEFAULT_PAYMENT_IMAGE}
-                  alt="Payment method"
-                  size={90}
-                />
+              {show('fbrLogo') && brand.paymentImage && (
+                <img src={brand.paymentImage} alt="Payment method" width={90} height={90} />
               )}
-              {show('qrCode') && (
-                <FooterImage src={brand.qrImage || DEFAULT_QR_IMAGE} alt="QR Code" size={110} />
+              {show('qrCode') && brand.qrImage && (
+                <img src={brand.qrImage} alt="QR Code" width={110} height={110} />
               )}
             </div>
           )}

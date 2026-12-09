@@ -202,7 +202,7 @@ export function EmptyState({
 /** Consistent toolbar shell. Search is pushed to the right on wider screens. */
 export function FilterBar({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+    <div className="page-filter-bar flex flex-wrap items-center gap-3 rounded border border-gray-200 bg-white p-3 shadow-sm">
       {children}
     </div>
   );
@@ -246,7 +246,7 @@ export function FilterSelect({
         onClick={() => setOpen((o) => !o)}
         aria-label={label}
         aria-expanded={open}
-        className="relative w-full min-w-0 appearance-none rounded-lg border border-gray-200 bg-white py-[8px] pl-3 pr-9 text-left text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
+        className="relative h-[38px] w-full min-w-0 appearance-none rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] font-normal text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
       >
         {hideLabel ? current?.label ?? value : `${label}: ${current?.label ?? value}`}
         <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />

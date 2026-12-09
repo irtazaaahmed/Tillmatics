@@ -1,4 +1,5 @@
 'use client';
+import { Input } from '@/components/ui/input';
 
 /**
  * Admin → Outlets — the venue register.
@@ -32,10 +33,10 @@ import {
   PencilLine,
   XCircle,
 } from 'lucide-react';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   BTN_GHOST,
   BTN_PRIMARY,
-  EmptyState,
   FIELD,
   Metric,
   Panel,
@@ -207,25 +208,17 @@ export default function OutletsScreen() {
             title="Outlet register"
             subtitle="One row per venue. Statuses move one way — planned → trading → closed — and a closed record is history."
             className="min-h-0 flex-1"
+            bodyClassName="flex flex-col"
           >
-            {visible.length === 0 ? (
-              <EmptyState
-                icon={Store}
-                title={outlets.length ? 'No outlets match this filter' : 'The register is empty — nothing is pre-filled'}
-                description={
-                  outlets.length
-                    ? 'Widen the status filter to see the rest of the register.'
-                    : 'This register seeds empty on purpose: it lists the venues the business has actually put on file. Add the first one on the right — name, address, and the opening date when known. Licences and kitchen control points that carry the same name will link to it automatically.'
-                }
-                action={
-                  <button type="button" className={BTN_PRIMARY} onClick={() => document.getElementById('outlet-name')?.focus()}>
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add the first outlet
-                  </button>
-                }
-              />
-            ) : (
-              <Table columns={columns} caption="Outlet register — configuration only, no per-outlet transactions exist" ariaLabel="Outlet register">
-                {visible.map((o) => {
+            <Table columns={columns} caption="Outlet register — configuration only, no per-outlet transactions exist" ariaLabel="Outlet register" empty={visible.length === 0}>
+              {visible.length === 0 && (
+                <tr>
+                  <td colSpan={columns.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title={outlets.length ? 'No outlets match this filter' : 'The register is empty — nothing is pre-filled'} />
+                  </td>
+                </tr>
+              )}
+              {visible.map((o) => {
                   const m = STATUS_META[o.status];
                   const matches = matchesFor(o);
                   const length = tradingLength(o);
@@ -292,7 +285,15 @@ export default function OutletsScreen() {
                     </tr>
                   );
                 })}
-              </Table>
+            </Table>
+
+            {/* The panel's CTA survives as a line under the table, so the header stays visible. */}
+            {visible.length === 0 && (
+              <div className="flex shrink-0 justify-center px-4 pb-4">
+                <button type="button" className={BTN_PRIMARY} onClick={() => document.getElementById('outlet-name')?.focus()}>
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add the first outlet
+                </button>
+              </div>
             )}
           </Panel>
         </div>
@@ -350,7 +351,7 @@ export default function OutletsScreen() {
                   <label htmlFor="outlet-opened" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
                     Opened on
                   </label>
-                  <input
+                  <Input
                     id="outlet-opened"
                     type="date"
                     value={form.openedOn}
@@ -466,7 +467,7 @@ export default function OutletsScreen() {
                         }}
                       >
                         <label className="sr-only" htmlFor={`outlet-close-${o.id}`}>Last trading day for {o.name}</label>
-                        <input
+                        <Input
                           id={`outlet-close-${o.id}`}
                           type="date"
                           value={closing.date}

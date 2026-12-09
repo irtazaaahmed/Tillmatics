@@ -2,399 +2,782 @@
 
 import { useMemo, useState } from 'react';
 import {
-  Bike,
-  Car,
-  PackageCheck,
+  Banknote,
+  Download,
+  Eye,
+  Gauge,
+  Pencil,
   Plus,
-  Truck,
+  Power,
+  Search,
+  Trash2,
   UserPlus,
   Users,
   Wallet,
 } from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  EmptyState,
-  FIELD,
-  Metric,
-  Panel,
-  Scroll,
-  StatusChip,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  Toolbar,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+  ActionCell,
+  ActionHeaderLabel,
+  ActionIconBtn,
+  Button,
+  Drawer,
+  EmptyPanel,
+  FieldLabel,
+  FilterSelect,
+  Input,
+} from '@/components/inventory/inventory-ui';
 import {
   DELIVERY_ROLES,
+  VEHICLE_LABEL,
+  VEHICLE_TYPES,
   linkRider,
   setRiderActive,
   unlinkRider,
   updateRider,
   useFleetRiders,
-  VEHICLE_LABEL,
-  VEHICLE_TYPES,
   type FleetRider,
   type VehicleType,
 } from '@/lib/fleet-rider-store';
 import {
-  deliveryFeePaisa,
   deliveredTicketsFor,
-  pendingForRider,
+  liveDeliveryTickets,
+  normText,
+  recordedOrderKeys,
   useRiderPayouts,
+  type RiderPayout,
 } from '@/lib/rider-payout-store';
-import { usePosOrders, formatMoney } from '@/lib/pos-store';
+import { usePosOrders, type PosOrder } from '@/lib/pos-store';
 import { useStaff } from '@/lib/staff-store';
 import { fullName } from '@/components/staff/staff-data';
 import { fromPaisa } from '@/lib/expense-claim-store';
-import { cn } from '@/lib/utils';
+import {
+  FleetNotice,
+  SLA_TARGET_MIN,
+  StatusPill,
+  VehicleIcon,
+  codCashOf,
+  computeSlaStats,
+  exportCsv,
+  fmtDateTime,
+  fmtPaisa,
+  fmtRupees,
+  initialsOf,
+  orderDurationMin,
+  paymentModeOf,
+} from '@/components/fleet/fleet-ui';
 
-/** Nothing on this screen is stored as a counter. Deliveries, fees and pending
- *  pay are computed from real POS delivery tickets on every render, using the
- *  ONE attribution rule in lib/rider-payout-store — so this table and the
- *  Payouts tab can never disagree about who rode what. */
-function RiderRow({
-  rider,
-  name,
-  role,
-  orders,
-  payouts,
-  onToggle,
-  onUnlink,
-}: {
+interface RiderRow {
   rider: FleetRider;
   name: string;
   role: string;
-  orders: ReturnType<typeof usePosOrders>;
-  payouts: ReturnType<typeof useRiderPayouts>['payouts'];
-  onToggle: () => void;
-  onUnlink: () => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const [draft, setDraft] = useState({
-    vehicleType: rider.vehicleType,
-    licensePlate: rider.licensePlate ?? '',
-    rate: String(fromPaisa(rider.ratePaisa)),
-  });
-  const [saveError, setSaveError] = useState<string | null>(null);
-
-  const delivered = useMemo(
-    () => deliveredTicketsFor(name, orders, new Set()),
-    [name, orders],
-  );
-  const pending = useMemo(() => pendingForRider(rider, orders, payouts), [rider, orders, payouts]);
-  const feesPaisa = delivered.reduce((s, o) => s + deliveryFeePaisa(o), 0);
-  const last = delivered.reduce((m, o) => Math.max(m, o.completedAt ?? 0), 0);
-  const shownRole = role === 'rider' || role === 'driver' ? role : `${role} · rides out`;
-
-  return (
-    <tr className={cn(TABLE_ROW, !rider.active && 'opacity-60')}>
-      <td className={cn(TABLE_CELL, 'font-semibold text-foreground')}>
-        {name}
-        <p className="mt-0.5 text-[10.5px] font-normal normal-case tracking-normal text-muted-foreground">{shownRole}</p>
-      </td>
-      <td className={TABLE_CELL}>
-        {editing ? (
-          <div className="flex flex-col gap-1.5">
-            <select
-              aria-label={`Vehicle for ${name}`}
-              value={draft.vehicleType}
-              onChange={(e) => setDraft((d) => ({ ...d, vehicleType: e.target.value as VehicleType }))}
-              className={cn(FIELD, 'w-full')}
-            >
-              {VEHICLE_TYPES.map((v) => (
-                <option key={v} value={v}>{VEHICLE_LABEL[v]}</option>
-              ))}
-            </select>
-            <input
-              aria-label={`License plate for ${name}`}
-              value={draft.licensePlate}
-              onChange={(e) => setDraft((d) => ({ ...d, licensePlate: e.target.value }))}
-              placeholder="Plate (optional)"
-              className={cn(FIELD, 'w-full')}
-            />
-          </div>
-        ) : (
-          <>
-            <p className="flex items-center gap-1.5 text-foreground">
-              {rider.vehicleType === 'bicycle' ? <Bike className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" /> : rider.vehicleType === 'car' || rider.vehicleType === 'van' ? <Car className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" /> : <Truck className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />}
-              {VEHICLE_LABEL[rider.vehicleType]}
-            </p>
-            <p className="mt-0.5 font-mono text-[10.5px] text-muted-foreground">{rider.licensePlate ?? 'no plate recorded'}</p>
-          </>
-        )}
-      </td>
-      <td className={cn(TABLE_CELL, 'text-right tabular-nums')}>
-        {editing ? (
-          <input
-            aria-label={`Per-delivery rate for ${name}`}
-            value={draft.rate}
-            onChange={(e) => setDraft((d) => ({ ...d, rate: e.target.value }))}
-            inputMode="decimal"
-            className={cn(FIELD, 'w-24 text-right')}
-          />
-        ) : (
-          <>
-            {formatMoney(fromPaisa(rider.ratePaisa), true)}
-            <p className="mt-0.5 text-[10px] text-muted-foreground">per delivery</p>
-          </>
-        )}
-      </td>
-      <td className={cn(TABLE_CELL, 'text-right font-bold tabular-nums text-foreground')}>{delivered.length}</td>
-      <td className={cn(TABLE_CELL, 'text-right tabular-nums text-muted-foreground')} title="Sum of the deliveryFee actually charged on this rider's delivered tickets">
-        {formatMoney(fromPaisa(feesPaisa))}
-      </td>
-      <td className={cn(TABLE_CELL, 'text-right font-bold tabular-nums')}>
-        <span title="Delivered tickets not yet on a payout, at today's rate. Record the payout before changing the rate to lock the amount.">
-          {formatMoney(fromPaisa(pending.paisa))}
-        </span>
-        <p className="mt-0.5 text-[10px] font-normal text-muted-foreground">{pending.count} unpaid {pending.count === 1 ? 'drop' : 'drops'}</p>
-      </td>
-      <td className={cn(TABLE_CELL, 'tabular-nums text-muted-foreground')}>
-        {last ? new Date(last).toLocaleDateString(undefined, { day: '2-digit', month: 'short' }) : '—'}
-      </td>
-      <td className={TABLE_CELL}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {rider.active ? <StatusChip tone="good" label="Linked" /> : <StatusChip tone="idle" label="Off duty list" />}
-          {editing ? (
-            <>
-              <button
-                type="button"
-                className={cn(BTN_PRIMARY, 'h-7 px-2 text-[11px]')}
-                onClick={() => {
-                  const out = updateRider(rider.staffId, {
-                    vehicleType: draft.vehicleType,
-                    licensePlate: draft.licensePlate,
-                    rate: Number.parseFloat(draft.rate.replace(/,/g, '')),
-                  });
-                  if (!out.ok) setSaveError(out.error ?? 'That edit was refused.');
-                  else setEditing(false);
-                }}
-              >
-                Save
-              </button>
-              <button type="button" className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')} onClick={() => { setEditing(false); setSaveError(null); }}>
-                Cancel
-              </button>
-            </>
-          ) : (
-            <>
-              <button type="button" className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')} onClick={onToggle}>
-                {rider.active ? 'Deactivate' : 'Reactivate'}
-              </button>
-              {confirmRemove ? (
-                <>
-                  <button type="button" className="rounded-lg bg-red-600 px-2 py-1 text-[11px] font-semibold text-white" onClick={onUnlink}>
-                    Confirm unlink
-                  </button>
-                  <button type="button" className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')} onClick={() => setConfirmRemove(false)}>
-                    Keep
-                  </button>
-                </>
-              ) : (
-                <button type="button" className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')} onClick={() => { setDraft({ vehicleType: rider.vehicleType, licensePlate: rider.licensePlate ?? '', rate: String(fromPaisa(rider.ratePaisa)) }); setSaveError(null); setEditing(true); }}>
-                  Edit
-                </button>
-              )}
-              {!confirmRemove && (
-                <button type="button" className="px-1 text-[11px] text-red-600 hover:underline" onClick={() => setConfirmRemove(true)}>
-                  Unlink
-                </button>
-              )}
-            </>
-          )}
-          {saveError && <p className="w-full text-[10.5px] text-red-700 dark:text-red-300">{saveError}</p>}
-        </div>
-      </td>
-    </tr>
-  );
+  onRoad: number;
+  completedTotal: number;
+  onTimePct: number | null;
+  avgMin: number | null;
+  codHandled: number;
+  orderValueHandled: number;
+  unrecordedCount: number;
+  unrecordedPaisa: number;
+  recentOrders: PosOrder[];
+  riderPayouts: RiderPayout[];
 }
 
 export default function RidersScreen() {
-  const { riders } = useFleetRiders();
-  const { payouts } = useRiderPayouts();
+  const { riders: liveRiders } = useFleetRiders();
+  const { payouts: livePayouts } = useRiderPayouts();
+  const liveOrders = usePosOrders();
   const staff = useStaff();
-  const orders = usePosOrders();
 
-  const [form, setForm] = useState({ staffId: '', vehicleType: 'motorcycle' as string, licensePlate: '', rate: '' });
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
+  const orders = liveOrders;
+  const payouts = livePayouts;
 
-  const staffById = useMemo(() => new Map(staff.map((s) => [s.id, s])), [staff]);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<FleetRider | null>(null);
+  const [staffId, setStaffId] = useState('');
+  const [vehicleType, setVehicleType] = useState<VehicleType>('motorcycle');
+  const [licensePlate, setLicensePlate] = useState('');
+  const [rate, setRate] = useState('150');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ tone: 'emerald' | 'red'; text: string } | null>(null);
+
+  const [inspectRow, setInspectRow] = useState<RiderRow | null>(null);
+
+  const staffById = useMemo(() => {
+    const map = new Map<string, { name: string; role: string }>();
+    for (const m of staff) {
+      map.set(m.id, { name: fullName(m), role: m.role || 'staff' });
+    }
+    return map;
+  }, [staff]);
+
+  const unlinkedStaff = useMemo(() => {
+    const linked = new Set(liveRiders.map((r) => r.staffId));
+    return staff
+      .filter((m) => !linked.has(m.id))
+      .sort((a, b) => {
+        const aDel = DELIVERY_ROLES.includes(String(a.role ?? '').toLowerCase()) ? 0 : 1;
+        const bDel = DELIVERY_ROLES.includes(String(b.role ?? '').toLowerCase()) ? 0 : 1;
+        if (aDel !== bDel) return aDel - bDel;
+        return fullName(a).localeCompare(fullName(b));
+      });
+  }, [staff, liveRiders]);
+
   const unlinkedDeliveryStaff = useMemo(
-    () => staff.filter((s) => (DELIVERY_ROLES as readonly string[]).includes(s.role) && !riders.some((r) => r.staffId === s.id)),
-    [staff, riders],
-  );
-  const deliveryTickets = useMemo(() => orders.filter((o) => o.orderType === 'delivery'), [orders]);
-  const pendingTotal = useMemo(
-    () => riders.reduce((s, r) => s + pendingForRider(r, orders, payouts).paisa, 0),
-    [riders, orders, payouts],
+    () => unlinkedStaff.filter((m) => DELIVERY_ROLES.includes(String(m.role ?? '').toLowerCase())),
+    [unlinkedStaff],
   );
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    const out = linkRider({
-      staffId: form.staffId,
-      vehicleType: form.vehicleType,
-      licensePlate: form.licensePlate,
-      rate: Number.parseFloat(form.rate.replace(/,/g, '')),
+  const rows: RiderRow[] = useMemo(() => {
+    const recorded = recordedOrderKeys(payouts);
+    const liveDeliv = liveDeliveryTickets(orders);
+
+    const source: { rider: FleetRider; name: string; role: string }[] = liveRiders.map((r) => {
+      const info = staffById.get(r.staffId);
+      return { rider: r, name: info?.name ?? r.staffId, role: info?.role ?? 'rider' };
     });
-    if (!out.ok) return setFeedback({ kind: 'bad', text: out.error ?? 'That rider was not linked.' });
-    const m = staffById.get(out.rider!.staffId);
-    setFeedback({ kind: 'ok', text: `${m ? fullName(m) : out.rider!.staffId} is now in the register. Their deliveries on the till will start accruing here.` });
-    setForm((f) => ({ ...f, staffId: '', licensePlate: '', rate: '' }));
+
+    return source.map(({ rider, name, role }) => {
+      const key = normText(name);
+      const riderOrders = liveDeliv.filter((o) => normText(String(o.riderName ?? '')) === key);
+      const onRoad = riderOrders.filter((o) => typeof o.completedAt !== 'number').length;
+      const sla = computeSlaStats(riderOrders);
+      const codHandled = riderOrders.reduce((s, o) => s + codCashOf(o), 0);
+      const orderValueHandled = riderOrders.reduce((s, o) => s + Number(o.total ?? 0), 0);
+      const unrecorded = deliveredTicketsFor(name, orders, recorded);
+      const recentOrders = [...riderOrders].sort((a, b) => b.createdAt - a.createdAt).slice(0, 15);
+      const riderPayouts = payouts.filter((p) => p.staffId === rider.staffId || normText(p.riderName) === key);
+
+      return {
+        rider,
+        name,
+        role,
+        onRoad,
+        completedTotal: sla.completed,
+        onTimePct: sla.onTimePct,
+        avgMin: sla.avgMin,
+        codHandled,
+        orderValueHandled,
+        unrecordedCount: unrecorded.length,
+        unrecordedPaisa: unrecorded.length * rider.ratePaisa,
+        recentOrders,
+        riderPayouts,
+      };
+    });
+  }, [liveRiders, orders, payouts, staffById]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = rows.filter((r) => {
+      if (statusFilter === 'active' && !r.rider.active) return false;
+      if (statusFilter === 'inactive' && r.rider.active) return false;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.role.toLowerCase().includes(q) ||
+        (r.rider.licensePlate ?? '').toLowerCase().includes(q) ||
+        VEHICLE_LABEL[r.rider.vehicleType].toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => b.unrecordedPaisa - a.unrecordedPaisa);
+  }, [rows, search, statusFilter]);
+
+  const kpis = useMemo(() => {
+    const activeCount = rows.filter((r) => r.rider.active).length;
+    const onRoadRiders = rows.filter((r) => r.onRoad > 0).length;
+    const availableRiders = rows.filter((r) => r.rider.active && r.onRoad === 0).length;
+    const fleetSla = computeSlaStats(liveDeliveryTickets(orders));
+    const codTotal = rows.reduce((s, r) => s + r.codHandled, 0);
+    const unrecordedPaisa = rows.reduce((s, r) => s + r.unrecordedPaisa, 0);
+    const unrecordedTrips = rows.reduce((s, r) => s + r.unrecordedCount, 0);
+    return {
+      activeCount,
+      totalCount: rows.length,
+      onRoadRiders,
+      availableRiders,
+      fleetSla,
+      codTotal,
+      unrecordedPaisa,
+      unrecordedTrips,
+    };
+  }, [rows, orders]);
+
+  function openLinkDrawer(preselectStaffId?: string) {
+    setEditing(null);
+    setStaffId(preselectStaffId ?? unlinkedStaff[0]?.id ?? '');
+    setVehicleType('motorcycle');
+    setLicensePlate('');
+    setRate('150');
+    setFormError(null);
+    setFormOpen(true);
   }
 
-  const columns: TableColumn[] = [
-    { label: 'Rider', width: 150 },
-    { label: 'Vehicle', width: 150 },
-    { label: 'Rate', width: 110, align: 'right' },
-    { label: 'Deliveries', width: 90, align: 'right' },
-    { label: 'Fees collected', width: 120, align: 'right' },
-    { label: 'Pending payout', width: 140, align: 'right' },
-    { label: 'Last drop', width: 90 },
-    { label: 'Manage', width: 210 },
-  ];
+  function openEditDrawer(rider: FleetRider) {
+    setEditing(rider);
+    setStaffId(rider.staffId);
+    setVehicleType(rider.vehicleType);
+    setLicensePlate(rider.licensePlate ?? '');
+    setRate(String(fromPaisa(rider.ratePaisa)));
+    setFormError(null);
+    setFormOpen(true);
+  }
+
+  function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    setFormError(null);
+    const parsedRate = Number(rate.trim() === '' ? '0' : rate);
+    if (editing) {
+      const res = updateRider(editing.staffId, {
+        vehicleType,
+        licensePlate,
+        rate: parsedRate,
+      });
+      if (!res.ok) {
+        setFormError(res.error);
+        return;
+      }
+      setFeedback({ tone: 'emerald', text: `Updated ${staffById.get(editing.staffId)?.name ?? 'rider'}.` });
+      setFormOpen(false);
+      return;
+    }
+
+    if (!staffId) {
+      setFormError('Select a staff member from the roster first.');
+      return;
+    }
+    const res = linkRider({ staffId, vehicleType, licensePlate, rate: parsedRate });
+    if (!res.ok) {
+      setFormError(res.error ?? 'Could not link rider.');
+      return;
+    }
+    setFeedback({ tone: 'emerald', text: `Linked ${staffById.get(staffId)?.name ?? 'staff member'} as a fleet rider.` });
+    setFormOpen(false);
+  }
+
+  function handleToggleActive(row: RiderRow) {
+    const res = setRiderActive(row.rider.staffId, !row.rider.active);
+    if (!res.ok) {
+      setFeedback({ tone: 'red', text: res.error });
+      return;
+    }
+    setFeedback({ tone: 'emerald', text: `${row.name} is now ${row.rider.active ? 'paused' : 'active'}.` });
+  }
+
+  function handleUnlink(row: RiderRow) {
+    const res = unlinkRider(row.rider.staffId);
+    if (!res.ok) {
+      setFeedback({ tone: 'red', text: res.error });
+      return;
+    }
+    if (inspectRow?.rider.staffId === row.rider.staffId) setInspectRow(null);
+    setFeedback({ tone: 'emerald', text: `Unlinked ${row.name}. Past payout history stays on record.` });
+  }
+
+  function handleExportCsv() {
+    exportCsv(
+      'fleet-riders-scorecard.csv',
+      ['Rider', 'Role', 'Vehicle', 'Plate', 'Rate', 'On Road', 'Completed', 'On-Time SLA %', 'Avg Min', 'COD Handled', 'Unsettled Pay', 'Status'],
+      filtered.map((r) => [
+        r.name,
+        r.role,
+        VEHICLE_LABEL[r.rider.vehicleType],
+        r.rider.licensePlate ?? '',
+        fromPaisa(r.rider.ratePaisa),
+        r.onRoad,
+        r.completedTotal,
+        r.onTimePct !== null ? `${r.onTimePct}%` : '—',
+        r.avgMin !== null ? r.avgMin : '—',
+        r.codHandled,
+        fromPaisa(r.unrecordedPaisa),
+        r.rider.active ? 'Active' : 'Paused',
+      ]),
+    );
+  }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Riders linked" value={riders.length} hint="Staff members on the delivery register, not extra person records" icon={Users} />
-        <Metric
-          label="Awaiting linking"
-          value={unlinkedDeliveryStaff.length}
-          hint={unlinkedDeliveryStaff.length ? `${unlinkedDeliveryStaff.map((s) => fullName(s)).join(', ')} have a delivery role but no rider row` : 'Every rider-role staff member is linked'}
-          icon={UserPlus}
-          tone={unlinkedDeliveryStaff.length ? 'warn' : 'good'}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card Restaurant ERP KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Active Fleet Capacity"
+          value={`${kpis.activeCount} / ${kpis.totalCount}`}
+          delta=""
+          positive
+          hint={`${kpis.onRoadRiders} on road · ${kpis.availableRiders} available`}
+          icon={Users}
         />
-        <Metric
-          label="Delivery tickets"
-          value={deliveryTickets.length}
-          hint="orderType 'delivery' tickets the till has actually punched"
-          icon={PackageCheck}
+        <StatCard
+          label={`On-Time SLA (≤${SLA_TARGET_MIN}m)`}
+          value={kpis.fleetSla.onTimePct !== null ? `${kpis.fleetSla.onTimePct}%` : '—'}
+          delta=""
+          positive={kpis.fleetSla.onTimePct === null || kpis.fleetSla.onTimePct >= 85}
+          hint={
+            kpis.fleetSla.avgMin !== null
+              ? `Avg drop ${kpis.fleetSla.avgMin}m across ${kpis.fleetSla.completed} trips`
+              : 'No completed drops yet'
+          }
+          icon={Gauge}
         />
-        <Metric
-          label="Pending payouts"
-          value={formatMoney(fromPaisa(pendingTotal))}
-          hint="Delivered but unrecorded drops × each rider's current rate"
+        <StatCard
+          label="COD Cash Handled"
+          value={fmtRupees(kpis.codTotal)}
+          delta=""
+          positive
+          hint="Cash-on-delivery orders assigned"
+          icon={Banknote}
+        />
+        <StatCard
+          label="Unsettled Rider Pay"
+          value={fmtPaisa(kpis.unrecordedPaisa)}
+          delta=""
+          positive={kpis.unrecordedPaisa === 0}
+          hint={`${kpis.unrecordedTrips} delivered ${kpis.unrecordedTrips === 1 ? 'drop' : 'drops'} awaiting statement`}
           icon={Wallet}
-          tone={pendingTotal ? 'warn' : 'good'}
         />
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="flex min-h-0 flex-col gap-3">
-          <Panel
-            title="Rider register"
-            subtitle="One row per staff member. Delivery counts and money are computed live from POS tickets — nothing here is stored, so nothing can drift from the orders."
-            className="min-h-0 flex-1"
-          >
-            {riders.length === 0 ? (
-              <EmptyState
-                icon={Users}
-                title="No riders linked yet"
-                description={
-                  unlinkedDeliveryStaff.length
-                    ? <>Link the delivery staff the roster already has — {unlinkedDeliveryStaff.map((s) => fullName(s)).join(', ')} — and set what each earns per drop. Until a rider is linked, their delivered tickets on the till will not show up under Fleet.</>
-                    : 'A rider is a staff member: add them under Staff ▸ Team first, then link them here with a vehicle and a per-delivery rate. Nothing is seeded — an empty register means no one has been set up to ride yet.'
-                }
-              />
-            ) : (
-              <Table columns={columns} caption="Rider register" ariaLabel="Rider register">
-                {riders.map((r) => {
-                  const m = staffById.get(r.staffId);
-                  return (
-                    <RiderRow
-                      key={r.staffId}
-                      rider={r}
-                      name={m ? fullName(m) : `${r.staffId} (off roster)`}
-                      role={m?.role ?? 'unknown'}
-                      orders={orders}
-                      payouts={payouts}
-                      onToggle={() => setRiderActive(r.staffId, !r.active)}
-                      onUnlink={() => unlinkRider(r.staffId)}
-                    />
-                  );
-                })}
-              </Table>
-            )}
-          </Panel>
-          <Toolbar className="justify-between">
-            <p className="text-[11px] text-muted-foreground">
-              Attribution rule: a delivered ticket belongs to a rider when the till's rider name matches the roster full name (case- and space-insensitive).
-            </p>
-            <p className="text-[11px] text-muted-foreground">{riders.filter((r) => r.active).length} active / {riders.length} linked</p>
-          </Toolbar>
+      {feedback && (
+        <FleetNotice
+          tone={feedback.tone}
+          action={
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="text-xs font-semibold underline opacity-80 hover:opacity-100"
+            >
+              Dismiss
+            </button>
+          }
+        >
+          {feedback.text}
+        </FleetNotice>
+      )}
+
+      {!feedback && unlinkedDeliveryStaff.length > 0 && (
+        <FleetNotice
+          tone="amber"
+          action={
+            <button
+              type="button"
+              onClick={() => openLinkDrawer(unlinkedDeliveryStaff[0].id)}
+              className="inline-flex items-center gap-1 rounded-md bg-amber-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-950"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              Link {fullName(unlinkedDeliveryStaff[0])}
+            </button>
+          }
+        >
+          <span className="font-semibold">{unlinkedDeliveryStaff.length}</span> delivery{' '}
+          {unlinkedDeliveryStaff.length === 1 ? 'staff member is' : 'staff members are'} on the Staff roster but not
+          linked to Fleet yet.
+        </FleetNotice>
+      )}
+
+      {/* Row 2: ERP Filter & Action Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search rider name, plate, or vehicle..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
         </div>
 
-        <Scroll className="flex min-h-0 flex-col gap-3 xl:overflow-y-auto">
-          <Panel title="Link a rider" subtitle="Picks a real staff member — this never creates one.">
-            <form onSubmit={submit} className="flex flex-col gap-3 p-4">
-              <div>
-                <label htmlFor="fr-staff" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                  Staff member
-                </label>
-                <select id="fr-staff" value={form.staffId} onChange={(e) => setForm((f) => ({ ...f, staffId: e.target.value }))} className={cn(FIELD, 'w-full')}>
-                  <option value="">Who rides for us…</option>
-                  {staff
-                    .filter((s) => !riders.some((r) => r.staffId === s.id))
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {fullName(s)} · {s.role}
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="fr-vehicle" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    Vehicle
-                  </label>
-                  <select id="fr-vehicle" value={form.vehicleType} onChange={(e) => setForm((f) => ({ ...f, vehicleType: e.target.value }))} className={cn(FIELD, 'w-full')}>
-                    {VEHICLE_TYPES.map((v) => (
-                      <option key={v} value={v}>{VEHICLE_LABEL[v]}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="fr-plate" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    Plate <span className="font-normal normal-case">(optional)</span>
-                  </label>
-                  <input id="fr-plate" value={form.licensePlate} onChange={(e) => setForm((f) => ({ ...f, licensePlate: e.target.value }))} className={cn(FIELD, 'w-full')} autoComplete="off" />
-                </div>
-              </div>
-              <div>
-                <label htmlFor="fr-rate" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                  Per-delivery rate
-                </label>
-                <input
-                  id="fr-rate"
-                  value={form.rate}
-                  onChange={(e) => setForm((f) => ({ ...f, rate: e.target.value }))}
-                  inputMode="decimal"
-                  autoComplete="off"
-                  placeholder="0 = salary only, no per-drop pay"
-                  className={cn(FIELD, 'w-full tabular-nums')}
-                />
-              </div>
-              <button type="submit" disabled={!form.staffId} className={cn(BTN_PRIMARY, 'w-full justify-center')}>
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Link rider
-              </button>
-            </form>
-          </Panel>
-          <p className="px-1 pb-1 text-[10.5px] leading-relaxed text-muted-foreground">
-            There is no "online right now" here on purpose: nothing in this app receives a GPS feed from a rider's phone, so a live-status
-            column would be decoration, not information. Unlinking a rider keeps their payout history — only future tickets stop accruing.
-          </p>
-        </Scroll>
+        <FilterSelect
+          value={statusFilter}
+          onChange={setStatusFilter}
+          width="w-[130px]"
+          ariaLabel="Filter by status"
+          options={[
+            { key: 'all', label: 'All Status' },
+            { key: 'active', label: 'Active' },
+            { key: 'inactive', label: 'Paused' },
+          ]}
+        />
+
+        <Button variant="secondary" onClick={handleExportCsv} className="h-9 shrink-0">
+          <Download className="h-3.5 w-3.5" />
+          Export
+        </Button>
+
+        <Button onClick={() => openLinkDrawer()} className="h-9 shrink-0">
+          <Plus className="h-4 w-4" />
+          Link Rider
+        </Button>
       </div>
 
-      <p role="status" aria-live="polite" className="min-h-[16px] shrink-0 text-[11px] leading-relaxed">
-        {feedback && (
-          <span className={feedback.kind === 'ok' ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}>{feedback.text}</span>
+      {/* Row 3: Rider Performance & Roster ERP Table */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+            <table data-erp-table="true" className={`w-full min-w-[1040px] border-collapse text-left text-sm${filtered.length === 0 ? ' h-full' : ''}`}>
+              <thead className="sticky top-0 z-10 border-b border-gray-200 bg-gray-50/95 backdrop-blur-sm">
+                <tr className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                  <th className="px-4 py-3">Rider</th>
+                  <th className="px-4 py-3">Vehicle &amp; Plate</th>
+                  <th className="px-4 py-3 text-right">Per-Drop Rate</th>
+                  <th className="px-4 py-3">Live Load</th>
+                  <th className="px-4 py-3 text-right">SLA &amp; Avg Time</th>
+                  <th className="px-4 py-3 text-right">COD Handled</th>
+                  <th className="px-4 py-3 text-right">Unsettled Pay</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">
+                    <ActionHeaderLabel />
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title={rows.length === 0 ? 'No riders linked yet' : 'No riders match this filter'} />
+                    </td>
+                  </tr>
+                )}
+                {filtered.map((row) => (
+                  <tr
+                    key={row.rider.staffId}
+                    onClick={() => setInspectRow(row)}
+                    className="cursor-pointer transition-colors hover:bg-gray-50/80"
+                  >
+                    <td className="px-4 py-3">
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-gray-900">{row.name}</div>
+                        <div className="truncate text-xs capitalize text-gray-500">
+                          {row.role} · {row.completedTotal} drops
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="text-xs font-semibold text-gray-900">
+                        {VEHICLE_LABEL[row.rider.vehicleType]}
+                      </div>
+                      <div className="font-mono text-[11px] text-gray-500">
+                        {row.rider.licensePlate || 'No plate'}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold tabular-nums text-gray-900">
+                      {row.rider.ratePaisa > 0 ? (
+                        fmtPaisa(row.rider.ratePaisa)
+                      ) : (
+                        <span className="text-xs font-medium text-gray-400">Salary only</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      {!row.rider.active ? (
+                        <span className="text-xs text-gray-400">Off duty</span>
+                      ) : row.onRoad > 0 ? (
+                        <StatusPill tone="blue">{row.onRoad} on road</StatusPill>
+                      ) : (
+                        <StatusPill tone="emerald">Available</StatusPill>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      {row.onTimePct !== null ? (
+                        <div>
+                          <span
+                            className={`text-xs font-bold ${
+                              row.onTimePct >= 85
+                                ? 'text-emerald-700'
+                                : row.onTimePct >= 65
+                                  ? 'text-amber-700'
+                                  : 'text-red-600'
+                            }`}
+                          >
+                            {row.onTimePct}% on time
+                          </span>
+                          <div className="text-[11px] text-gray-400">Avg {row.avgMin}m</div>
+                          <div className="ml-auto mt-1 h-1 w-16 overflow-hidden rounded-full bg-gray-100">
+                            <div
+                              className={`h-full rounded-full ${
+                                row.onTimePct >= 85
+                                  ? 'bg-emerald-500'
+                                  : row.onTimePct >= 65
+                                    ? 'bg-amber-500'
+                                    : 'bg-red-500'
+                              }`}
+                              style={{ width: `${row.onTimePct}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-gray-400">No trips</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      <div className="font-semibold text-gray-900">{fmtRupees(row.codHandled)}</div>
+                      <div className="text-[11px] text-gray-400">
+                        Total {fmtRupees(row.orderValueHandled)}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      <div className="font-semibold text-gray-900">{fmtPaisa(row.unrecordedPaisa)}</div>
+                      {row.unrecordedCount > 0 && (
+                        <div className="text-[11px] text-gray-500">
+                          {row.unrecordedCount} {row.unrecordedCount === 1 ? 'drop' : 'drops'}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <StatusPill tone={row.rider.active ? 'emerald' : 'slate'}>
+                        {row.rider.active ? 'Active' : 'Paused'}
+                      </StatusPill>
+                    </td>
+                    <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                      <ActionCell>
+                        <ActionIconBtn label="View scorecard" onClick={() => setInspectRow(row)}>
+                          <Eye className="h-3.5 w-3.5" />
+                        </ActionIconBtn>
+                        <ActionIconBtn label="Edit rider" onClick={() => openEditDrawer(row.rider)}>
+                          <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                        </ActionIconBtn>
+                        <ActionIconBtn
+                          label={row.rider.active ? 'Pause rider' : 'Activate rider'}
+                          onClick={() => handleToggleActive(row)}
+                        >
+                          <Power className="h-3.5 w-3.5" />
+                        </ActionIconBtn>
+                        <ActionIconBtn label="Unlink rider" tone="danger" onClick={() => handleUnlink(row)}>
+                          <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                        </ActionIconBtn>
+                      </ActionCell>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+        </div>
+      </div>
+
+      {/* Link / Edit Rider Drawer */}
+      <Drawer
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        title={editing ? 'Edit Fleet Rider' : 'Link Staff as Rider'}
+        footer={
+          <div className="flex w-full items-center justify-end gap-2">
+            <Button variant="secondary" onClick={() => setFormOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="fleet-rider-form">
+              {editing ? 'Save Changes' : 'Link Rider'}
+            </Button>
+          </div>
+        }
+      >
+        <form id="fleet-rider-form" onSubmit={handleSave} className="space-y-4">
+          {formError && <FleetNotice tone="red">{formError}</FleetNotice>}
+
+          <div>
+            <FieldLabel>Staff Member</FieldLabel>
+            {editing ? (
+              <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-900">
+                {staffById.get(editing.staffId)?.name ?? editing.staffId}
+              </div>
+            ) : unlinkedStaff.length === 0 ? (
+              <FleetNotice tone="amber">
+                Every staff member on your roster is already linked, or the roster is empty. Add staff under{' '}
+                <strong>Staff</strong> first.
+              </FleetNotice>
+            ) : (
+              <FilterSelect
+                value={staffId}
+                onChange={setStaffId}
+                width="w-full"
+                ariaLabel="Select staff member"
+                options={unlinkedStaff.map((m) => ({
+                  key: m.id,
+                  label: `${fullName(m)} (${m.role || 'staff'})`,
+                }))}
+              />
+            )}
+          </div>
+
+          <div>
+            <FieldLabel>Vehicle Type</FieldLabel>
+            <div className="grid grid-cols-2 gap-2">
+              {VEHICLE_TYPES.map((v) => {
+                const active = vehicleType === v;
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setVehicleType(v)}
+                    className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                      active
+                        ? 'border-gray-900 bg-gray-900 text-white'
+                        : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    <VehicleIcon type={v} />
+                    {VEHICLE_LABEL[v]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <FieldLabel>License Plate (Optional)</FieldLabel>
+            <Input value={licensePlate} onChange={(e) => setLicensePlate(e.target.value)} placeholder="e.g. LEA-7421" />
+          </div>
+
+          <div>
+            <FieldLabel>Per-Delivery Rate</FieldLabel>
+            <Input
+              type="number"
+              min="0"
+              step="1"
+              value={rate}
+              onChange={(e) => setRate(e.target.value)}
+              placeholder="0 for salary-only"
+            />
+            <p className="mt-1 text-[11px] text-gray-500">
+              Set to 0 for salary-only riders. Record pending payouts before changing a rider&apos;s rate.
+            </p>
+          </div>
+        </form>
+      </Drawer>
+
+      {/* Rider ERP Scorecard Drawer */}
+      <Drawer
+        open={Boolean(inspectRow)}
+        onClose={() => setInspectRow(null)}
+        title={inspectRow ? `${inspectRow.name} — Scorecard` : 'Rider Scorecard'}
+        width="w-[480px]"
+      >
+        {inspectRow && (
+          <div className="space-y-5">
+            <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50/70 p-3.5">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-900 text-sm font-bold text-white">
+                  {initialsOf(inspectRow.name)}
+                </div>
+                <div>
+                  <div className="text-sm font-bold text-gray-900">{inspectRow.name}</div>
+                  <div className="text-xs text-gray-500">
+                    {VEHICLE_LABEL[inspectRow.rider.vehicleType]} · {inspectRow.rider.licensePlate || 'No plate'} ·{' '}
+                    {fmtPaisa(inspectRow.rider.ratePaisa)}/drop
+                  </div>
+                </div>
+              </div>
+              <StatusPill tone={inspectRow.rider.active ? 'emerald' : 'slate'}>
+                {inspectRow.rider.active ? 'Active' : 'Paused'}
+              </StatusPill>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-lg border border-gray-200 p-3">
+                <div className="text-[11px] font-medium text-gray-500">On-Time SLA (≤{SLA_TARGET_MIN}m)</div>
+                <div className="mt-1 text-base font-bold tabular-nums text-gray-900">
+                  {inspectRow.onTimePct !== null ? `${inspectRow.onTimePct}%` : '—'}
+                </div>
+                <div className="text-[11px] text-gray-400">
+                  {inspectRow.avgMin !== null ? `Avg ${inspectRow.avgMin} min/drop` : 'No completed trips'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-gray-200 p-3">
+                <div className="text-[11px] font-medium text-gray-500">COD Cash Handled</div>
+                <div className="mt-1 text-base font-bold tabular-nums text-gray-900">
+                  {fmtRupees(inspectRow.codHandled)}
+                </div>
+                <div className="text-[11px] text-gray-400">
+                  Order value {fmtRupees(inspectRow.orderValueHandled)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-gray-200 p-3">
+                <div className="text-[11px] font-medium text-gray-500">Completed Trips</div>
+                <div className="mt-1 text-base font-bold tabular-nums text-gray-900">
+                  {inspectRow.completedTotal}
+                </div>
+                <div className="text-[11px] text-gray-400">{inspectRow.onRoad} currently on road</div>
+              </div>
+              <div className="rounded-lg border border-gray-200 p-3">
+                <div className="text-[11px] font-medium text-gray-500">Unsettled Earnings</div>
+                <div className="mt-1 text-base font-bold tabular-nums text-gray-900">
+                  {fmtPaisa(inspectRow.unrecordedPaisa)}
+                </div>
+                <div className="text-[11px] text-gray-400">{inspectRow.unrecordedCount} unrecorded drops</div>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-gray-500">
+                Recent Delivery Tickets ({inspectRow.recentOrders.length})
+              </h4>
+              {inspectRow.recentOrders.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-gray-200 p-4 text-center text-xs text-gray-500">
+                  No delivery tickets assigned to this rider yet.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {inspectRow.recentOrders.map((o) => {
+                    const done = typeof o.completedAt === 'number';
+                    const mins = orderDurationMin(o);
+                    const mode = paymentModeOf(o);
+                    return (
+                      <div key={`${o.orderNumber}-${o.createdAt}`} className="rounded-lg border border-gray-200 p-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-gray-900">Order #{o.orderNumber}</span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-700">
+                              {mode}
+                            </span>
+                            <StatusPill tone={!done ? 'blue' : mins <= SLA_TARGET_MIN ? 'emerald' : 'amber'}>
+                              {!done ? `On Road · ${mins}m` : mins <= SLA_TARGET_MIN ? `On Time · ${mins}m` : `Late · ${mins}m`}
+                            </StatusPill>
+                          </div>
+                        </div>
+                        <div className="mt-1 truncate text-gray-600">{o.deliveryAddress || 'No address recorded'}</div>
+                        <div className="mt-1.5 flex items-center justify-between text-[11px] text-gray-400">
+                          <span>{fmtDateTime(o.createdAt)}</span>
+                          <span className="font-semibold tabular-nums text-gray-800">
+                            Order {fmtRupees(Number(o.total ?? 0))} · Fee {fmtRupees(Number(o.deliveryFee ?? 0))}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {inspectRow.riderPayouts.length > 0 && (
+              <div>
+                <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-gray-500">
+                  Payout Statements ({inspectRow.riderPayouts.length})
+                </h4>
+                <div className="space-y-1.5">
+                  {inspectRow.riderPayouts.slice(0, 6).map((st) => (
+                    <div
+                      key={st.id}
+                      className="flex items-center justify-between rounded-lg border border-gray-200 px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <div className="font-mono font-semibold text-gray-800">{st.id}</div>
+                        <div className="text-[11px] text-gray-400">
+                          {st.count} drops · {fmtDateTime(st.recordedAt)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold tabular-nums text-gray-900">{fmtPaisa(st.paisa)}</span>
+                        <StatusPill tone={st.status === 'paid' ? 'emerald' : 'amber'}>
+                          {st.status === 'paid' ? 'Paid' : 'Recorded'}
+                        </StatusPill>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         )}
-      </p>
+      </Drawer>
     </div>
   );
 }

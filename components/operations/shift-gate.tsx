@@ -70,11 +70,10 @@ import {
   Play,
   ShieldCheck,
   Wallet,
-  Receipt,
-  ArrowDownToLine,
 } from 'lucide-react';
 import { formatRs as rs } from '@/components/operations/register-shifts';
 import { OtpPinField } from '@/components/ui/otp-pin-field';
+import { StatCard } from '@/components/reports/report-ui';
 
 /* ------------------------------------------------------------- helpers --- */
 
@@ -358,7 +357,7 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4">
-      <div className="flex w-full max-w-lg flex-col overflow-hidden rounded-xl bg-white shadow-xl">
+      <div className="flex h-[min(770px,88vh)] w-full max-w-xl flex-col overflow-hidden rounded-xl bg-white shadow-xl">
         <div className="border-b border-gray-200 px-5 py-3.5">
           <h2 className="text-sm font-bold text-gray-900">Open register shift</h2>
           <p className="mt-0.5 text-xs text-gray-500">
@@ -524,16 +523,10 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
               Drawer preview
             </p>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <PreviewStat icon={ArrowDownToLine} label="Float" value={rs(floatNum)} />
-              <PreviewStat icon={Receipt} label="Sales now" value={rs(previewSales?.gross ?? 0)} sub={`${previewSales?.orderCount ?? 0} orders`} />
-              <PreviewStat icon={Wallet} label="Cash in" value={rs(previewSales?.cash ?? 0)} />
-              <PreviewStat
-                icon={Wallet}
-                label="Expected"
-                value={rs(previewExpected)}
-                bold
-                sub="Float + cash sales"
-              />
+              <StatCard compact label="Float" value={rs(floatNum)} delta="" positive />
+              <StatCard compact label="Sales now" value={rs(previewSales?.gross ?? 0)} delta="" positive hint={`${previewSales?.orderCount ?? 0} orders`} />
+              <StatCard compact label="Cash in" value={rs(previewSales?.cash ?? 0)} delta="" positive />
+              <StatCard compact label="Expected" value={rs(previewExpected)} delta="" positive hint="Float + cash sales" />
             </div>
           </div>
         </div>
@@ -559,33 +552,6 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </div>
-    </div>
-  );
-}
-
-function PreviewStat({
-  icon: Icon,
-  label,
-  value,
-  sub,
-  bold = false,
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  value: string;
-  sub?: string;
-  bold?: boolean;
-}) {
-  return (
-    <div className="rounded-lg border border-gray-200 bg-white px-2.5 py-2">
-      <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-gray-400">
-        <Icon className="h-3 w-3" />
-        {label}
-      </div>
-      <p className={`mt-0.5 text-sm tabular-nums ${bold ? 'font-bold text-gray-900' : 'font-semibold text-gray-700'}`}>
-        {value}
-      </p>
-      {sub && <p className="text-[10px] text-gray-400">{sub}</p>}
     </div>
   );
 }

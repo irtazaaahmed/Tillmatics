@@ -5,7 +5,7 @@
  *
  * The house list page, same as Reservations and the Credit Ledger: a `StatCard`
  * strip, one toolbar card carrying the search and the two filter dropdowns, then a
- * single bordered table with a sticky black head and `LiveEmptyState`.
+ * single bordered table with a sticky black head and `EmptyPanel row`.
  *
  * Reads `rms:staff-activity`, which is owned by `lib/audit-store.ts` — a module with
  * no store imports, because every store that records events already sits upstream of
@@ -23,8 +23,7 @@ import { getListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { registerExportProvider } from '@/lib/csv-export';
 import { AlertTriangle, ClipboardList, Search, ShieldCheck, Users } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
-import { Badge } from '@/components/inventory/inventory-ui';
-import { LiveEmptyState } from '@/components/operations/live-orders';
+import { Badge, EmptyPanel } from '@/components/inventory/inventory-ui';
 import { FloatingSelect } from '@/components/cashier/floating-select';
 import { useStaff } from '@/lib/staff-store';
 import { useActivity, type ActivityEntry } from '@/lib/audit-store';
@@ -240,9 +239,9 @@ export default function AuditLog({ range }: { range?: RangeId }) {
   );
 
   return (
-    <div className="flex h-full flex-col gap-5" style={{ fontFamily: 'Rubik, sans-serif' }}>
+    <div className="flex h-full flex-col gap-5" style={{ fontFamily: 'Poppins, sans-serif' }}>
       {/* Summary cards — same StatCard strip as Reservations and the Customers tab */}
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Events" value={String(kpis.total)} delta="" positive hint="In the selected period" icon={ClipboardList} />
         <StatCard label="Critical" value={String(kpis.critical)} delta="" positive={kpis.critical === 0} hint="Reversible only by an owner" icon={AlertTriangle} />
         <StatCard label="Warnings" value={String(kpis.warning)} delta="" positive hint="Reopens, revokes and removals" icon={ShieldCheck} />
@@ -291,7 +290,7 @@ export default function AuditLog({ range }: { range?: RangeId }) {
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
         <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-          <table className={`w-full min-w-[1080px] border-collapse text-[12px]${listed.length === 0 ? ' h-full' : ''}`}>
+          <table data-erp-table="true" className={`w-full min-w-[1080px] border-collapse text-[12px]${listed.length === 0 ? ' h-full' : ''}`}>
             <thead className="sticky top-0 z-20">
               <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-center text-white/90 shadow-sm">
                 <th className="w-[150px] px-3 py-3 text-center font-normal">Day</th>
@@ -307,14 +306,7 @@ export default function AuditLog({ range }: { range?: RangeId }) {
               {listed.length === 0 && (
                 <tr>
                   <td colSpan={COLUMNS} className="px-3 py-0 align-middle">
-                    <LiveEmptyState
-                      filtered={entries.length > 0}
-                      title="No events recorded"
-                      filteredTitle="No matching events"
-                      body="Actions from staff, attendance, payroll and sign-in land here as they happen."
-                      filteredBody="Try a different search term, severity or module."
-                      glyph={<ClipboardList className="h-7 w-7" />}
-                    />
+                    <EmptyPanel row title={entries.length > 0 ? 'No matching events' : 'No events recorded'} />
                   </td>
                 </tr>
               )}

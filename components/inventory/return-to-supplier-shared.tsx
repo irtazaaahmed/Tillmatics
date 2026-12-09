@@ -314,205 +314,209 @@ export function SharedReturnModal({ scope, onClose }: { scope: ReturnScope; onCl
       }
     >
       <div className="flex h-full flex-col gap-4">
-        {rows.length === 0 ? (
-          <EmptyPanel
-            icon={Undo2}
-            title="No returnable batch stock for this selection"
-            hint="Only stock received from a supplier GRN can be returned. Opening / manually-added lots have no GRN to credit against, and already-returned or fully-credited units are excluded."
-          />
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-            {/* Fixed-layout table: columns share the container width, no horizontal scroll */}
-            {/* Header lives in its own table so the scrollbar starts strictly below it */}
-            <table className="w-full table-fixed border-collapse text-sm">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+          {/* Fixed-layout table: columns share the container width, no horizontal scroll */}
+          {/* Header lives in its own table so the scrollbar starts strictly below it */}
+          <table data-erp-table="true" className="w-full table-fixed border-collapse text-sm">
+            <colgroup>
+              <col className="w-10" />
+              <col className="w-[20%]" />
+              <col className="w-[9%]" />
+              <col className="w-[6%]" />
+              <col className="w-[6%]" />
+              <col className="w-[7%]" />
+              <col className="w-[8%]" />
+              <col className="w-[152px]" />
+              <col className="w-[124px]" />
+              <col className="w-[10%]" />
+            </colgroup>
+            <thead>
+              <tr className="border-b border-gray-900 bg-black text-[12px] text-white">
+                <th className="text-[12px] font-normal px-3 py-3 text-center" />
+                <th className="text-[12px] px-3 py-3 text-left font-normal">Item / Batch</th>
+                <th className="text-[12px] px-3 py-3 text-center font-normal">Per unit</th>
+                <th className="text-[12px] px-3 py-3 text-center font-normal">Qty</th>
+                <th className="text-[12px] px-3 py-3 text-center font-normal">Used</th>
+                <th className="text-[12px] px-3 py-3 text-center font-normal">Unused</th>
+                <th className="text-[12px] px-3 py-3 text-center font-normal">Returnable</th>
+                <th className="text-[12px] px-3 py-3 text-center font-normal">Mode</th>
+                <th className="text-[12px] px-3 py-3 text-center font-normal">Return qty</th>
+                <th className="text-[12px] px-3 py-3 text-center font-normal">Amount</th>
+              </tr>
+            </thead>
+          </table>
+          {/* Scrollable body: only the rows scroll, so the scrollbar sits below the header */}
+          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto">
+            <table data-erp-table="true" className={`w-full table-fixed border-collapse text-sm${rows.length === 0 ? ' h-full' : ''}`}>
               <colgroup>
                 <col className="w-10" />
-                <col />
-                <col />
-                <col />
-                <col />
-                <col />
-                <col />
-                <col />
-                <col className="w-32" />
-                <col />
+                <col className="w-[20%]" />
+                <col className="w-[9%]" />
+                <col className="w-[6%]" />
+                <col className="w-[6%]" />
+                <col className="w-[7%]" />
+                <col className="w-[8%]" />
+                <col className="w-[152px]" />
+                <col className="w-[124px]" />
+                <col className="w-[10%]" />
               </colgroup>
-              <thead>
-                <tr className="border-b border-gray-900 bg-black text-[12px] text-white">
-                  <th className="text-[12px] font-normal px-3 py-3 text-center" />
-                  <th className="text-[12px] px-3 py-3 text-left font-normal">Item / Batch</th>
-                  <th className="text-[12px] px-3 py-3 text-center font-normal">Per unit</th>
-                  <th className="text-[12px] px-3 py-3 text-center font-normal">Qty</th>
-                  <th className="text-[12px] px-3 py-3 text-center font-normal">Used</th>
-                  <th className="text-[12px] px-3 py-3 text-center font-normal">Unused</th>
-                  <th className="text-[12px] px-3 py-3 text-center font-normal">Returnable</th>
-                  <th className="text-[12px] px-3 py-3 text-center font-normal">Mode</th>
-                  <th className="text-[12px] px-3 py-3 text-center font-normal">Return qty</th>
-                  <th className="text-[12px] px-3 py-3 text-center font-normal">Amount</th>
-                </tr>
-              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={10} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No returnable batch stock for this selection" />
+                    </td>
+                  </tr>
+                )}
+                {rows.map((r) => {
+                  const k = rowKey(r);
+                  const isSel = !!selected[k];
+                  const cap = capOf(r, modeOf(r));
+                  const lineQty = isSel ? Math.min(qty[k] ?? 0, cap) : 0;
+                  const lineCredit = +(lineQty * r.unitCost).toFixed(2);
+                  const setLineQty = (v: number) =>
+                    setQty((p) => ({ ...p, [k]: Math.max(0, Math.min(v, cap)) }));
+                  const itemDefective = +r.lots.reduce((s, l) => s + l.defective, 0).toFixed(3);
+                  const itemCommitted = +r.lots.reduce((s, l) => s + l.committed, 0).toFixed(3);
+                  return (
+                    <tr
+                      key={k}
+                      className={`transition-colors ${isSel ? 'bg-gray-50' : 'hover:bg-gray-50/60'}`}
+                    >
+                      <td className="text-[12px] font-normal px-3 py-3 align-middle">
+                        <button
+                          type="button"
+                          onClick={() => toggleOne(r, !isSel)}
+                          aria-label={isSel ? `Deselect ${r.itemName}` : `Select ${r.itemName}`}
+                          className={`mx-auto mt-0.5 flex h-5 w-5 items-center justify-center rounded-md border transition-colors ${isSel ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-300 text-transparent hover:border-gray-400'}`}
+                        >
+                          <Check className="h-3.5 w-3.5" strokeWidth={3} />
+                        </button>
+                      </td>
+                      <td className="text-[12px] font-normal px-3 py-3 align-middle">
+                        <div className="flex flex-col items-start gap-1.5">
+                          <span className="block w-full truncate text-[12px] font-semibold text-gray-900">{r.itemName}</span>
+                          {itemDefective > 0 && (
+                            <span className="inline-flex items-center rounded-full bg-gray-900 px-2 py-0.5 text-[12px] font-normal text-white">
+                              {itemDefective} defective
+                            </span>
+                          )}
+                          {itemCommitted > 0 && (
+                            <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-[12px] font-normal text-gray-500">
+                              {itemCommitted} reserved
+                            </span>
+                          )}
+                          {r.lots.length > 1 && (
+                            <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-[12px] font-normal text-gray-500">
+                              {r.lots.length} lots
+                            </span>
+                          )}
+                          {r.poNumber ? (
+                            <span className="inline-flex max-w-full items-center truncate whitespace-nowrap rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-[10px] font-medium text-gray-600">
+                              {r.poNumber}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-[12px] font-normal text-gray-500">
+                              Manual GRN
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[12px] text-gray-400">
+                          {r.lots.map((l) => l.batch.batchNo).join(' · ')}
+                        </div>
+                      </td>
+                      <td className="text-[12px] font-normal px-3 py-3 text-center align-middle tabular-nums text-gray-900">
+                        {money(r.unitCost)}
+                      </td>
+                      <td className="text-[12px] font-normal px-3 py-3 text-center align-middle tabular-nums text-gray-500">{r.received}</td>
+                      <td className="text-[12px] font-normal px-3 py-3 text-center align-middle tabular-nums text-gray-400">{r.used}</td>
+                      <td className="text-[12px] font-normal px-3 py-3 text-center align-middle tabular-nums text-gray-600">{r.onHand}</td>
+                      <td className="text-[12px] font-normal px-3 py-3 text-center align-middle tabular-nums text-gray-900">
+                        {r.returnable}
+                      </td>
+                      <td className="text-[12px] font-normal px-2 py-3 align-middle">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {([
+                            ['unused', 'Unused'],
+                            ['used', 'Used'],
+                            ['full', 'Full'],
+                            ['remaining', 'Left'],
+                          ] as [ReturnLineMode, string][]).map(([m, label]) => (
+                            <button
+                              key={m}
+                              type="button"
+                              disabled={capOf(r, m) <= 0}
+                              onClick={() => setMode(r, m)}
+                              title={
+                                m === 'unused'
+                                  ? 'Return free unused stock (reserved/allocated stays promised)'
+                                  : m === 'used'
+                                    ? 'Credit pieces already consumed (paper credit — no stock moves)'
+                                    : m === 'full'
+                                      ? 'Everything ACCEPTED for this purchase order — on-hand part plus the used part as credit (never the demanded qty)'
+                                      : 'Everything left on hand, releasing reserved/allocated holds'
+                              }
+                              aria-pressed={modeOf(r) === m && isSel}
+                              className={`whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-gray-100 disabled:bg-gray-50 disabled:text-gray-300 ${
+                                modeOf(r) === m && isSel
+                                  ? 'border-black bg-black text-white shadow-xs'
+                                  : 'border-gray-200 bg-white text-gray-700 hover:border-gray-400 hover:bg-gray-50'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="text-[12px] font-normal px-3 py-3 align-middle">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <div className="flex items-center rounded-lg border border-gray-200 bg-white">
+                            <button
+                              type="button"
+                              disabled={!isSel || lineQty <= 0}
+                              onClick={() => setLineQty(lineQty - 1)}
+                              className="flex h-8 w-6 items-center justify-center rounded-l-lg text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300"
+                              aria-label="Decrease return quantity"
+                            >
+                              <Minus className="h-2.5 w-2.5" strokeWidth={2.5} />
+                            </button>
+                            <input
+                              type="number"
+                              min={0}
+                              max={cap}
+                              disabled={!isSel}
+                              value={isSel ? qty[rowKey(r)] || '' : ''}
+                              onChange={(e) => setLineQty(Number(e.target.value))}
+                              placeholder={isSel ? '0' : '—'}
+                              className="h-8 w-10 border-x border-gray-200 text-center text-[12px] tabular-nums focus:outline-none focus:ring-2 focus:ring-inset focus:ring-gray-300 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-300 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                              aria-label={`Return quantity for ${r.itemName}`}
+                            />
+                            <button
+                              type="button"
+                              disabled={!isSel || lineQty >= cap}
+                              onClick={() => setLineQty(lineQty + 1)}
+                              className="flex h-8 w-6 items-center justify-center rounded-r-lg text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300"
+                              aria-label="Increase return quantity"
+                            >
+                              <Plus className="h-2.5 w-2.5" strokeWidth={2.5} />
+                            </button>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="text-[12px] font-normal px-3 py-3 text-center align-middle">
+                        <span
+                          className={`text-[12px] font-normal tabular-nums ${lineQty > 0 ? 'text-gray-900' : 'text-gray-300'}`}
+                        >
+                          {lineQty > 0 ? money(lineCredit) : '—'}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
             </table>
-            {/* Scrollable body: only the rows scroll, so the scrollbar sits below the header */}
-            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto">
-              <table className="w-full table-fixed border-collapse text-sm">
-                <colgroup>
-                  <col className="w-10" />
-                  <col />
-                  <col />
-                  <col />
-                  <col />
-                  <col />
-                  <col />
-                  <col />
-                  <col className="w-32" />
-                  <col />
-                </colgroup>
-                <tbody className="divide-y divide-gray-100">
-                  {rows.map((r) => {
-                    const k = rowKey(r);
-                    const isSel = !!selected[k];
-                    const cap = capOf(r, modeOf(r));
-                    const lineQty = isSel ? Math.min(qty[k] ?? 0, cap) : 0;
-                    const lineCredit = +(lineQty * r.unitCost).toFixed(2);
-                    const setLineQty = (v: number) =>
-                      setQty((p) => ({ ...p, [k]: Math.max(0, Math.min(v, cap)) }));
-                    const itemDefective = +r.lots.reduce((s, l) => s + l.defective, 0).toFixed(3);
-                    const itemCommitted = +r.lots.reduce((s, l) => s + l.committed, 0).toFixed(3);
-                    return (
-                      <tr
-                        key={k}
-                        className={`transition-colors ${isSel ? 'bg-gray-50' : 'hover:bg-gray-50/60'}`}
-                      >
-                        <td className="text-[12px] font-normal px-3 py-3 align-middle">
-                          <button
-                            type="button"
-                            onClick={() => toggleOne(r, !isSel)}
-                            aria-label={isSel ? `Deselect ${r.itemName}` : `Select ${r.itemName}`}
-                            className={`mx-auto mt-0.5 flex h-5 w-5 items-center justify-center rounded-md border transition-colors ${isSel ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-300 text-transparent hover:border-gray-400'}`}
-                          >
-                            <Check className="h-3.5 w-3.5" strokeWidth={3} />
-                          </button>
-                        </td>
-                        <td className="text-[12px] font-normal px-3 py-3 align-middle">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <span className="text-[12px] font-normal text-gray-900">{r.itemName}</span>
-                            {itemDefective > 0 && (
-                              <span className="inline-flex items-center rounded-full bg-gray-900 px-2 py-0.5 text-[12px] font-normal text-white">
-                                {itemDefective} defective
-                              </span>
-                            )}
-                            {itemCommitted > 0 && (
-                              <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-[12px] font-normal text-gray-500">
-                                {itemCommitted} reserved
-                              </span>
-                            )}
-                            {r.lots.length > 1 && (
-                              <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-[12px] font-normal text-gray-500">
-                                {r.lots.length} lots
-                              </span>
-                            )}
-                            {r.poNumber ? (
-                              <span className="inline-flex items-center rounded-full bg-sky-100 px-2 py-0.5 text-[12px] font-normal text-sky-700">
-                                {r.poNumber}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-[12px] font-normal text-gray-500">
-                                Manual GRN
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-0.5 truncate font-mono text-[12px] text-gray-400">
-                            {r.lots.map((l) => l.batch.batchNo).join(' · ')}
-                          </div>
-                        </td>
-                        <td className="text-[12px] font-normal px-3 py-3 text-center align-middle tabular-nums text-gray-900">
-                          {money(r.unitCost)}
-                        </td>
-                        <td className="text-[12px] font-normal px-3 py-3 text-center align-middle tabular-nums text-gray-500">{r.received}</td>
-                        <td className="text-[12px] font-normal px-3 py-3 text-center align-middle tabular-nums text-gray-400">{r.used}</td>
-                        <td className="text-[12px] font-normal px-3 py-3 text-center align-middle tabular-nums text-gray-600">{r.onHand}</td>
-                        <td className="text-[12px] font-normal px-3 py-3 text-center align-middle tabular-nums text-gray-900">
-                          {r.returnable}
-                        </td>
-                        <td className="text-[12px] font-normal px-3 py-3 align-middle">
-                          <div className="flex flex-wrap items-center justify-center gap-1">
-                            {([
-                              ['unused', 'Unused'],
-                              ['used', 'Used'],
-                              ['full', 'Full'],
-                              ['remaining', 'Left'],
-                            ] as [ReturnLineMode, string][]).map(([m, label]) => (
-                              <button
-                                key={m}
-                                type="button"
-                                disabled={capOf(r, m) <= 0}
-                                onClick={() => setMode(r, m)}
-                                title={
-                                  m === 'unused'
-                                    ? 'Return free unused stock (reserved/allocated stays promised)'
-                                    : m === 'used'
-                                      ? 'Credit pieces already consumed (paper credit — no stock moves)'
-                                      : m === 'full'
-                                        ? 'Everything ACCEPTED for this purchase order — on-hand part plus the used part as credit (never the demanded qty)'
-                                        : 'Everything left on hand, releasing reserved/allocated holds'
-                                }
-                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-normal transition-colors disabled:cursor-not-allowed disabled:text-gray-300 ${modeOf(r) === m && isSel ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
-                              >
-                                {label}
-                              </button>
-                            ))}
-                          </div>
-                        </td>
-                        <td className="text-[12px] font-normal px-3 py-3 align-middle">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <div className="flex items-center rounded-lg border border-gray-200 bg-white">
-                              <button
-                                type="button"
-                                disabled={!isSel || lineQty <= 0}
-                                onClick={() => setLineQty(lineQty - 1)}
-                                className="flex h-6 w-6 items-center justify-center rounded-l-lg text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300"
-                                aria-label="Decrease return quantity"
-                              >
-                                <Minus className="h-2.5 w-2.5" strokeWidth={2.5} />
-                              </button>
-                              <input
-                                type="number"
-                                min={0}
-                                max={cap}
-                                disabled={!isSel}
-                                value={isSel ? qty[rowKey(r)] || '' : ''}
-                                onChange={(e) => setLineQty(Number(e.target.value))}
-                                placeholder={isSel ? '0' : '—'}
-                                className="h-6 w-10 border-x border-gray-200 text-center text-[12px] tabular-nums focus:outline-none focus:ring-2 focus:ring-inset focus:ring-gray-300 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-300 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                                aria-label={`Return quantity for ${r.itemName}`}
-                              />
-                              <button
-                                type="button"
-                                disabled={!isSel || lineQty >= cap}
-                                onClick={() => setLineQty(lineQty + 1)}
-                                className="flex h-6 w-6 items-center justify-center rounded-r-lg text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300"
-                                aria-label="Increase return quantity"
-                              >
-                                <Plus className="h-2.5 w-2.5" strokeWidth={2.5} />
-                              </button>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="text-[12px] font-normal px-3 py-3 text-center align-middle">
-                          <span
-                            className={`text-[12px] font-normal tabular-nums ${lineQty > 0 ? 'text-gray-900' : 'text-gray-300'}`}
-                          >
-                            {lineQty > 0 ? money(lineCredit) : '—'}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
           </div>
-        )}
+        </div>
       </div>
     </Modal>
   );

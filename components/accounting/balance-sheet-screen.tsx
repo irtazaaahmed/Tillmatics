@@ -1,191 +1,285 @@
 'use client';
 
-// Accounting ▸ Balance Sheet.
-//
-// A derived view, same as its siblings: no store, no new data. Positions are the
-// net movement of every posted entry dated on or before the newest day of the
-// selected window; the equity side is the trading result split exactly where the
-// P&L screen computes it — carried-forward (posted before the window) versus the
-// window's own current-period result. The accounting equation is printed as a
-// real check: Assets = Liabilities + Equity, and any difference shows by exact
-// paisa instead of being rounded away.
-//
-// What is NOT here, deliberately (see the header of lib/accounting-store.ts):
-// no opening balances, no depreciation postings, no accruals. The chart has no
-// capital/drawings accounts, so equity is purely the cumulative posted result —
-// that is what this ledger can stand behind. With nothing posted, the screen
-// says so; it never renders a sheet of zeros pretending to be a position.
+// Accounting ▸ Balance Sheet — Derived Assets vs Liabilities & Equity Position.
 
 import { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Landmark, Scale } from 'lucide-react';
-import {
-  EmptyState,
-  Metric,
-  Panel,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+import { AlertTriangle, CheckCircle2, Landmark, Scale, Search } from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import { balanceSheet, useAccounting } from '@/lib/accounting-store';
+import { RANGE_OPTIONS, type RangeId } from '@/lib/dashboard-filters';
 import { windowDays } from '@/lib/finance-rollup';
-import { formatMoney, getOldestOrderAge } from '@/lib/pos-store';
-import { CHECKPOINTS, generateDateFilters, type PeriodOption } from '@/lib/date-filters';
-import { cn } from '@/lib/utils';
+import { formatMoney } from '@/lib/pos-store';
+
+/* -------------------------------- Constants ------------------------------- */
 
 const rs = (paisa: number) => formatMoney(paisa / 100, true);
 
-const bsColumns: TableColumn[] = [
-  { label: 'Code', width: 92 },
-  { label: 'Account', width: 340 },
-  { label: 'Amount', width: 180, align: 'right' },
-];
+const COL_WIDTHS = [90, 260, 150];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
 
-function SectionHead({ label }: { label: string }) {
+function ColGroup({ widths }: { widths: number[] }) {
   return (
-    <tr className="border-y border-border bg-muted/60">
-      <td colSpan={3} className={cn(TABLE_CELL, 'pl-4 text-[11px] font-bold uppercase tracking-[0.1em] text-muted-foreground')}>
-        {label}
-      </td>
-    </tr>
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
   );
 }
 
-function MemoRow({ label, value, strong = false }: { label: string; value: number; strong?: boolean }) {
-  return (
-    <tr className={cn(TABLE_ROW, 'bg-muted/20')}>
-      <td className={cn(TABLE_CELL, 'pl-4 font-mono text-[11px] text-muted-foreground')}>—</td>
-      <td className={cn(TABLE_CELL, strong ? 'font-bold text-foreground' : 'font-medium text-foreground')}>{label}</td>
-      <td className={cn(TABLE_CELL, 'text-right tabular-nums', strong ? 'font-bold text-foreground' : 'text-foreground')}>{rs(value)}</td>
-    </tr>
-  );
-}
+/* ---------------------------------- Root ---------------------------------- */
 
-export default function BalanceSheetScreen() {
+export default function BalanceSheetScreen({ range = '7d' }: { range?: RangeId }) {
   const { entries } = useAccounting();
-  const periods = useMemo(() => generateDateFilters(CHECKPOINTS, getOldestOrderAge()), []);
-  const [period, setPeriod] = useState<PeriodOption | null>(null);
-  const opt = period ?? periods[periods.length - 1] ?? periods[0];
-  const days = useMemo(() => new Set(windowDays(opt.startOffset, opt.endOffset)), [opt]);
+  const [search, setSearch] = useState('');
+
+  const opt = RANGE_OPTIONS.find((o) => o.id === range) ?? RANGE_OPTIONS[0];
+  const startOffset = opt.type === 'range' ? opt.startOffset - 1 : opt.startOffset;
+  const endOffset = opt.type === 'range' ? 0 : opt.endOffset;
+  const days = useMemo(() => new Set(windowDays(startOffset, endOffset)), [startOffset, endOffset]);
 
   const bs = useMemo(() => balanceSheet(entries, days), [entries, days]);
   const equity = bs.retainedForward + bs.currentResult;
-  const hasPostings = entries.length > 0;
+  const liabPlusEquity = bs.liabilities + equity;
+  const diff = bs.assets - liabPlusEquity;
+
+  const q = search.trim().toLowerCase();
+  const assetRows = useMemo(
+    () =>
+      q
+        ? bs.assetRows.filter((r) =>
+            [r.account.code, r.account.name].some((v) => v.toLowerCase().includes(q)),
+          )
+        : bs.assetRows,
+    [bs.assetRows, q],
+  );
+  const liabRows = useMemo(
+    () =>
+      q
+        ? bs.liabilityRows.filter((r) =>
+            [r.account.code, r.account.name].some((v) => v.toLowerCase().includes(q)),
+          )
+        : bs.liabilityRows,
+    [bs.liabilityRows, q],
+  );
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Total assets" value={hasPostings ? rs(bs.assets) : '—'} hint={`Net debit balances of asset accounts (1000s) as of ${bs.cutoff ?? '—'}`} icon={Landmark} />
-        <Metric label="Total liabilities" value={hasPostings ? rs(bs.liabilities) : '—'} hint="Net credit balances of liability accounts (2000s)" icon={Scale} />
-        <Metric
-          label="Equity + result"
-          value={hasPostings ? rs(equity) : '—'}
-          hint={`Carried forward ${rs(bs.retainedForward)} + this window ${rs(bs.currentResult)} — derived from posted entries, no opening balances exist`}
-          icon={CheckCircle2}
-          tone={equity < 0 ? 'warn' : 'neutral'}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Total Assets"
+          value={rs(bs.assets)}
+          delta=""
+          positive
+          hint={`${bs.assetRows.length} asset account${bs.assetRows.length === 1 ? '' : 's'} · As of ${bs.cutoff ?? 'today'}`}
+          icon={Landmark}
         />
-        <Metric
-          label="Difference"
-          value={hasPostings ? rs(Math.abs(bs.difference)) : '—'}
-          hint="Assets − (Liabilities + Equity). Must be zero in a balanced ledger"
-          icon={bs.difference === 0 ? CheckCircle2 : AlertTriangle}
-          tone={!hasPostings ? 'neutral' : bs.difference === 0 ? 'good' : 'bad'}
+        <StatCard
+          label="Total Liabilities"
+          value={rs(bs.liabilities)}
+          delta=""
+          positive={bs.liabilities === 0}
+          hint={`${bs.liabilityRows.length} liability account${bs.liabilityRows.length === 1 ? '' : 's'}`}
+          icon={Scale}
+        />
+        <StatCard
+          label="Total Equity"
+          value={rs(equity)}
+          delta=""
+          positive={equity >= 0}
+          hint={`Retained ${rs(bs.retainedForward)} · Current ${rs(bs.currentResult)}`}
+          icon={Scale}
+        />
+        <StatCard
+          label="Equation Check"
+          value={diff === 0 ? 'Balanced' : rs(Math.abs(diff))}
+          delta=""
+          positive={diff === 0}
+          hint="Assets = Liabilities + Equity"
+          icon={diff === 0 ? CheckCircle2 : AlertTriangle}
         />
       </div>
 
-      <Panel
-        title="Balance sheet"
-        subtitle="Positions as of the newest day of the selected window, derived from posted journal entries only — nothing here is stored, so it cannot drift from the trial balance."
-        action={
-          <div role="group" aria-label="Period" className="flex rounded-lg border border-border p-0.5">
-            {periods.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setPeriod(p)}
-                aria-pressed={opt.id === p.id}
-                className={cn('rounded-md px-2.5 py-1 text-[10.5px] font-semibold transition-colors motion-reduce:transition-none', opt.id === p.id ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground')}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-        }
-        className="min-h-0 flex-1"
-        bodyClassName="flex min-h-0 flex-col"
-      >
-        {!hasPostings ? (
-          <EmptyState
-            icon={Scale}
-            title="The ledger has no postings yet"
-            description="A balance sheet of zeros would read like a real financial position, and it would be fiction. Post or import entries from the Journal tab — takings days, expenses, supplier payments — and this statement derives itself from them."
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search asset or liability account..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
-        ) : !bs.hasPostings ? (
-          <EmptyState
-            icon={Scale}
-            title={`Nothing posted on or before ${bs.cutoff ?? 'this window'}`}
-            description="The journal has entries, but none dated inside or before the selected window. Widen the period, or post from the Journal tab's import bridge."
-          />
-        ) : (
-          <>
-            <p
-              role="status"
-              aria-live="polite"
-              className={cn(
-                'flex shrink-0 items-center gap-2 border-b px-4 py-2.5 text-[12px] font-semibold',
-                bs.difference === 0 ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'border-red-200 bg-red-50/70 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300',
-              )}
-            >
-              {bs.difference === 0 ? <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" /> : <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />}
-              {bs.difference === 0
-                ? `Assets ${rs(bs.assets)} = Liabilities ${rs(bs.liabilities)} + Equity ${rs(equity)} — the ledger balances as of ${bs.cutoff}.`
-                : `OUT OF BALANCE by ${rs(Math.abs(bs.difference))} (${Math.abs(bs.difference)} paisa) — assets ${rs(bs.assets)} against liabilities ${rs(bs.liabilities)} plus equity ${rs(equity)}. A posted entry is wrong; the trial balance will name the account.`}
+        </div>
+      </div>
+
+      {/* Row 3: 50/50 Assets vs Liabilities & Equity Panels */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* Left: Assets */}
+        <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+          <div className="flex shrink-0 flex-col border-b border-gray-200 px-4 pt-4 pb-3">
+            <h3 className="text-sm font-semibold leading-5 text-gray-900">Assets</h3>
+            <p className="text-[11px] font-light leading-[16.5px] text-gray-500">
+              Cumulative posted asset balances as of {bs.cutoff ?? 'today'}
             </p>
-
-            <Table columns={bsColumns} caption={`Balance sheet as of ${bs.cutoff}`} ariaLabel="Balance sheet">
-              <SectionHead label="Assets" />
-              {bs.assetRows.length === 0 ? (
-                <MemoRow label="No asset account has any posted movement" value={0} />
-              ) : (
-                bs.assetRows.map((r) => (
-                  <tr key={r.account.code} className={TABLE_ROW}>
-                    <td className={cn(TABLE_CELL, 'pl-4 font-mono text-[11px] tabular-nums text-muted-foreground')}>{r.account.code}</td>
-                    <td className={cn(TABLE_CELL, 'font-medium text-foreground')}>{r.account.name}</td>
-                    <td className={cn(TABLE_CELL, 'text-right tabular-nums text-foreground')}>{rs(r.debit - r.credit)}</td>
+          </div>
+          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+            <table
+              data-erp-table="true"
+              className={`w-full border-collapse text-[12px]${assetRows.length === 0 ? ' h-full' : ''}`}
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Code</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Account</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Balance</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {assetRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No asset balances posted" />
+                    </td>
                   </tr>
-                ))
-              )}
-              <MemoRow label="Total assets" value={bs.assets} strong />
+                ) : (
+                  assetRows.map((r) => (
+                    <tr
+                      key={r.account.code}
+                      onClick={() =>
+                        window.dispatchEvent(
+                          new CustomEvent('pos:acc-open-ledger', { detail: { accountCode: r.account.code } }),
+                        )
+                      }
+                      title="Open General Ledger for this account"
+                      className="cursor-pointer transition-colors hover:bg-gray-50"
+                    >
+                      <td className="px-3 py-2.5 align-middle font-mono text-[11px] font-semibold text-gray-900">
+                        {r.account.code}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-medium text-gray-900">
+                        {r.account.name}
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums text-gray-900">
+                        {rs(r.debit - r.credit)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="text-gray-900">Total</td>
+                  <td className="text-gray-500">Assets</td>
+                  <td className="text-right text-gray-900">{rs(bs.assets)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
 
-              <SectionHead label="Liabilities" />
-              {bs.liabilityRows.length === 0 ? (
-                <MemoRow label="No liability account has any posted movement" value={0} />
-              ) : (
-                bs.liabilityRows.map((r) => (
-                  <tr key={r.account.code} className={TABLE_ROW}>
-                    <td className={cn(TABLE_CELL, 'pl-4 font-mono text-[11px] tabular-nums text-muted-foreground')}>{r.account.code}</td>
-                    <td className={cn(TABLE_CELL, 'font-medium text-foreground')}>{r.account.name}</td>
-                    <td className={cn(TABLE_CELL, 'text-right tabular-nums text-foreground')}>{rs(r.credit - r.debit)}</td>
+        {/* Right: Liabilities & Equity */}
+        <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+          <div className="flex shrink-0 flex-col border-b border-gray-200 px-4 pt-4 pb-3">
+            <h3 className="text-sm font-semibold leading-5 text-gray-900">Liabilities &amp; Equity</h3>
+            <p className="text-[11px] font-light leading-[16.5px] text-gray-500">
+              Posted liabilities plus retained and current-period equity
+            </p>
+          </div>
+          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Code</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Account</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Balance</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {liabRows.map((r) => (
+                  <tr
+                    key={r.account.code}
+                    onClick={() =>
+                      window.dispatchEvent(
+                        new CustomEvent('pos:acc-open-ledger', { detail: { accountCode: r.account.code } }),
+                      )
+                    }
+                    title="Open General Ledger for this account"
+                    className="cursor-pointer transition-colors hover:bg-gray-50"
+                  >
+                    <td className="px-3 py-2.5 align-middle font-mono text-[11px] font-semibold text-gray-900">
+                      {r.account.code}
+                    </td>
+                    <td className="px-3 py-2.5 align-middle font-medium text-gray-900">
+                      {r.account.name}
+                    </td>
+                    <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums text-gray-900">
+                      {rs(r.credit - r.debit)}
+                    </td>
                   </tr>
-                ))
-              )}
-              <MemoRow label="Total liabilities" value={bs.liabilities} strong />
-
-              <SectionHead label="Equity — the posted trading result" />
-              <MemoRow label={`Result carried in from before ${bs.windowStart ?? 'the ledger'}`} value={bs.retainedForward} />
-              <MemoRow label={`Current-period result (${opt.label.toLowerCase()})`} value={bs.currentResult} />
-              <MemoRow label="Total equity" value={equity} strong />
-
-              <tr className="border-t-2 border-border bg-muted/40">
-                <td className={cn(TABLE_CELL, 'pl-4 text-[11px] font-bold uppercase tracking-wide text-muted-foreground')} colSpan={2}>
-                  Liabilities + Equity {bs.difference === 0 ? '=' : '≠'} Assets
-                </td>
-                <td className={cn(TABLE_CELL, 'text-right text-[12px] font-bold tabular-nums text-foreground')}>{rs(bs.liabilities + equity)}</td>
-              </tr>
-            </Table>
-          </>
-        )}
-      </Panel>
+                ))}
+                <tr className="bg-gray-50/50">
+                  <td className="px-3 py-2.5 align-middle font-mono text-[11px] text-gray-400">EQ-1</td>
+                  <td className="px-3 py-2.5 align-middle font-medium text-gray-700">
+                    Retained Earnings (Carried Forward)
+                  </td>
+                  <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums text-gray-900">
+                    {rs(bs.retainedForward)}
+                  </td>
+                </tr>
+                <tr className="bg-gray-50/50">
+                  <td className="px-3 py-2.5 align-middle font-mono text-[11px] text-gray-400">EQ-2</td>
+                  <td className="px-3 py-2.5 align-middle font-medium text-gray-700">
+                    Current Period Net Result
+                  </td>
+                  <td
+                    className={`px-3 py-2.5 text-right align-middle font-semibold tabular-nums ${
+                      bs.currentResult < 0 ? 'text-red-600' : 'text-emerald-700'
+                    }`}
+                  >
+                    {rs(bs.currentResult)}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="text-gray-900">Total</td>
+                  <td className="text-gray-500">Liabilities + Equity</td>
+                  <td className="text-right text-gray-900">{rs(liabPlusEquity)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

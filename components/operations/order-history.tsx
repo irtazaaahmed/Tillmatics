@@ -29,7 +29,7 @@ import {
   timeLabel,
   SearchInput,
 } from '@/components/operations/operations-ui';
-import { LiveEmptyState } from '@/components/operations/live-orders';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import { FloatingSelect } from '@/components/cashier/floating-select';
 import { actorName } from '@/lib/session-store';
 
@@ -524,7 +524,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
       {/* KPIs */}
       {/* Fluid auto-fit track: cards reflow at every width (1 → 2 → 3 → 4 up)
           instead of jumping only at the lg breakpoint. */}
-      <div className="grid w-full grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-2">
+      <div className="grid w-full grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
@@ -571,9 +571,9 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
         instead of replacing the whole table with a standalone empty card.
       */}
       <>
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 shadow-sm">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
             <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-            <table className={`w-full min-w-[760px] border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`}>
+            <table data-erp-table="true" className={`w-full min-w-[760px] border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`}>
               <thead className="sticky top-0 z-10">
                 <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-white/90 shadow-sm">
                   <th className="px-3 py-3 text-[12px] font-normal">Order #</th>
@@ -591,15 +591,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
                 {rows.length === 0 && (
                   <tr>
                     <td colSpan={9} className="px-3 py-0 align-middle">
-                      <LiveEmptyState
-                        filtered={orders.length > 0}
-                        glyphSrc="/history.png"
-                        title="No Order History Yet"
-                        filteredTitle="No matching orders"
-                        body="Your completed orders and transactions will appear here as the cashier finalizes them."
-                        filteredBody="No orders match the current filters."
-                        bodyClassName="max-w-2xl"
-                      />
+                      <EmptyPanel row title={orders.length > 0 ? 'No matching orders' : 'No Order History Yet'} />
                     </td>
                   </tr>
                 )}
@@ -616,11 +608,11 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
                       <tr
                         onClick={() => setOpenKey(open ? null : key)}
                         className={`group cursor-pointer text-center transition-colors [&>td]:border-r [&>td]:border-gray-100 [&>td:last-child]:border-r-0 ${
-                          open ? 'bg-gray-50' : 'bg-white hover:bg-gray-50/70'
+                          open ? 'bg-gray-100/70' : 'bg-white even:bg-gray-50/40 hover:bg-gray-50/90'
                         }`}
                       >
                         <td className="px-3 py-3">
-                          <span className="inline-flex items-center rounded-md px-2 py-1 text-[12px] font-normal tabular-nums text-gray-800">
+                          <span className="inline-flex items-center rounded-md px-2 py-1 text-[12px] font-semibold tabular-nums text-gray-900">
                             {orderLabel(o.orderNumber)}
                           </span>
                         </td>

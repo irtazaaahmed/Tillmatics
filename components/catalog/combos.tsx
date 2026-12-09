@@ -142,8 +142,8 @@ export default function Combos() {
 
   return (
     <div className="flex h-full flex-col gap-5">
-      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 pb-5">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
@@ -157,7 +157,7 @@ export default function Combos() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search deals or items..."
-            className="w-full rounded-lg border border-gray-200 bg-gray-50 py-2.5 pl-10 pr-3 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-gray-400 focus:bg-white"
+            className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-10 pr-3 text-sm text-gray-900 outline-none placeholder:text-gray-400 transition-colors focus:border-gray-400"
           />
         </div>
       </div>
@@ -166,39 +166,40 @@ export default function Combos() {
       <Panel
         title="Combos & Deals"
         subtitle="Bundle products into combos and time-limited deals"
+        hideHeader
         className="scrollbar-hide min-h-0 flex-1 overflow-y-auto"
       >
         {view === 'list' ? (
-          <div className="-mx-1 overflow-x-auto">
-            <table className="w-full min-w-[880px] border-collapse text-sm [&_td]:!text-center [&_th]:!text-center">
+          <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+            <table data-erp-table="true" className="w-full min-w-[880px] border-collapse text-[12px] [&_td]:!text-center [&_th]:!text-center">
               <thead>
-                <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
-                  <th className="px-3 py-2.5">Deal</th>
-                  <th className="px-3 py-2.5">Items</th>
-                  <th className="px-3 py-2.5">Contents</th>
-                  <th className="px-3 py-2.5">Price</th>
-                  <th className="px-3 py-2.5">Status</th>
-                  <th className="px-3 py-2.5">Actions</th>
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] font-normal text-white/90 shadow-sm">
+                  <th className="px-3 py-3 font-normal">Deal</th>
+                  <th className="px-3 py-3 font-normal">Items</th>
+                  <th className="px-3 py-3 font-normal">Contents</th>
+                  <th className="px-3 py-3 font-normal">Price</th>
+                  <th className="px-3 py-3 font-normal">Status</th>
+                  <th className="px-3 py-3 font-normal">Actions</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-gray-100">
                 {visible.map((d) => (
-                  <tr key={d.id} className="border-b border-gray-100 hover:bg-gray-50">
-                    <td className="px-3 py-2.5 font-semibold text-gray-900">{d.name}</td>
-                    <td className="px-3 py-2.5 text-gray-700">{itemCountOfItems(d.items)}</td>
-                    <td className="px-3 py-2.5 text-left text-gray-700">
+                  <tr key={d.id} className="bg-white transition-colors even:bg-gray-50/40 hover:bg-gray-50/90 [&>td]:border-r [&>td]:border-gray-100/80 [&>td:last-child]:border-r-0">
+                    <td className="px-3 py-3 font-semibold text-gray-900">{d.name}</td>
+                    <td className="px-3 py-3 tabular-nums text-gray-700">{itemCountOfItems(d.items)}</td>
+                    <td className="px-3 py-3 text-left text-gray-600">
                       {d.items.map((i) => `${i.qty} × ${describeItem(i)}`).join(', ')}
                     </td>
-                    <td className="px-3 py-2.5 font-semibold text-gray-900">{currency(d.price)}</td>
-                    <td className="px-3 py-2.5">
+                    <td className="px-3 py-3 font-semibold tabular-nums text-gray-900">{currency(d.price)}</td>
+                    <td className="px-3 py-3">
                       <StatusBadge label="Active" tone="success" />
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td className="px-3 py-3">
                       <div className="flex items-center justify-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => setPreviewing(d)}
-                          className="flex h-8 w-8 items-center justify-center rounded-[7px] border border-gray-200 text-gray-600 transition-colors hover:border-gray-400 hover:text-gray-900"
+                          className="flex h-8 w-8 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-600 transition-colors hover:border-gray-400 hover:bg-gray-50 hover:text-gray-900"
                           aria-label={`Preview ${d.name} at the till`}
                         >
                           <Eye className="h-4 w-4" />
@@ -206,18 +207,18 @@ export default function Combos() {
                         <button
                           type="button"
                           onClick={() => setEditing(d)}
-                          className="flex h-8 w-8 items-center justify-center rounded-[7px] border border-gray-200 text-gray-600 transition-colors hover:border-gray-400 hover:text-gray-900"
+                          className="flex h-8 w-8 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-600 transition-colors hover:border-gray-400 hover:bg-gray-50 hover:text-gray-900"
                           aria-label={`Edit ${d.name}`}
                         >
-                          <Pencil className="h-4 w-4" />
+                          <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDelete(d)}
-                          className="flex h-8 w-8 items-center justify-center rounded-[7px] border border-gray-200 text-red-600 transition-colors hover:border-red-300 hover:bg-red-50"
+                          className="flex h-8 w-8 items-center justify-center rounded-md border border-gray-200 bg-white text-red-600 transition-colors hover:border-red-300 hover:bg-red-50"
                           aria-label={`Delete ${d.name}`}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                         </button>
                       </div>
                     </td>
@@ -231,7 +232,7 @@ export default function Combos() {
             {visible.map((d) => (
               <div
                 key={d.id}
-                className="group relative text-left text-white transition-transform duration-300 ease-out scale-[0.98]"
+                className="group relative text-left text-white transition-transform duration-200 ease-out scale-[0.98] hover:-translate-y-0.5 hover:scale-100"
               >
                 {/* Black card with sloped top and rounded corners — matches the cashier deal tile */}
                 <div className="relative h-[9.5rem]">
@@ -518,22 +519,28 @@ function DealEditor({ deal, onClose }: { deal: PosDeal | null; onClose: () => vo
         className="mt-12 flex h-[640px] w-[880px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header — matches the till modal */}
-        <div className="flex shrink-0 items-center justify-between bg-black px-4 py-3">
-          <div>
-            <h3 className="text-sm font-bold text-white">{isEdit ? name || deal?.name : 'New Deal'}</h3>
-            <p className="text-[11px] text-white/60">
-              {choices === 0
-                ? 'Confirm deal contents'
-                : `${choices} selection${choices > 1 ? 's' : ''} picked at the till`}
-            </p>
+        {/* Header — matches Add Product modal */}
+        <div className="flex shrink-0 items-center justify-between bg-black px-6 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
+              {isEdit ? <Pencil className="h-4 w-4 text-white" /> : <Plus className="h-5 w-5 text-white" />}
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-white">{isEdit ? name || deal?.name : 'New Deal'}</h3>
+              <p className="text-xs text-gray-300">
+                {choices === 0
+                  ? 'Confirm deal contents'
+                  : `${choices} selection${choices > 1 ? 's' : ''} picked at the till`}
+              </p>
+            </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-full text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+            className="rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
             aria-label="Close"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
@@ -754,25 +761,31 @@ function DealPreview({ deal, onClose }: { deal: PosDeal; onClose: () => void }) 
         className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-[7px] bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header — matches the till modal */}
-        <div className="flex shrink-0 items-center justify-between bg-black px-4 py-3">
-          <div>
-            <h3 className="text-sm font-bold text-white">{deal.name}</h3>
-            <p className="text-[11px] text-white/60">
-              Till preview ·{' '}
-              {choiceCount === 0
-                ? 'Confirm deal contents'
-                : choiceCount > 1
-                  ? `Make ${choiceCount} selections`
-                  : 'Make a selection'}
-            </p>
+        {/* Header — matches Add Product modal */}
+        <div className="flex shrink-0 items-center justify-between bg-black px-6 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
+              <Gift className="h-5 w-5 text-white" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-white">{deal.name}</h3>
+              <p className="text-xs text-gray-300">
+                Till preview ·{' '}
+                {choiceCount === 0
+                  ? 'Confirm deal contents'
+                  : choiceCount > 1
+                    ? `Make ${choiceCount} selections`
+                    : 'Make a selection'}
+              </p>
+            </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-full text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+            className="rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
             aria-label="Close"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 

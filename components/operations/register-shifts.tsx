@@ -1,1853 +1,1251 @@
 'use client';
 
-/**
- * RESTAURANT SHIFT MANAGEMENT — register / till sessions on the single POS.
- *
- * This is NOT staff scheduling. A "shift" here is a cash session on the one
- * POS register: it is opened with a float, accumulates sales (read live from
- * the shared POS order store), records cash drops / payouts, and is closed
- * with a blind count that produces an expected-vs-counted variance (the
- * Z-report). Closed shifts are reconciled by a manager and then locked.
- *
- * Rules enforced:
- *  - Only ONE open shift at a time (single POS, no terminals).
- *  - Opening float is required to open.
- *  - Closing requires a counted amount; a non-zero variance requires a note.
- *  - Reconciled shifts are locked (read-only, audit trail).
- */
+// Finance ▸ Cash-up — Register Shift Sessions, Cash Movements, Blind Count & Z-Report Reconciliation.
 
 import { useEffect, useMemo, useState } from 'react';
-import { getCurrency,
-  usePosOrders,
-  usePosShiftDefinitions,
-  setShiftDefinitions,
-  usePosOwnShiftWindow,
-  setOwnShiftWindow,
-  usePosShiftEnablement,
-  setShiftEnablement,
-  detectShift,
-  type PosOrder,
-  type ShiftDefinition,
-} from '@/lib/pos-store';
 import {
-  useRegisterShifts,
-  openShift as openShiftRecord,
-  addMovement as addMovementRecord,
-  closeShift as closeShiftRecord,
+  AlertTriangle,
+  ArrowDownToLine,
+  Banknote,
+  CheckCircle2,
+  ChevronDown,
+  CircleDollarSign,
+  Lock,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Wallet,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  useToast,
+} from '@/components/inventory/inventory-ui';
+import {
+  addMovement,
+  CASH_DENOMINATIONS,
+  closeShift,
+  denominationTotal,
+  expectedCashOf,
+  movementTotals,
+  openShift,
   reconcileShift,
   salesForShift,
-  movementTotals,
-  expectedCashOf,
-  denominationTotal,
-  CASH_DENOMINATIONS,
-  DAY,
-  type RegisterShift,
-  type MovementType,
-  type ShiftStatus,
-  type ShiftSales,
+  useRegisterShifts,
   type DenominationCount,
+  type MovementType,
+  type RegisterShift,
+  type ShiftStatus,
 } from '@/lib/shift-store';
-import { useStaff, useShifts, useLeave, isOnPaidLeave } from '@/lib/staff-store';
-import { useSession, canApprove, accessLevelFor } from '@/lib/session-store';
-import { fullName, staffInShift, ROLE_META, type StaffMember } from '@/components/staff/staff-data';
-import {
-  FinanceTable,
-  FINANCE_TABLE_CELL,
-  FINANCE_TABLE_ROW,
-  FinanceEmptyState,
-  FinanceScroll,
-} from '@/components/finance/finance-ui';
-import {
-  Banknote,
-  ArrowDownToLine,
-  ArrowUpFromLine,
-  Lock,
-  Unlock,
-  AlertTriangle,
-  CheckCircle2,
-  X,
-  Clock,
-  Receipt,
-  Wallet,
-  ChevronDown,
-  ChevronUp,
-  ShieldCheck,
-  CircleDollarSign,
-  Plus,
-  Trash2,
-  SlidersHorizontal,
-  Save,
-} from 'lucide-react';
+import { formatMoney, usePosOrders, usePosShiftDefinitions } from '@/lib/pos-store';
+import { useStaff } from '@/lib/staff-store';
+import { canApprove, useSession } from '@/lib/session-store';
+import { fullName } from '@/components/staff/staff-data';
+import { round } from '@/lib/expense-model';
+import { registerExportProvider } from '@/lib/csv-export';
 
-/* ---------------------------------------------------------------- types --- */
+/* -------------------------------- Constants ------------------------------- */
 
-// `RegisterShift`, `CashMovement`, `MovementType`, `ShiftStatus`, the seed
-// history and every mutator now live in `lib/shift-store.ts` (imported above).
-// They used to be declared here AND there, both writing `pos:register-shifts`
-// in slightly different shapes — so the cashier terminal and this screen could
-// disagree about whether a shift was open. This file is now purely the admin
-// view over that one ledger.
+type StatusFilter = 'ALL' | ShiftStatus;
+type VarianceFilter = 'all' | 'variance' | 'exact';
+type CashupView = 'shifts' | 'cashiers';
 
-/* -------------------------------------------------------------- helpers --- */
+const STATUS_OPTIONS: { key: StatusFilter; label: string }[] = [
+  { key: 'ALL', label: 'All Shifts' },
+  { key: 'OPEN', label: 'Open' },
+  { key: 'CLOSED', label: 'Closed' },
+  { key: 'RECONCILED', label: 'Reconciled' },
+];
 
-const rs = (n: number) =>
-  `${getCurrency().symbol} ${Math.round(Math.abs(n)).toLocaleString('en-PK')}`;
-const rsSigned = (n: number) =>
-  `${n < 0 ? '-' : n > 0 ? '+' : ''}${getCurrency().symbol} ${Math.round(Math.abs(n)).toLocaleString('en-PK')}`;
+const VARIANCE_OPTIONS: { key: VarianceFilter; label: string }[] = [
+  { key: 'all', label: 'All Variances' },
+  { key: 'variance', label: 'Over / Short Only' },
+  { key: 'exact', label: 'Exact Match' },
+];
 
-const timeOf = (ts: number) =>
+const CASHIER_COL_WIDTHS = [200, 95, 130, 130, 120, 130, 130];
+const CASHIER_TABLE_MIN_W = CASHIER_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+const STATUS_LABEL: Record<ShiftStatus, string> = {
+  OPEN: 'Open',
+  CLOSED: 'Closed',
+  RECONCILED: 'Reconciled',
+};
+
+const STATUS_TONE: Record<ShiftStatus, string> = {
+  OPEN: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  CLOSED: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  RECONCILED: 'bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
+};
+
+const COL_WIDTHS = [110, 145, 130, 115, 115, 115, 115, 110, 105, 96];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
+}
+
+export const formatRs = (n: number) => formatMoney(Math.round(Math.abs(n)));
+
+const fmtDate = (ts: number) =>
+  new Date(ts).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+const fmtTime = (ts: number) =>
   new Date(ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-const dateOf = (ts: number) =>
-  new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
-/* --- shift-window time helpers (minutes-from-local-midnight, 0–1439) --- */
-
-/** 12-hour clock parts used by the Start/End picker UI. */
-type TimeParts = { h: number; m: number; mer: 'AM' | 'PM' };
-
-/** minute-of-day -> 12-hour picker parts. */
-const minToParts = (min: number): TimeParts => {
-  const h24 = Math.floor(((min % 1440) + 1440) % 1440 / 60);
-  const m = ((min % 60) + 60) % 60;
-  const mer: 'AM' | 'PM' = h24 >= 12 ? 'PM' : 'AM';
-  const h = h24 % 12 === 0 ? 12 : h24 % 12;
-  return { h, m, mer };
-};
-
-/** 12-hour picker parts -> minute-of-day. */
-const partsToMin = ({ h, m, mer }: TimeParts) => {
-  const h24 = mer === 'AM' ? (h === 12 ? 0 : h) : h === 12 ? 12 : h + 12;
-  return h24 * 60 + m;
-};
-
-/** "6:00 AM" style label for a minute-of-day value. */
-const minLabel = (min: number) => {
-  const h = Math.floor(min / 60) % 24;
-  const m = ((min % 60) + 60) % 60;
-  const d = new Date();
-  d.setHours(h, m, 0, 0);
-  return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-};
-/** "6:00 AM – 2:00 PM (+1 crosses midnight)" style label from minute-of-day pair. */
-const rangeLabel = (startMin: number, endMin: number) =>
-  `${minLabel(startMin)} – ${minLabel(endMin)}${endMin <= startMin ? ' +1' : ''}`;
-/** Same label for a stored shift definition. */
-const windowLabel = (def: ShiftDefinition) => rangeLabel(def.startMin, def.endMin);
-/** Same label for a picker-parts window (drafts, custom shift). */
-const partsLabel = (w: { start: TimeParts; end: TimeParts }) =>
-  rangeLabel(partsToMin(w.start), partsToMin(w.end));
-/** minute-of-day -> "HH:MM" for a native <input type="time">. */
-const toTimeInput = (min: number) =>
-  `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(((min % 60) + 60) % 60).padStart(2, '0')}`;
-/** "HH:MM" from a native <input type="time"> -> minute-of-day. */
-const fromTimeInput = (v: string) => {
-  const [h, m] = v.split(':').map((n) => Number.parseInt(n, 10));
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
-  return Math.min(1439, Math.max(0, h * 60 + m));
-};
-
-function durationLabel(from: number, to: number) {
-  const mins = Math.max(0, Math.round((to - from) / 60000));
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
-}
-
-/**
- * Planned-hours label for a saved session, e.g. "6:00 AM – 2:00 PM". Returns
- * null for legacy rows saved before the window was stamped, so the UI falls
- * back to the period name alone rather than inventing hours.
- */
-function shiftWindowLabel(s: RegisterShift) {
-  if (s.periodStartMin === undefined || s.periodEndMin === undefined) return null;
-  return rangeLabel(s.periodStartMin, s.periodEndMin);
-}
-
-// `nextShiftNumber`, `cashPortion`, `movementTotals`, `expectedCashOf` and the
-// sales roll-up are imported from `lib/shift-store` — the cashier screen has to
-// compute the exact same expected-cash figure, and a second copy here is how
-// the two drift apart.
-
-/**
- * Everything the Open Shift dialog collects.
- *
- * It carries the cashier's staff *id* (not just a typed name) plus the manager
- * who authorized an off-roster open, which is what lets the session be tied to
- * a real employee record, an attendance clock-in and an approval trail.
- */
-export interface OpenShiftDraft {
-  cashierId: string;
-  cashierName: string;
-  period: string;
-  openingFloat: number;
-  note: string;
-  /** Planned hours of the picked period, stamped onto the session. */
-  window?: { startMin: number; endMin: number };
-  windowId?: string;
-  approvedById?: string;
-  approvedByName?: string;
-  rosterOverride?: boolean;
-}
-
-/* ------------------------------------------------------------ UI atoms --- */
-
-export function StatusBadge({ status }: { status: ShiftStatus }) {
-  if (status === 'OPEN')
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-900">
-        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-        Open
-      </span>
-    );
-  if (status === 'CLOSED')
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-900">
-        <Unlock className="h-3 w-3" />
-        Closed
-      </span>
-    );
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground ring-1 ring-border">
-      <Lock className="h-3 w-3" />
-      Reconciled
-    </span>
-  );
-}
-
-export function VarianceBadge({ variance }: { variance: number | undefined }) {
-  if (variance === undefined) return <span className="text-muted-foreground">—</span>;
-  if (variance === 0)
-    return (
-      <span className="inline-flex items-center gap-1 text-[13px] font-semibold text-emerald-600 dark:text-emerald-400">
-        <CheckCircle2 className="h-3.5 w-3.5" />
-        Balanced
-      </span>
-    );
-  return (
-    <span
-      className={`inline-flex items-center gap-1 text-[13px] font-semibold tabular-nums ${
-        variance > 0 ? 'text-sky-600 dark:text-sky-400' : 'text-red-600 dark:text-red-400'
-      }`}
-    >
-      <AlertTriangle className="h-3.5 w-3.5" />
-      {variance > 0 ? 'Over ' : 'Short '}
-      {rs(variance)}
-    </span>
-  );
-}
-
-export function Modal({
-  title,
-  subtitle,
-  onClose,
-  children,
-  wide = false,
-  size = 'md',
-  icon,
-  footer,
-}: {
-  title: string;
-  subtitle?: string;
-  onClose: () => void;
-  children: React.ReactNode;
-  /** Match the product popup footprint (fixed 640×880 with a scrollable body). */
-  wide?: boolean;
-  /** Width of the standard (non-wide) dialog. Defaults to `md`. */
-  size?: 'md' | 'lg' | 'xl';
-  /** Icon shown in the dark header tile — product-popup styling. */
-  icon?: React.ReactNode;
-  /** Pinned action bar at the bottom, like the product popup footer. */
-  footer?: React.ReactNode;
-}) {
-  const sizeCls = size === 'xl' ? 'max-w-2xl' : size === 'lg' ? 'max-w-lg' : 'max-w-md';
-  // Keep the product-popup chrome, but cap the shell to the dynamic viewport so
-  // short screens scroll the body instead of clipping the footer.
-  if (wide) {
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
-        <button type="button" aria-label="Close dialog" onClick={onClose} className="absolute inset-0 bg-black/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/50" />
-        <div className="relative z-10 flex h-[640px] max-h-[calc(100dvh-2rem)] w-[880px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-ring [&_button:focus-visible]:ring-offset-2 [&_button:focus-visible]:ring-offset-background">
-          <div className="flex shrink-0 items-center justify-between bg-black px-4 py-4 sm:px-6">
-            <div className="flex min-w-0 items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
-                {icon ?? <Clock className="h-5 w-5 text-white" />}
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-[13px] font-bold text-white">{title}</h2>
-                {subtitle && <p className="mt-0.5 text-[11px] text-gray-300">{subtitle}</p>}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              className="ml-3 shrink-0 rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-
-          <FinanceScroll className="min-h-0 flex-1 px-4 py-5 sm:px-6">{children}</FinanceScroll>
-
-          {footer && (
-            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-border bg-muted/40 px-4 py-4 sm:px-6">
-              {footer}
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label={title}>
-      <div className={`flex max-h-[calc(100dvh-2rem)] w-full ${sizeCls} flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-ring [&_button:focus-visible]:ring-offset-2 [&_button:focus-visible]:ring-offset-background`}>
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border px-5 py-4">
-          <div className="min-w-0">
-            <h2 className="text-[13px] font-bold text-foreground">{title}</h2>
-            {subtitle && <p className="mt-0.5 text-[11px] text-muted-foreground">{subtitle}</p>}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close dialog"
-            className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <FinanceScroll className="min-h-0 flex-1 px-5 py-4">{children}</FinanceScroll>
-      </div>
-    </div>
-  );
-}
-
-export const inputCls =
-  'w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/15';
-export const labelCls = 'mb-1 block text-[11px] font-semibold text-muted-foreground';
-
-/* Money / time formatters shared with the unified Shifts tab. */
-export { rs as formatRs, rsSigned as formatRsSigned, timeOf as formatTime, durationLabel };
-
-/* ------------------------------------------------------------ main view --- */
+/* ---------------------------------- Root ---------------------------------- */
 
 export default function RegisterShifts() {
-  const orders = usePosOrders();
-  const shiftDefs = usePosShiftDefinitions();
-
-  // The ledger is read from the shared store, so a shift opened at the cashier
-  // terminal shows here (and vice versa) without a reload.
   const shifts = useRegisterShifts();
+  const orders = usePosOrders();
+  const defs = usePosShiftDefinitions();
+  const staff = useStaff();
   const session = useSession();
-  const [openDialog, setOpenDialog] = useState(false);
-  const [closeDialog, setCloseDialog] = useState(false);
-  const [movementDialog, setMovementDialog] = useState(false);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const { push } = useToast();
 
-  const current = shifts.find((s) => s.status === 'OPEN') ?? null;
+  const canManage = !session || canApprove(session.role);
 
-  // Header "Open Shift" button (admin shell) dispatches this event.
+  const [search, setSearch] = useState('');
+  const [view, setView] = useState<CashupView>('shifts');
+  const [viewOpen, setViewOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [varianceFilter, setVarianceFilter] = useState<VarianceFilter>('all');
+  const [varianceOpen, setVarianceOpen] = useState(false);
+
+  const [openModal, setOpenModal] = useState(false);
+  const [moveModal, setMoveModal] = useState<RegisterShift | null>(null);
+  const [closeModal, setCloseModal] = useState<RegisterShift | null>(null);
+  const [inspectShift, setInspectShift] = useState<RegisterShift | null>(null);
+
+  const activeShift = useMemo(() => shifts.find((s) => s.status === 'OPEN') ?? null, [shifts]);
+
+  // Listen to header actions from admin-panel
   useEffect(() => {
-    const handler = () => {
-      if (!current) setOpenDialog(true);
-      else setCloseDialog(true);
+    const onOpen = () => {
+      if (activeShift) {
+        setInspectShift(activeShift);
+      } else {
+        setOpenModal(true);
+      }
     };
-    window.addEventListener('pos:open-shift', handler);
-    return () => window.removeEventListener('pos:open-shift', handler);
-  }, [current]);
+    const onMove = () => {
+      if (activeShift) setMoveModal(activeShift);
+      else push('Open a register shift first to record a cash movement.');
+    };
+    const onClose = () => {
+      if (activeShift) setCloseModal(activeShift);
+      else push('No open shift to close.');
+    };
+    window.addEventListener('pos:cashup-open', onOpen as EventListener);
+    window.addEventListener('pos:cashup-movement', onMove as EventListener);
+    window.addEventListener('pos:cashup-close', onClose as EventListener);
+    return () => {
+      window.removeEventListener('pos:cashup-open', onOpen as EventListener);
+      window.removeEventListener('pos:cashup-movement', onMove as EventListener);
+      window.removeEventListener('pos:cashup-close', onClose as EventListener);
+    };
+  }, [activeShift, push]);
 
-  // Live sales for the open session, read from the shared POS order store.
-  // Matched on the `shiftId` stamped at checkout, with a time-window fallback
-  // for orders that predate stamping.
-  const liveSales = useMemo(
-    () => (current ? salesForShift(orders, current) : null),
-    [orders, current],
-  );
-  const liveExpected = current && liveSales
-    ? expectedCashOf(current.openingFloat, liveSales.cash, current.movements)
-    : 0;
-
-  const weekVariance = useMemo(
-    () =>
-      shifts
-        .filter((s) => s.status !== 'OPEN' && (s.closedAt ?? 0) >= Date.now() - 7 * DAY)
-        .reduce((sum, s) => sum + (s.variance ?? 0), 0),
-    [shifts],
-  );
-
-  const history = useMemo(
-    () => shifts.filter((s) => s.status !== 'OPEN').sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0)),
-    [shifts],
-  );
-
-  /* ------------------------------------------------------------ actions --- */
-
-  const openShift = (draft: OpenShiftDraft) => {
-    openShiftRecord({
-      period: draft.period,
-      periodStartMin: draft.window?.startMin,
-      periodEndMin: draft.window?.endMin,
-      openingFloat: draft.openingFloat,
-      note: draft.note,
-      cashierId: draft.cashierId,
-      cashierName: draft.cashierName,
-      approvedById: draft.approvedById,
-      approvedByName: draft.approvedByName,
-      rosterOverride: draft.rosterOverride,
-      windowId: draft.windowId,
+  const enriched = useMemo(() => {
+    return shifts.map((s) => {
+      const liveSales = s.status === 'OPEN' ? salesForShift(orders, s) : null;
+      const cashSales = s.status === 'OPEN' ? liveSales!.cash : (s.cashSales ?? 0);
+      const grossSales = s.status === 'OPEN' ? liveSales!.gross : (s.grossSales ?? 0);
+      const cardSales = s.status === 'OPEN' ? liveSales!.card : (s.cardSales ?? 0);
+      const onlineSales = s.status === 'OPEN' ? liveSales!.online : (s.onlineSales ?? 0);
+      const orderCount = s.status === 'OPEN' ? liveSales!.orderCount : (s.orderCount ?? 0);
+      const expected =
+        s.status === 'OPEN'
+          ? expectedCashOf(s.openingFloat, cashSales, s.movements)
+          : (s.expectedCash ?? expectedCashOf(s.openingFloat, cashSales, s.movements));
+      const counted = s.status === 'OPEN' ? null : (s.countedCash ?? 0);
+      const variance = s.status === 'OPEN' ? null : (s.variance ?? (counted! - expected));
+      return {
+        shift: s,
+        cashSales: round(cashSales),
+        grossSales: round(grossSales),
+        cardSales: round(cardSales),
+        onlineSales: round(onlineSales),
+        orderCount,
+        expected: round(expected),
+        counted: counted !== null ? round(counted) : null,
+        variance: variance !== null ? round(variance) : null,
+      };
     });
-    setOpenDialog(false);
-  };
+  }, [shifts, orders]);
 
-  const addMovement = (type: MovementType, amount: number, reason: string) => {
-    if (!current) return;
-    addMovementRecord(current.id, {
-      type,
-      amount,
-      reason,
-      byId: current.cashierId,
-      byName: current.cashierName ?? current.cashier,
-      approvedByName: session && canApprove(session.role) ? session.name : undefined,
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return enriched.filter(({ shift: s, variance }) => {
+      if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
+      if (varianceFilter === 'variance' && (variance === null || variance === 0)) return false;
+      if (varianceFilter === 'exact' && (variance === null || variance !== 0)) return false;
+      if (!q) return true;
+      return [s.number, s.cashierName ?? s.cashier, s.period, s.status].some((v) =>
+        String(v ?? '').toLowerCase().includes(q),
+      );
     });
-    setMovementDialog(false);
-  };
+  }, [enriched, statusFilter, varianceFilter, search]);
 
-  const closeShift = (
-    countedCash: number,
-    closeNote: string,
-    denominations?: DenominationCount,
-  ) => {
-    if (!current || !liveSales) return;
-    closeShiftRecord(current.id, liveSales, countedCash, closeNote, {
-      closedById: session?.staffId ?? current.cashierId,
-      denominations,
-      countedFromDenoms: denominations !== undefined,
+  const cashierSummary = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; shifts: number; closed: number; cashSales: number; expected: number; variance: number; discrepancyShifts: number }
+    >();
+    const q = search.trim().toLowerCase();
+    for (const r of enriched) {
+      const name = r.shift.cashierName ?? r.shift.cashier ?? 'Unknown';
+      const cur = map.get(name) ?? {
+        name,
+        shifts: 0,
+        closed: 0,
+        cashSales: 0,
+        expected: 0,
+        variance: 0,
+        discrepancyShifts: 0,
+      };
+      cur.shifts += 1;
+      cur.cashSales = round(cur.cashSales + r.cashSales);
+      cur.expected = round(cur.expected + r.expected);
+      if (r.variance !== null) {
+        cur.closed += 1;
+        cur.variance = round(cur.variance + r.variance);
+        if (r.variance !== 0) cur.discrepancyShifts += 1;
+      }
+      map.set(name, cur);
+    }
+    return [...map.values()]
+      .filter((c) => !q || c.name.toLowerCase().includes(q))
+      .sort((a, b) => Math.abs(b.variance) - Math.abs(a.variance) || b.shifts - a.shifts);
+  }, [enriched, search]);
+
+  useEffect(() => {
+    return registerExportProvider('register-cashup', () => {
+      if (view === 'cashiers') {
+        return {
+          filename: 'cashup-cashier-variance',
+          headers: ['Cashier', 'Shifts', 'Cash Sales', 'Expected Cash', 'Discrepancy Shifts', 'Cumulative Variance', 'Avg Variance'],
+          rows: cashierSummary.map((c) => [
+            c.name,
+            c.shifts,
+            c.cashSales,
+            c.expected,
+            c.discrepancyShifts,
+            c.variance,
+            c.closed > 0 ? round(c.variance / c.closed) : 0,
+          ]),
+        };
+      }
+      return {
+        filename: 'register-cashup-shifts',
+        headers: ['Shift #', 'Opened', 'Cashier', 'Window', 'Opening Float', 'Cash Sales', 'Card Sales', 'Online Sales', 'Expected', 'Counted', 'Variance', 'Status'],
+        rows: filtered.map((r) => [
+          r.shift.number,
+          new Date(r.shift.openedAt).toISOString().slice(0, 16).replace('T', ' '),
+          r.shift.cashierName ?? r.shift.cashier,
+          r.shift.period,
+          r.shift.openingFloat,
+          r.cashSales,
+          r.cardSales,
+          r.onlineSales,
+          r.expected,
+          r.counted ?? '',
+          r.variance ?? '',
+          STATUS_LABEL[r.shift.status],
+        ]),
+      };
     });
-    setCloseDialog(false);
-  };
+  }, [filtered, cashierSummary, view]);
 
-  // Reconciling locks the session for good, so it is attributed to the manager
-  // signed in on this terminal.
-  const reconcile = (id: string) => reconcileShift(id, session?.staffId, session?.name);
+  const kpis = useMemo(() => {
+    const activeRow = enriched.find((r) => r.shift.status === 'OPEN');
+    const totalGross = round(enriched.reduce((s, r) => s + r.grossSales, 0));
+    const totalExpected = activeRow
+      ? activeRow.expected
+      : round(enriched.reduce((s, r) => s + r.expected, 0));
+    const totalVariance = round(
+      enriched.reduce((s, r) => s + (r.variance ?? 0), 0),
+    );
+    const pendingRec = enriched.filter((r) => r.shift.status === 'CLOSED').length;
+    return { activeRow, totalGross, totalExpected, totalVariance, pendingRec };
+  }, [enriched]);
 
-  /* --------------------------------------------------------------- render --- */
+  const filteredTotals = useMemo(
+    () => ({
+      opening: round(filtered.reduce((s, r) => s + r.shift.openingFloat, 0)),
+      cashSales: round(filtered.reduce((s, r) => s + r.cashSales, 0)),
+      expected: round(filtered.reduce((s, r) => s + r.expected, 0)),
+      counted: round(filtered.reduce((s, r) => s + (r.counted ?? 0), 0)),
+      variance: round(filtered.reduce((s, r) => s + (r.variance ?? 0), 0)),
+    }),
+    [filtered],
+  );
+
+  // Keep inspected shift fresh after actions
+  const inspectedRow = useMemo(
+    () => (inspectShift ? enriched.find((r) => r.shift.id === inspectShift.id) ?? null : null),
+    [inspectShift, enriched],
+  );
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="xl:sticky xl:top-0 xl:z-20 xl:-mb-4 xl:bg-background xl:pb-4">
-      {/* KPI strip */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard
-          icon={Clock}
-          label="Register status"
-          value={current ? 'Shift open' : 'Register closed'}
-          hint={current ? `${current.number} · since ${timeOf(current.openedAt)}` : 'Open a shift to start selling'}
-          accent={current ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}
-        />
-        <KpiCard
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Register Status"
+          value={kpis.activeRow ? `Open · ${kpis.activeRow.shift.number}` : 'Closed'}
+          delta=""
+          positive={!!kpis.activeRow}
+          hint={
+            kpis.activeRow
+              ? `${kpis.activeRow.shift.cashierName ?? kpis.activeRow.shift.cashier} · ${kpis.activeRow.shift.period}`
+              : 'Click + Open Shift to start till'
+          }
           icon={Wallet}
-          label="Cash in drawer (expected)"
-          value={current ? rs(liveExpected) : '—'}
-          hint={current ? `Float ${rs(current.openingFloat)} + cash sales − drops` : 'No open session'}
         />
-        <KpiCard
-          icon={Receipt}
-          label="Shift sales so far"
-          value={current && liveSales ? rs(liveSales.gross) : '—'}
-          hint={current && liveSales ? `${liveSales.orderCount} paid orders` : 'No open session'}
+        <StatCard
+          label={kpis.activeRow ? 'Live Expected Cash' : 'Total Expected Cash'}
+          value={formatMoney(kpis.totalExpected)}
+          delta=""
+          positive
+          hint={kpis.activeRow ? 'Opening float + cash sales ± moves' : `${shifts.length} shifts recorded`}
+          icon={Banknote}
         />
-        <KpiCard
+        <StatCard
+          label="Register Gross Sales"
+          value={formatMoney(kpis.totalGross)}
+          delta=""
+          positive
+          hint={`${kpis.pendingRec} closed shift${kpis.pendingRec === 1 ? '' : 's'} awaiting reconcile`}
           icon={CircleDollarSign}
-          label="Variance — last 7 days"
-          value={rsSigned(weekVariance)}
-          hint={weekVariance === 0 ? 'Drawers balanced' : weekVariance > 0 ? 'Net over' : 'Net short'}
-          accent={weekVariance === 0 ? 'text-emerald-600 dark:text-emerald-400' : weekVariance > 0 ? 'text-sky-600 dark:text-sky-400' : 'text-red-600 dark:text-red-400'}
         />
-      </div>
+        <StatCard
+          label="Cumulative Variance"
+          value={`${kpis.totalVariance > 0 ? '+' : ''}${formatMoney(kpis.totalVariance)}`}
+          delta=""
+          positive={kpis.totalVariance === 0}
+          hint={kpis.totalVariance === 0 ? 'Drawer balanced' : 'Counted minus expected across closed shifts'}
+          icon={AlertTriangle}
+        />
       </div>
 
-      {/* Current session */}
-      {current && liveSales ? (
-        <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/40 px-4 py-4 sm:px-5">
-            <div className="flex min-w-0 items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-foreground text-background">
-                <Banknote className="h-5 w-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-[13px] font-semibold text-foreground">{current.number}</h2>
-                  <StatusBadge status="OPEN" />
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search shift #, cashier, or shift window..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+
+        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{view === 'cashiers' ? 'Cashier Variance' : 'Shift Ledger'}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-gray-400 transition-transform ${viewOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {(
+              [
+                { key: 'shifts', label: 'Shift Ledger' },
+                { key: 'cashiers', label: 'Cashier Variance' },
+              ] as const
+            ).map((v) => (
+              <button
+                key={v.key}
+                type="button"
+                onClick={() => {
+                  setView(v.key);
+                  setViewOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  view === v.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {v.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        {view === 'shifts' && (() => {
+          const activeCount = (statusFilter !== 'ALL' ? 1 : 0) + (varianceFilter !== 'all' ? 1 : 0);
+          return (
+            <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                    activeCount > 0
+                      ? 'border-gray-900 bg-gray-900 text-white hover:bg-neutral-800'
+                      : 'border-gray-200 bg-white text-gray-800 hover:border-gray-300'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>Filters</span>
+                  {activeCount > 0 && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white/20 px-1 text-[10px] font-semibold">
+                      {activeCount}
+                    </span>
+                  )}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                sideOffset={6}
+                className="z-[120] w-64 rounded-xl border border-gray-200 bg-white p-3.5 shadow-xl"
+              >
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-xs font-semibold text-gray-900">Filter Shifts</span>
+                  {activeCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStatusFilter('ALL');
+                        setVarianceFilter('all');
+                      }}
+                      className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
+                    >
+                      Clear all
+                    </button>
+                  )}
                 </div>
-                <p className="text-[11px] text-muted-foreground">
-                  {current.period}
-                  {shiftWindowLabel(current) ? ` (${shiftWindowLabel(current)})` : ''} · Cashier{' '}
-                  <span className="font-semibold text-foreground">{current.cashier}</span>
-                  {' · '}opened {timeOf(current.openedAt)} ({durationLabel(current.openedAt, Date.now())} ago)
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-gray-500">Shift Status</label>
+                    <select
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                      className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                    >
+                      {STATUS_OPTIONS.map((s) => (
+                        <option key={s.key} value={s.key}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-gray-500">Variance</label>
+                    <select
+                      value={varianceFilter}
+                      onChange={(e) => setVarianceFilter(e.target.value as VarianceFilter)}
+                      className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                    >
+                      {VARIANCE_OPTIONS.map((v) => (
+                        <option key={v.key} value={v.key}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </PopoverContent>
+            </Popover>
+          );
+        })()}
+      </div>
+
+      {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        {view === 'cashiers' ? (
+          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+            <table
+              data-erp-table="true"
+              className={`w-full border-collapse text-[12px]${cashierSummary.length === 0 ? ' h-full' : ''}`}
+              style={{ tableLayout: 'fixed', minWidth: CASHIER_TABLE_MIN_W }}
+            >
+              <ColGroup widths={CASHIER_COL_WIDTHS} />
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Cashier</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Shifts</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Cash Sales</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Expected Cash</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Over/Short Shifts</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Cumulative Variance</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Avg Variance</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {cashierSummary.length === 0 ? (
+                  <tr>
+                    <td colSpan={CASHIER_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No cashier variance data" />
+                    </td>
+                  </tr>
+                ) : (
+                  cashierSummary.map((c) => {
+                    const avg = c.closed > 0 ? round(c.variance / c.closed) : 0;
+                    return (
+                      <tr key={c.name} className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 align-middle font-semibold text-gray-900">{c.name}</td>
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">{c.shifts}</td>
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-gray-900">{formatMoney(c.cashSales)}</td>
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">{formatMoney(c.expected)}</td>
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                          {c.discrepancyShifts} / {c.closed}
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 align-middle font-semibold tabular-nums ${
+                            c.variance < 0 ? 'text-red-600' : c.variance > 0 ? 'text-emerald-700' : 'text-gray-600'
+                          }`}
+                        >
+                          {c.variance > 0 ? '+' : ''}
+                          {formatMoney(c.variance)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle tabular-nums text-gray-700">
+                          {avg > 0 ? '+' : ''}
+                          {formatMoney(avg)}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+        <>
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Shift</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Cashier</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Window</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Opening Float</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Cash Sales</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Expected</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Counted</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Variance</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No register shifts found" />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((r) => {
+                  const s = r.shift;
+                  return (
+                    <tr key={s.id} className="transition-colors hover:bg-gray-50">
+                      <td className="px-3 py-2.5 align-middle">
+                        <p className="font-mono text-[11px] font-semibold text-gray-900">{s.number}</p>
+                        <p className="text-[10px] leading-tight text-gray-400">{fmtDate(s.openedAt)}</p>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <p className="truncate font-semibold text-gray-900">{s.cashierName ?? s.cashier}</p>
+                        <p className="text-[10px] leading-tight text-gray-400">
+                          {fmtTime(s.openedAt)}
+                          {s.closedAt ? ` – ${fmtTime(s.closedAt)}` : ' – Live'}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span className="inline-flex items-center justify-center rounded-sm bg-gray-100 px-2.5 py-1 text-[11px] font-medium text-gray-700 ring-1 ring-inset ring-gray-500/15">
+                          {s.period}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                        {formatMoney(s.openingFloat)}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-900">
+                        {formatMoney(r.cashSales)}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-medium tabular-nums text-gray-900">
+                        {formatMoney(r.expected)}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                        {r.counted !== null ? formatMoney(r.counted) : '—'}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 align-middle font-semibold tabular-nums ${
+                          r.variance === null
+                            ? 'text-gray-400'
+                            : r.variance < 0
+                            ? 'text-red-600'
+                            : r.variance > 0
+                            ? 'text-emerald-700'
+                            : 'text-gray-600'
+                        }`}
+                      >
+                        {r.variance === null
+                          ? '—'
+                          : `${r.variance > 0 ? '+' : ''}${formatMoney(r.variance)}`}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span
+                          className={`inline-flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${STATUS_TONE[s.status]}`}
+                        >
+                          {STATUS_LABEL[s.status]}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-middle">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          {s.status === 'CLOSED' && canManage && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                reconcileShift(s.id, session?.staffId, session?.name ?? 'Manager');
+                                push(`Reconciled & locked shift ${s.number}`);
+                              }}
+                              title="Quick reconcile & lock shift"
+                              aria-label={`Reconcile shift ${s.number}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-emerald-700 transition-colors hover:bg-emerald-50"
+                            >
+                              <ShieldCheck className="h-4 w-4" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setInspectShift(s)}
+                            aria-label={`Inspect shift ${s.number}`}
+                            title="View Z-report & actions"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
+                          >
+                            <img src="/link.png" alt="Inspect" className="h-4 w-4 object-contain" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {filtered.length > 0 && (
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="text-gray-900">Total ({filtered.length})</td>
+                  <td />
+                  <td />
+                  <td className="text-gray-700">{formatMoney(filteredTotals.opening)}</td>
+                  <td className="text-gray-900">{formatMoney(filteredTotals.cashSales)}</td>
+                  <td className="text-gray-900">{formatMoney(filteredTotals.expected)}</td>
+                  <td className="text-gray-700">{formatMoney(filteredTotals.counted)}</td>
+                  <td
+                    className={
+                      filteredTotals.variance < 0
+                        ? 'text-red-600'
+                        : filteredTotals.variance > 0
+                        ? 'text-emerald-700'
+                        : 'text-gray-700'
+                    }
+                  >
+                    {filteredTotals.variance > 0 ? '+' : ''}
+                    {formatMoney(filteredTotals.variance)}
+                  </td>
+                  <td />
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+        </>
+        )}
+      </div>
+
+      {/* Open Shift Modal */}
+      {openModal && (
+        <OpenShiftModal
+          defs={defs.map((d) => d.name)}
+          staff={staff.filter((m) => m.status === 'active').map((m) => ({ id: m.id, name: fullName(m) }))}
+          defaultCashierId={session?.staffId ?? staff[0]?.id ?? 'admin'}
+          defaultCashierName={session?.name ?? (staff[0] ? fullName(staff[0]) : 'Manager')}
+          onClose={() => setOpenModal(false)}
+          onSubmit={(data) => {
+            openShift({
+              period: data.period,
+              openingFloat: data.openingFloat,
+              cashierId: data.cashierId,
+              cashierName: data.cashierName,
+              note: data.note,
+            });
+            push(`Opened register shift (${data.period})`);
+            setOpenModal(false);
+          }}
+        />
+      )}
+
+      {/* Cash Movement Modal */}
+      {moveModal && (
+        <CashMovementModal
+          shift={moveModal}
+          onClose={() => setMoveModal(null)}
+          onSubmit={(type, amount, reason) => {
+            addMovement(moveModal.id, {
+              type,
+              amount,
+              reason,
+              byId: session?.staffId,
+              byName: session?.name ?? 'Manager',
+            });
+            push(`Recorded ${type} of ${formatMoney(amount)}`);
+            setMoveModal(null);
+          }}
+        />
+      )}
+
+      {/* Close & Blind Count Modal */}
+      {closeModal && (
+        <CloseShiftModal
+          shift={closeModal}
+          sales={salesForShift(orders, closeModal)}
+          onClose={() => setCloseModal(null)}
+          onSubmit={(counted, note, denoms, usedDenoms) => {
+            const s = salesForShift(orders, closeModal);
+            closeShift(closeModal.id, s, counted, note, {
+              closedById: session?.staffId,
+              denominations: usedDenoms ? denoms : undefined,
+              countedFromDenoms: usedDenoms,
+            });
+            push(`Closed shift ${closeModal.number}`);
+            setCloseModal(null);
+          }}
+        />
+      )}
+
+      {/* Shift Z-Report & Reconcile Modal */}
+      {inspectedRow && (
+        <Modal
+          open={!!inspectedRow}
+          onClose={() => setInspectShift(null)}
+          title={`Z-Report · ${inspectedRow.shift.number}`}
+          subtitle={`${inspectedRow.shift.cashierName ?? inspectedRow.shift.cashier} · ${inspectedRow.shift.period} · ${STATUS_LABEL[inspectedRow.shift.status]}`}
+          maxWidth="max-w-xl"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setInspectShift(null)}>
+                Close
+              </Button>
+              {inspectedRow.shift.status === 'OPEN' && (
+                <>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      const s = inspectedRow.shift;
+                      setInspectShift(null);
+                      setMoveModal(s);
+                    }}
+                  >
+                    <ArrowDownToLine className="h-3.5 w-3.5" />
+                    Cash Movement
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      const s = inspectedRow.shift;
+                      setInspectShift(null);
+                      setCloseModal(s);
+                    }}
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    Close Shift
+                  </Button>
+                </>
+              )}
+              {inspectedRow.shift.status === 'CLOSED' && canManage && (
+                <Button
+                  onClick={() => {
+                    reconcileShift(inspectedRow.shift.id, session?.staffId, session?.name ?? 'Manager');
+                    push(`Reconciled & locked shift ${inspectedRow.shift.number}`);
+                  }}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Reconcile &amp; Lock
+                </Button>
+              )}
+            </>
+          }
+        >
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Expected Cash</p>
+                <p className="mt-1 text-base font-bold tabular-nums text-gray-900">
+                  {formatMoney(inspectedRow.expected)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Counted</p>
+                <p className="mt-1 text-base font-bold tabular-nums text-gray-900">
+                  {inspectedRow.counted !== null ? formatMoney(inspectedRow.counted) : 'Live'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Variance</p>
+                <p
+                  className={`mt-1 text-base font-bold tabular-nums ${
+                    inspectedRow.variance === null
+                      ? 'text-gray-400'
+                      : inspectedRow.variance < 0
+                      ? 'text-red-600'
+                      : inspectedRow.variance > 0
+                      ? 'text-emerald-700'
+                      : 'text-gray-900'
+                  }`}
+                >
+                  {inspectedRow.variance === null
+                    ? '—'
+                    : `${inspectedRow.variance > 0 ? '+' : ''}${formatMoney(inspectedRow.variance)}`}
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setMovementDialog(true)}
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-[13px] font-semibold text-foreground transition-colors hover:bg-muted"
-              >
-                <ArrowDownToLine className="h-4 w-4" />
-                Cash In / Out
-              </button>
-              <button
-                type="button"
-                onClick={() => setCloseDialog(true)}
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-foreground px-3.5 py-2 text-[13px] font-semibold text-background transition-colors hover:opacity-90"
-              >
-                <Lock className="h-4 w-4" />
-                Close Shift
-              </button>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-2 gap-px bg-border md:grid-cols-3 lg:grid-cols-6">
-            <SessionStat label="Opening float" value={rs(current.openingFloat)} />
-            <SessionStat label="Cash sales" value={rs(liveSales.cash)} />
-            <SessionStat label="Card sales" value={rs(liveSales.card)} />
-            <SessionStat label="Online / wallet" value={rs(liveSales.online)} />
-            <SessionStat
-              label="Drops / payouts"
-              value={rs(movementTotals(current.movements).drops + movementTotals(current.movements).payouts)}
-            />
-            <SessionStat label="Expected in drawer" value={rs(liveExpected)} bold />
-          </div>
+            {(() => {
+              const mv = movementTotals(inspectedRow.shift.movements);
+              return (
+                <div className="overflow-hidden rounded-lg border border-gray-200">
+                  <div className="divide-y divide-gray-100 text-[12px]">
+                    {[
+                      { label: 'Opening Float', val: formatMoney(inspectedRow.shift.openingFloat) },
+                      { label: `Cash Sales (${inspectedRow.orderCount} orders)`, val: formatMoney(inspectedRow.cashSales) },
+                      { label: 'Card Sales', val: formatMoney(inspectedRow.cardSales) },
+                      { label: 'Online Sales', val: formatMoney(inspectedRow.onlineSales) },
+                      { label: 'Cash Drops & Payouts', val: `−${formatMoney(mv.drops + mv.payouts)}` },
+                      { label: 'Cash Top-ups', val: `+${formatMoney(mv.cashIns)}` },
+                    ].map((row) => (
+                      <div key={row.label} className="flex items-center justify-between px-4 py-2">
+                        <span className="text-gray-500">{row.label}</span>
+                        <span className="font-semibold tabular-nums text-gray-900">{row.val}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
-          {current.movements.length > 0 && (
-            <div className="border-t border-border px-4 py-3 sm:px-5">
-              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                Cash movements this shift
-              </p>
-              <ul className="flex flex-col gap-1.5">
-                {current.movements.map((m) => (
-                  <li key={m.id} className="flex items-center gap-2 text-[13px]">
-                    {m.type === 'cash-in' ? (
-                      <ArrowDownToLine className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                    ) : (
-                      <ArrowUpFromLine className="h-3.5 w-3.5 shrink-0 text-red-400" />
-                    )}
-                    <span className={`font-semibold tabular-nums ${m.type === 'cash-in' ? 'text-emerald-600' : 'text-red-600'}`}>
-                      {m.type === 'cash-in' ? '+' : '-'}
-                      {rs(m.amount)}
-                    </span>
-                    <span className="min-w-0 flex-1 text-muted-foreground">
-                      {m.type === 'drop' ? 'Drop to safe' : m.type === 'payout' ? 'Payout' : 'Cash in'} · {m.reason}
-                    </span>
-                    <span className="ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground">{timeOf(m.at)}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="rounded-xl border border-dashed border-border bg-card">
-          <FinanceEmptyState
-            icon={Banknote}
-            title="Register is closed"
-            description="No shift is open on the POS. Open a shift with a starting float to begin taking orders."
-            action={
-              <button
-                type="button"
-                onClick={() => setOpenDialog(true)}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-foreground px-4 py-2.5 text-[13px] font-semibold text-background transition-colors hover:opacity-90"
-              >
-                <Unlock className="h-4 w-4" />
-                Open Shift
-              </button>
-            }
-          />
-        </div>
-      )}
-
-      {/* History */}
-      <FinanceTable
-        columns={[
-          { label: 'Shift', width: 120, align: 'left' },
-          { label: 'Cashier', width: 80, align: 'left' },
-          { label: 'When', width: 100, align: 'left' },
-          { label: 'Sales', width: 85, align: 'right' },
-          { label: 'Expected', width: 85, align: 'right' },
-          { label: 'Counted', width: 85, align: 'right' },
-          { label: 'Variance', width: 105, align: 'right' },
-          { label: 'Status', width: 100, align: 'left' },
-          { label: 'Actions', width: 120, align: 'right', srLabel: 'Actions' },
-        ]}
-        caption="Closed register shift history"
-        ariaLabel="Register shift history"
-        empty={history.length === 0}
-        className="h-full"
-      >
-        {history.length === 0 && (
-          <tr>
-            <td colSpan={9} className="px-5 py-10 text-center text-[11px] text-muted-foreground">
-              No closed shifts yet — the Z-report ledger will appear here.
-            </td>
-          </tr>
-        )}
-        {history.map((s) => (
-          <HistoryRow
-            key={s.id}
-            shift={s}
-            expanded={expandedId === s.id}
-            onToggle={() => setExpandedId((prev) => (prev === s.id ? null : s.id))}
-            onReconcile={() => reconcile(s.id)}
-          />
-        ))}
-      </FinanceTable>
-
-      {/* Dialogs */}
-      {openDialog && (
-        <OpenShiftDialog
-            defs={shiftDefs}
-            onCancel={() => setOpenDialog(false)}
-          onOpen={openShift}
-          onWindowChange={(id, which, update) =>
-            setShiftDefinitions((prev) =>
-              prev.map((d) => {
-                if (d.id !== id) return d;
-                const key = which === 'start' ? 'startMin' : 'endMin';
-                return { ...d, [key]: partsToMin(update(minToParts(d[key]))) };
-              }),
-            )
-          }
-        />
-      )}
-      {closeDialog && current && liveSales && (
-        <CloseShiftDialog
-          shift={current}
-          sales={liveSales}
-          expected={liveExpected}
-          onCancel={() => setCloseDialog(false)}
-          onClose={closeShift}
-        />
-      )}
-      {movementDialog && current && (
-        <MovementDialog
-          drawerExpected={liveExpected}
-          onCancel={() => setMovementDialog(false)}
-          onSave={addMovement}
-        />
-      )}
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------ sub-parts --- */
-
-function KpiCard({
-  icon: Icon,
-  label,
-  value,
-  hint,
-  accent,
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  value: string;
-  hint: string;
-  accent?: string;
-}) {
-  return (
-    <div className="flex min-h-[132px] flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-sm">
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">{label}</p>
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-          <Icon className="h-4 w-4" />
-        </span>
-      </div>
-      <p className={`text-[22px] font-bold leading-none tracking-tight tabular-nums ${accent ?? 'text-foreground'}`}>{value}</p>
-      <p className="text-[11px] leading-relaxed text-muted-foreground">{hint}</p>
-    </div>
-  );
-}
-
-function SessionStat({ label, value, bold }: { label: string; value: string; bold?: boolean }) {
-  return (
-    <div className="bg-card px-4 py-3.5 sm:px-5">
-      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
-      <p className={`mt-1 text-right tabular-nums ${bold ? 'text-base font-bold text-foreground' : 'text-sm font-semibold text-foreground'}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-
-function HistoryRow({
-  shift,
-  expanded,
-  onToggle,
-  onReconcile,
-}: {
-  shift: RegisterShift;
-  expanded: boolean;
-  onToggle: () => void;
-  onReconcile: () => void;
-}) {
-  const { drops, payouts, cashIns } = movementTotals(shift.movements);
-  // Planned hours of the period, as stamped when the drawer was opened. The
-  // "When" column beside it stays the actual open/close times, so a session run
-  // outside its window reads as a real difference instead of a wrong label.
-  const windowLabelText = shiftWindowLabel(shift);
-  return (
-    <>
-      <tr className={FINANCE_TABLE_ROW}>
-        <td className={FINANCE_TABLE_CELL}>
-          <p className="font-semibold text-foreground">{shift.number}</p>
-          <p className="text-[11px] text-muted-foreground">
-            {shift.period}
-            {windowLabelText && (
-              <span className="text-muted-foreground"> · {windowLabelText}</span>
+            {inspectedRow.shift.denominations && Object.values(inspectedRow.shift.denominations).some((v) => v > 0) && (
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                  Denomination Tally ({formatMoney(denominationTotal(inspectedRow.shift.denominations))})
+                </p>
+                <div className="grid grid-cols-2 gap-2 rounded-lg border border-gray-200 bg-gray-50/50 p-3 text-xs sm:grid-cols-4">
+                  {CASH_DENOMINATIONS.filter((d) => (inspectedRow.shift.denominations?.[d.key] ?? 0) > 0).map((d) => {
+                    const qty = inspectedRow.shift.denominations?.[d.key] ?? 0;
+                    return (
+                      <div key={d.key} className="flex items-center justify-between rounded-md border border-gray-200 bg-white px-2.5 py-1.5">
+                        <span className="text-gray-500">{d.label} × {qty}</span>
+                        <span className="font-semibold tabular-nums text-gray-900">{formatMoney(qty * d.value)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             )}
-          </p>
-        </td>
-        <td className={`${FINANCE_TABLE_CELL} text-foreground`}>{shift.cashier}</td>
-        <td className={FINANCE_TABLE_CELL}>
-          <p className="text-foreground">{dateOf(shift.openedAt)}</p>
-          <p className="text-[11px] tabular-nums text-muted-foreground">
-            {timeOf(shift.openedAt)} – {shift.closedAt ? timeOf(shift.closedAt) : '—'}
-          </p>
-        </td>
-        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>
-          {shift.grossSales !== undefined ? rs(shift.grossSales) : '—'}
-          <p className="text-[11px] text-muted-foreground">{shift.orderCount ?? 0} orders</p>
-        </td>
-        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>
-          {shift.expectedCash !== undefined ? rs(shift.expectedCash) : '—'}
-        </td>
-        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>
-          {shift.countedCash !== undefined ? rs(shift.countedCash) : '—'}
-        </td>
-        <td className={`${FINANCE_TABLE_CELL} text-right`}>
-          <VarianceBadge variance={shift.variance} />
-        </td>
-        <td className={FINANCE_TABLE_CELL}>
-          <StatusBadge status={shift.status} />
-        </td>
-        <td className={`${FINANCE_TABLE_CELL} text-right`}>
-          <div className="flex items-center justify-end gap-2">
-            {shift.status === 'CLOSED' && (
-              <button
-                type="button"
-                onClick={onReconcile}
-                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-semibold text-foreground transition-colors hover:bg-muted"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Reconcile
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onToggle}
-              aria-label={expanded ? 'Hide Z-report' : 'Show Z-report'}
-              className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-            </button>
-          </div>
-        </td>
-      </tr>
-      {expanded && (
-        <tr className={`${FINANCE_TABLE_ROW} bg-muted/40`}>
-          <td colSpan={9} className="px-5 py-4">
-            <div className="grid grid-cols-2 gap-x-8 gap-y-2 text-[13px] md:grid-cols-4">
-              <ZLine label="Opening float" value={rs(shift.openingFloat)} />
-              <ZLine label="Cash sales" value={rs(shift.cashSales ?? 0)} />
-              <ZLine label="Card sales" value={rs(shift.cardSales ?? 0)} />
-              <ZLine label="Online / wallet" value={rs(shift.onlineSales ?? 0)} />
-              <ZLine label="Cash in" value={rs(cashIns)} />
-              <ZLine label="Drops to safe" value={rs(drops)} />
-              <ZLine label="Payouts" value={rs(payouts)} />
-              <ZLine
-                label="Variance"
-                value={shift.variance !== undefined ? rsSigned(shift.variance) : '—'}
-                accent={
-                  (shift.variance ?? 0) === 0
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : (shift.variance ?? 0) > 0
-                      ? 'text-sky-600 dark:text-sky-400'
-                      : 'text-red-600 dark:text-red-400'
-                }
-              />
-            </div>
-            {shift.closeNote && (
-              <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800 ring-1 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-900">
-                <span className="font-bold">Close note: </span>
-                {shift.closeNote}
-              </p>
-            )}
-          </td>
-        </tr>
-      )}
-    </>
-  );
-}
 
-function ZLine({ label, value, accent }: { label: string; value: string; accent?: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-3 border-b border-dashed border-border pb-1">
-      <span className="text-muted-foreground">{label}</span>
-      <span className={`text-right font-semibold tabular-nums ${accent ?? 'text-foreground'}`}>{value}</span>
-    </div>
-  );
-}
-
-/* -------------------------------------------------------------- dialogs --- */
-
-/* ------------------------------------------------ shift-window manager --- */
-
-/**
- * Owner-editable list of shift windows. The three built-ins (morning/evening/
- * night) can be retuned to the venue's real hours, and any number of extra
- * "custom" windows can be added or removed. Every change writes straight to the
- * shared POS store (`setShiftDefinitions`), which persists and re-renders the
- * period picker in the Open Shift dialog — no separate save step.
- */
-function ShiftWindowsCard({ defs }: { defs: ShiftDefinition[] }) {
-  const activeId = detectShift(defs)?.id;
-
-  const patchDef = (id: string, patch: Partial<ShiftDefinition>) =>
-    setShiftDefinitions((prev) => prev.map((d) => (d.id === id ? { ...d, ...patch } : d)));
-
-  const addDef = () =>
-    setShiftDefinitions((prev) => [
-      ...prev,
-      {
-        id: `shift-custom-${Date.now()}`,
-        kind: 'custom',
-        name: `Custom ${prev.filter((d) => d.kind === 'custom').length + 1}`,
-        startMin: 9 * 60,
-        endMin: 17 * 60,
-      },
-    ]);
-
-  // Never let the venue delete its last window — the Open Shift picker needs at
-  // least one option to remain usable.
-  const removeDef = (id: string) =>
-    setShiftDefinitions((prev) => (prev.length > 1 ? prev.filter((d) => d.id !== id) : prev));
-
-  return (
-    <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5 sm:px-5">
-        <div className="flex items-center gap-2">
-          <SlidersHorizontal className="h-4 w-4 text-muted-foreground" />
-          <div>
-            <h2 className="text-[13px] font-semibold text-foreground">Shift windows</h2>
-            <p className="text-[11px] text-muted-foreground">
-              Set your own timings and add custom shifts — used to auto-pick the period when opening a shift.
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={addDef}
-          className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-[13px] font-semibold text-foreground transition-colors hover:bg-muted"
-        >
-          <Plus className="h-4 w-4" />
-          Add window
-        </button>
-      </div>
-
-      <ul className="divide-y divide-border">
-        {defs.map((d) => {
-          const isActive = d.id === activeId;
-          const crosses = d.endMin <= d.startMin;
-          return (
-            <li key={d.id} className="flex flex-wrap items-center gap-3 px-5 py-3">
-              <div className="flex min-w-[140px] flex-1 items-center gap-2">
-                <input
-                  aria-label="Shift name"
-                  className={`${inputCls} font-semibold`}
-                  value={d.name}
-                  onChange={(e) => patchDef(d.id, { name: e.target.value })}
-                  placeholder="Shift name"
-                />
-                {isActive && (
-                  <span className="shrink-0 rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-700">
-                    Now
-                  </span>
+            {(inspectedRow.shift.closeNote || inspectedRow.shift.reconciledByName) && (
+              <div className="rounded-lg border border-gray-200 bg-gray-50/70 px-3.5 py-2.5 text-xs text-gray-700 space-y-1">
+                {inspectedRow.shift.closeNote && (
+                  <p>
+                    <span className="font-semibold text-gray-900">Close Note:</span> {inspectedRow.shift.closeNote}
+                  </p>
+                )}
+                {inspectedRow.shift.reconciledByName && (
+                  <p className="text-gray-500">
+                    Reconciled &amp; locked by <span className="font-medium text-gray-900">{inspectedRow.shift.reconciledByName}</span>
+                    {inspectedRow.shift.reconciledAt ? ` on ${fmtDate(inspectedRow.shift.reconciledAt)} ${fmtTime(inspectedRow.shift.reconciledAt)}` : ''}
+                  </p>
                 )}
               </div>
+            )}
 
-              <div className="flex items-center gap-2">
-                <label className="flex flex-col">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Start</span>
-                  <input
-                    aria-label={`${d.name} start time`}
-                    type="time"
-                    className={`${inputCls} tabular-nums`}
-                    value={toTimeInput(d.startMin)}
-                    onChange={(e) => patchDef(d.id, { startMin: fromTimeInput(e.target.value) })}
-                  />
-                </label>
-                <label className="flex flex-col">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">End</span>
-                  <input
-                    aria-label={`${d.name} end time`}
-                    type="time"
-                    className={`${inputCls} tabular-nums`}
-                    value={toTimeInput(d.endMin)}
-                    onChange={(e) => patchDef(d.id, { endMin: fromTimeInput(e.target.value) })}
-                  />
-                </label>
+            {inspectedRow.shift.movements.length > 0 && (
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                  Drawer Movements ({inspectedRow.shift.movements.length})
+                </p>
+                <div className="divide-y divide-gray-100 rounded-lg border border-gray-200 text-[12px]">
+                  {inspectedRow.shift.movements.map((m) => (
+                    <div key={m.id} className="flex items-center justify-between px-3.5 py-2">
+                      <div>
+                        <span className="font-medium capitalize text-gray-900">{m.type}</span>
+                        <span className="ml-2 text-gray-500">{m.reason}</span>
+                      </div>
+                      <span className="font-semibold tabular-nums text-gray-900">{formatMoney(m.amount)}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
-
-              <div className="flex items-center gap-2">
-                {crosses && (
-                  <span className="rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">
-                    Crosses midnight
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => removeDef(d.id)}
-                  disabled={defs.length <= 1}
-                  aria-label={`Remove ${d.name}`}
-                  className="rounded-md p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-gray-400"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
 
-export function OpenShiftDialog({
+/* --------------------------------- Modals --------------------------------- */
+
+function OpenShiftModal({
   defs,
-  onCancel,
-  onOpen,
-  onWindowChange,
+  staff,
+  defaultCashierId,
+  defaultCashierName,
+  onClose,
+  onSubmit,
 }: {
-  defs: ShiftDefinition[];
-  onCancel: () => void;
-  onOpen: (draft: OpenShiftDraft) => void;
-  onWindowChange: (id: string, which: 'start' | 'end', update: (cur: TimeParts) => TimeParts) => void;
+  defs: string[];
+  staff: { id: string; name: string }[];
+  defaultCashierId: string;
+  defaultCashierName: string;
+  onClose: () => void;
+  onSubmit: (data: { period: string; openingFloat: number; cashierId: string; cashierName: string; note: string }) => void;
 }) {
-  // Cashier on duty is chosen from the real staff roster, not free text, so the
-  // shift is linked to an actual employee record.
-  const allStaff = useStaff();
-  const rosterShifts = useShifts();
-  const leave = useLeave();
-  const [cashier, setCashier] = useState('');
-  // No period is pre-armed: the picker starts with nothing selected and the
-  // selection is only set by enabling/choosing an option below.
-  const [period, setPeriod] = useState('');
-  const [float, setFloat] = useState('5000');
+  const periods = defs.length > 0 ? defs : ['Morning', 'Evening', 'Night'];
+  const [period, setPeriod] = useState(periods[0]);
+  const [openingFloat, setOpeningFloat] = useState('5000');
+  const [cashierId, setCashierId] = useState(defaultCashierId);
   const [note, setNote] = useState('');
-  // Extra session details captured at open time. They are folded into the note so
-  // the saved shift keeps a record without changing the shift data model.
-  const [supervisor, setSupervisor] = useState('');
-  // One-off custom period typed straight in the picker — separate from the saved
-  // shift windows, it only names the shift for this session.
-  const [customMode, setCustomMode] = useState(false);
-  // Which options this register may open. This is an explicit allow-list held in
-  // the shared POS store: every shift starts DISABLED and stays that way until
-  // someone switches it on, so the dialog never silently arms a period nobody
-  // picked (and a newly added shift window is off too, not auto-enabled).
-  // Persisting it means a shift enabled once stays enabled after a reload.
-  const enablement = usePosShiftEnablement();
-  const isEnabled = (id: string) => enablement.ids.includes(id);
-  const customEnabled = enablement.own;
-  const toggleShift = (id: string) => {
-    const turningOff = isEnabled(id);
-    setShiftEnablement((prev) => ({
-      ...prev,
-      ids: turningOff ? prev.ids.filter((x) => x !== id) : [...prev.ids, id],
-    }));
-    const def = defs.find((d) => d.id === id);
-    if (!def) return;
-    if (turningOff) {
-      // Disabling the picked shift clears the selection rather than jumping to
-      // another period — nothing is chosen on the operator's behalf.
-      if (def.name === period) setPeriod('');
-    } else if (!customMode && period === '') {
-      // Enabling the only armed option selects it, so a single switch is enough.
-      setPeriod(def.name);
-    }
-  };
-  // Window for the one-off custom shift. Like the built-in shifts it lives in the
-  // shared POS store, so a saved retune survives closing this dialog instead of
-  // snapping back to the previous hours.
-  const savedOwn = usePosOwnShiftWindow();
-  const customTime = useMemo(
-    () => ({ start: minToParts(savedOwn.startMin), end: minToParts(savedOwn.endMin) }),
-    [savedOwn],
-  );
-  // Staged own-shift edits, mirroring draftWindows for the built-in shifts: the
-  // picker writes here first and customTime is only rewritten on Save.
-  const [customDraft, setCustomDraft] = useState<{ start: TimeParts; end: TimeParts } | null>(
-    null,
-  );
-  // Pending window edits per shift id. Picker changes land here first so a saved
-  // shift is only rewritten when the cashier presses that shift's Save button.
-  const [draftWindows, setDraftWindows] = useState<
-    Record<string, { start: TimeParts; end: TimeParts }>
-  >({});
-  const savedParts = (d: ShiftDefinition) => ({
-    start: minToParts(d.startMin),
-    end: minToParts(d.endMin),
-  });
-  /** True once a shift's staged window differs from what is stored. */
-  const isDirty = (d: ShiftDefinition) => {
-    const draft = draftWindows[d.id];
-    return (
-      !!draft && (partsToMin(draft.start) !== d.startMin || partsToMin(draft.end) !== d.endMin)
-    );
-  };
-  /** Commit a shift's staged window, then drop the draft. */
-  const saveWindow = (d: ShiftDefinition) => {
-    const draft = draftWindows[d.id];
-    if (!draft) return;
-    onWindowChange(d.id, 'start', () => draft.start);
-    onWindowChange(d.id, 'end', () => draft.end);
-    setDraftWindows(({ [d.id]: _saved, ...rest }) => rest);
-  };
-  /** True once the own-shift staged window differs from the applied one. */
-  const customDirty =
-    !!customDraft &&
-    (partsToMin(customDraft.start) !== partsToMin(customTime.start) ||
-      partsToMin(customDraft.end) !== partsToMin(customTime.end));
-  /** Commit the own-shift staged window to the store, mirroring saveWindow. */
-  const saveCustom = () => {
-    if (!customDraft) return;
-    setOwnShiftWindow({
-      startMin: partsToMin(customDraft.start),
-      endMin: partsToMin(customDraft.end),
-    });
-    setCustomDraft(null);
-  };
+  const [err, setErr] = useState<string | null>(null);
 
-  const floatNum = Number(float);
-  const floatValid = float.trim() !== '' && Number.isFinite(floatNum) && floatNum >= 0;
-  // The one-off shift is always recorded as "Own shift" with whatever start/end
-  // the cashier set on the picker — no separate name to type.
-  const customLabel = 'Own shift';
-  const effectivePeriod = customMode ? customLabel : period;
-
-  // Which shift the Start/End picker currently edits: the custom option, or the
-  // shift selected above. Real shifts show and edit their own saved window.
-  const selectedDef = defs.find((d) => d.name === period);
-
-  /**
-   * Hours recorded on the session. It reads the window exactly as the picked
-   * card renders it (staged draft first, then the stored value), so "Own shift"
-   * keeps its ad-hoc hours and a built-in period keeps the hours that were on
-   * screen when the drawer was opened.
-   */
-  const effectiveWindow = (): { startMin: number; endMin: number } | undefined => {
-    const parts = customMode
-      ? (customDraft ?? customTime)
-      : selectedDef
-        ? (draftWindows[selectedDef.id] ?? {
-            start: minToParts(selectedDef.startMin),
-            end: minToParts(selectedDef.endMin),
-          })
-        : null;
-    if (!parts) return undefined;
-    return { startMin: partsToMin(parts.start), endMin: partsToMin(parts.end) };
-  };
-
-  // The picker always follows the shift card selected above: pick a card to load
-  // its window, retune it, then use that card's own Save to commit the hours.
-  const editingDef = customMode ? null : (selectedDef ?? null);
-
-  // Cashier roster split by shift linkage: employees assigned to the selected
-  // shift window surface first (the shift↔employee wiring), everyone else who is
-  // active follows. Only active staff can be put on the drawer.
-  const activeStaff = useMemo(
-    () => allStaff.filter((s) => s.status === 'active'),
-    [allStaff],
-  );
-  const assignedToShift = useMemo(
-    // Membership is a list (an employee can hold Morning + Night), so match on
-    // the full assignment rather than the legacy single `shiftId`.
-    () => (customMode || !selectedDef ? [] : activeStaff.filter((s) => staffInShift(s, selectedDef.id))),
-    [activeStaff, customMode, selectedDef],
-  );
-  const assignedIds = new Set(assignedToShift.map((s) => s.id));
-  const otherStaff = activeStaff.filter((s) => !assignedIds.has(s.id));
-  const roleLabelFor = (s: StaffMember) => ROLE_META[s.role]?.label ?? s.role;
-
-  /* ---- roster / leave gate -------------------------------------------- */
-  // Who is actually rostered on the floor today, and who is on approved leave.
-  // A drawer handed to someone who isn't scheduled (or is on leave) is the
-  // classic hole in cash control, so it is allowed but never silent: it needs a
-  // manager on record and the session is flagged as an override.
-  const today = new Date();
-  const todayKey = today.toLocaleDateString('en-US', { weekday: 'short' });
-  const todayIso = today.toISOString().slice(0, 10);
-  const rosteredToday = useMemo(
-    () => new Set(rosterShifts.filter((sh) => sh.day === todayKey && sh.active !== false).map((sh) => sh.staffId)),
-    [rosterShifts, todayKey],
-  );
-  const picked = activeStaff.find((s) => s.id === cashier) ?? null;
-  const pickedOnLeave = picked ? isOnPaidLeave(picked, todayIso, leave) : false;
-  const pickedRostered = picked ? rosteredToday.has(picked.id) : false;
-  const needsApproval = !!picked && (pickedOnLeave || !pickedRostered);
-  const approvers = useMemo(
-    () => activeStaff.filter((s) => canApprove(s.role)),
-    [activeStaff],
-  );
-  const [approverId, setApproverId] = useState('');
-  const approver = approvers.find((s) => s.id === approverId) ?? null;
-  const activeTime: { start: TimeParts; end: TimeParts } = editingDef
-    ? (draftWindows[editingDef.id] ?? savedParts(editingDef))
-    : (customDraft ?? customTime);
-  // Picker edits go to the own-shift window, or to the targeted shift's draft so
-  // its card previews the change until Save commits it to the shared store.
-  // `update` receives the field's current value, so rapid clicks never read a
-  // stale render and each step lands on top of the previous one.
-  const patchTime = (which: 'start' | 'end', update: (cur: TimeParts) => TimeParts) => {
-    if (!editingDef) {
-      setCustomDraft((prev) => {
-        const cur = prev ?? customTime;
-        return { ...cur, [which]: update(cur[which]) };
-      });
+  const handleSave = () => {
+    const val = Number(openingFloat);
+    if (!Number.isFinite(val) || val < 0) {
+      setErr('Enter a valid opening float.');
       return;
     }
-    setDraftWindows((prev) => {
-      const cur = prev[editingDef.id] ?? savedParts(editingDef);
-      return { ...prev, [editingDef.id]: { ...cur, [which]: update(cur[which]) } };
+    const person = staff.find((s) => s.id === cashierId);
+    onSubmit({
+      period,
+      openingFloat: round(val),
+      cashierId,
+      cashierName: person?.name ?? defaultCashierName,
+      note: note.trim(),
     });
   };
-  const stepHour = (d: 1 | -1) => (cur: TimeParts) => ({
-    ...cur,
-    h: d === 1 ? (cur.h % 12) + 1 : cur.h === 1 ? 12 : cur.h - 1,
-  });
-  const stepMin = (d: 1 | -1) => (cur: TimeParts) => ({
-    ...cur,
-    m: d === 1 ? (cur.m + 5) % 60 : cur.m === 0 ? 55 : cur.m - 5,
-  });
-  // A shift can only be opened once its option has actually been enabled, so
-  // "nothing enabled" blocks the Open button instead of falling back to a
-  // period the operator never turned on.
-  const periodEnabled = customMode
-    ? customEnabled
-    : period.length > 0 && defs.some((d) => d.name === period && isEnabled(d.id));
-  // An off-roster or on-leave cashier cannot be put on the drawer until a
-  // manager is named — the warning is not dismissible by ignoring it.
-  const valid = !!picked && floatValid && periodEnabled && (!needsApproval || !!approver);
-
-  // Fold the extra open-time details into the note so nothing is lost on save.
-  const composedNote = () =>
-    [
-      note.trim(),
-      needsApproval
-        ? `${pickedOnLeave ? 'On-leave' : 'Off-roster'} open approved by ${approver ? fullName(approver) : ''}`
-        : '',
-    ]
-      .filter(Boolean)
-      .join(' • ');
 
   return (
     <Modal
-      title="Open Shift"
-      subtitle="Start a new cash session on the POS register."
-      onClose={onCancel}
-      wide
-      icon={<Clock className="h-5 w-5 text-white" />}
+      open
+      onClose={onClose}
+      title="Open Register Shift"
+      subtitle="Start a new till session with an opening cash float"
+      maxWidth="max-w-md"
       footer={
         <>
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-100"
-          >
+          <Button variant="secondary" onClick={onClose}>
             Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!valid}
-            onClick={() =>
-              valid &&
-              picked &&
-              onOpen({
-                cashierId: picked.id,
-                cashierName: fullName(picked),
-                period: effectivePeriod,
-                openingFloat: floatNum,
-                note: composedNote(),
-                window: effectiveWindow(),
-                windowId: customMode ? undefined : selectedDef?.id,
-                approvedById: needsApproval ? approver?.id : undefined,
-                approvedByName: needsApproval && approver ? fullName(approver) : undefined,
-                rosterOverride: needsApproval,
-              })
-            }
-            className="rounded-lg bg-black px-5 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-gray-800 hover:shadow-md active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:shadow-sm"
-          >
-            Open Shift
-          </button>
+          </Button>
+          <Button onClick={handleSave}>Open Shift</Button>
         </>
       }
     >
-      <div className="flex min-h-full flex-col gap-4">
-        {/* Who is on the drawer. Single POS — no terminal selection. */}
+      <div className="space-y-3.5">
         <div>
-          <label htmlFor="rs-cashier" className={labelCls}>
-            Cashier on duty <span className="text-red-500">*</span>
-          </label>
-          {activeStaff.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-gray-300 px-3 py-2 text-xs text-gray-400">
-              No active employees — add or reactivate staff in the Staff module first.
-            </p>
-          ) : (
-            <select
-              id="rs-cashier"
-              className={`${inputCls} appearance-none bg-white`}
-              value={cashier}
-              onChange={(e) => setCashier(e.target.value)}
-              autoFocus
-            >
-              <option value="" disabled>
-                Select an employee…
+          <FieldLabel>Shift Window</FieldLabel>
+          <Select value={period} onChange={(e) => setPeriod(e.target.value)}>
+            {periods.map((p) => (
+              <option key={p} value={p}>
+                {p}
               </option>
-              {assignedToShift.length > 0 && (
-                <optgroup label={`Assigned to ${period}`}>
-                  {assignedToShift.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {fullName(s)} — {roleLabelFor(s)}
-                      {rosteredToday.has(s.id) ? '' : ' · not on today’s roster'}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label={assignedToShift.length > 0 ? 'Other active staff' : 'Active staff'}>
-                {otherStaff.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {fullName(s)} — {roleLabelFor(s)}
-                    {rosteredToday.has(s.id) ? '' : ' · not on today’s roster'}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
-          )}
-
-          {/* Warn-and-approve, not block: the venue still has to be able to put
-              someone on the drawer when a rostered cashier doesn't show up. */}
-          {needsApproval && picked && (
-            <div className="mt-2 flex flex-col gap-2 rounded-lg bg-amber-50 px-3 py-2.5 ring-1 ring-amber-200">
-              <p className="flex items-start gap-1.5 text-[12px] font-semibold text-amber-800">
-                <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" />
-                {pickedOnLeave
-                  ? `${fullName(picked)} is on approved leave today.`
-                  : `${fullName(picked)} is not on today’s roster.`}{' '}
-                A manager must authorize this open.
-              </p>
-              <div>
-                <label htmlFor="rs-approver" className={labelCls}>
-                  Authorized by <span className="text-red-500">*</span>
-                </label>
-                {approvers.length === 0 ? (
-                  <p className="text-[11px] font-semibold text-red-600">
-                    No manager or owner on staff to authorize this — pick a rostered cashier instead.
-                  </p>
-                ) : (
-                  <select
-                    id="rs-approver"
-                    className={`${inputCls} appearance-none bg-white`}
-                    value={approverId}
-                    onChange={(e) => setApproverId(e.target.value)}
-                  >
-                    <option value="" disabled>
-                      Select a manager…
-                    </option>
-                    {approvers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {fullName(s)} — {roleLabelFor(s)}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="rounded-xl bg-gray-50/40">
-          <span className={labelCls}>Shift period</span>
-          {defs.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-gray-300 px-3 py-2 text-xs text-gray-400">
-              No shift windows configured — add one under “Shift windows” below.
-            </p>
-          ) : (
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              {defs.map((d) => {
-                const enabled = isEnabled(d.id);
-                const selected = !customMode && period === d.name && enabled;
-                return (
-                  <div
-                    key={d.id}
-                    className={`flex flex-col overflow-hidden rounded-xl border bg-white transition-all ${
-                      selected
-                        ? 'border-gray-900 shadow-sm ring-1 ring-gray-900'
-                        : 'border-gray-200 hover:border-gray-300 hover:shadow-sm'
-                    } ${!enabled ? 'opacity-40 hover:border-gray-200 hover:shadow-none' : ''}`}
-                  >
-                    {/* Header carries the selected background so the Save control
-                        beside the select button blends into the same surface. */}
-                    <div
-                      className={`flex w-full items-start transition-colors ${
-                        selected ? 'bg-black' : 'bg-white'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        disabled={!enabled}
-                        onClick={() => {
-                          setCustomMode(false);
-                          setPeriod(d.name);
-                        }}
-                        className={`flex min-w-0 flex-1 flex-col items-start gap-0.5 px-3 py-2.5 text-left ${
-                          selected ? 'text-white' : 'text-gray-700'
-                        } ${!enabled ? 'cursor-not-allowed' : ''}`}
-                      >
-                        <span className="w-full truncate text-sm font-semibold">{d.name}</span>
-                        <span
-                          className={`text-[10px] tabular-nums ${selected ? 'text-white/70' : 'text-gray-400'}`}
-                        >
-                          {partsLabel(draftWindows[d.id] ?? savedParts(d))}
-                        </span>
-                      </button>
-                      {/* Always mounted so it can fade in with unsaved picker
-                          edits and fade back out once the shift is saved. */}
-                      <button
-                        type="button"
-                        onClick={() => saveWindow(d)}
-                        aria-label={`Save ${d.name} shift window`}
-                        aria-hidden={!isDirty(d)}
-                        tabIndex={isDirty(d) ? 0 : -1}
-                        className={`mr-2 mt-2 flex shrink-0 items-center justify-center rounded-md p-1.5 transition-opacity duration-300 ${
-                          isDirty(d) ? 'opacity-100' : 'pointer-events-none opacity-0'
-                        } ${
-                          selected
-                            ? 'bg-white/20 text-white hover:bg-white/30'
-                            : 'bg-gray-900 text-white hover:bg-gray-700'
-                        }`}
-                      >
-                        <Save className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-
-                    {/* Label left, enable/disable toggle right — one per shift. */}
-                    <div className="mt-auto flex items-center justify-between gap-2 border-t border-gray-200 bg-gray-50/60 px-3 py-1.5">
-                      <span className="flex items-center gap-1.5">
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors ${
-                            enabled ? 'bg-emerald-500' : 'bg-gray-300'
-                          }`}
-                        />
-                        <span
-                          className={`text-[10px] font-semibold uppercase tracking-wider transition-colors ${
-                            enabled ? 'text-gray-600' : 'text-gray-400'
-                          }`}
-                        >
-                          {enabled ? 'Enabled' : 'Disabled'}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={enabled}
-                          aria-label={`${enabled ? 'Disable' : 'Enable'} ${d.name} shift`}
-                          onClick={() => toggleShift(d.id)}
-                          className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
-                            enabled ? 'bg-black' : 'bg-gray-300'
-                          }`}
-                      >
-                        <span
-                          className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
-                            enabled ? 'translate-x-3.5' : 'translate-x-0.5'
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-
-              {/* One-off custom shift name, entered inline for this session only. */}
-              <div
-                className={`flex flex-col overflow-hidden rounded-xl border border-dashed bg-white transition-all ${
-                  customMode
-                    ? 'border-gray-900 shadow-sm ring-1 ring-gray-900'
-                    : 'border-gray-300 hover:border-gray-400 hover:shadow-sm'
-                } ${!customEnabled ? 'opacity-40 hover:border-gray-300 hover:shadow-none' : ''}`}
-              >
-                {/* Header carries the active background so the Save control
-                    beside the select button blends into the same surface. */}
-                <div
-                  className={`flex w-full items-start transition-colors ${
-                    customMode ? 'bg-black' : 'bg-white'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    disabled={!customEnabled}
-                    onClick={() => setCustomMode(true)}
-                    className={`flex min-w-0 flex-1 flex-col items-start gap-0.5 px-3 py-2.5 text-left transition-colors ${
-                      customMode ? 'bg-black text-white' : 'bg-white text-gray-700'
-                    } ${!customEnabled ? 'cursor-not-allowed' : ''}`}
-                  >
-                    <span className="flex w-full items-center gap-1 text-sm font-semibold">
-                      <Plus className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{customLabel}</span>
-                    </span>
-                    <span
-                      className={`text-[10px] tabular-nums ${customMode ? 'text-white/70' : 'text-gray-400'}`}
-                    >
-                      {partsLabel(customDraft ?? customTime)}
-                    </span>
-                  </button>
-                  {/* Fades in with unsaved own-shift edits, fades out once applied. */}
-                  <button
-                    type="button"
-                    onClick={saveCustom}
-                    aria-label="Save own shift window"
-                    aria-hidden={!customDirty}
-                    tabIndex={customDirty ? 0 : -1}
-                    className={`mr-2 mt-2 flex shrink-0 items-center justify-center rounded-md p-1.5 transition-opacity duration-300 ${
-                      customDirty ? 'opacity-100' : 'pointer-events-none opacity-0'
-                    } ${
-                      customMode
-                        ? 'bg-white/20 text-white hover:bg-white/30'
-                        : 'bg-gray-900 text-white hover:bg-gray-700'
-                    }`}
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                {/* Label left, enable/disable toggle right — matches the shift buttons. */}
-                <div className="mt-auto flex items-center justify-between gap-2 border-t border-dashed border-gray-300 bg-gray-50/60 px-3 py-1.5">
-                  <span className="flex items-center gap-1.5">
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors ${
-                        customEnabled ? 'bg-emerald-500' : 'bg-gray-300'
-                      }`}
-                    />
-                    <span
-                      className={`text-[10px] font-semibold uppercase tracking-wider transition-colors ${
-                        customEnabled ? 'text-gray-600' : 'text-gray-400'
-                      }`}
-                    >
-                      {customEnabled ? 'Enabled' : 'Disabled'}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={customEnabled}
-                      aria-label={`${customEnabled ? 'Disable' : 'Enable'} own shift`}
-                      onClick={() => {
-                        // Turning it off also drops out of custom entry mode so the
-                        // dialog isn't left sitting on a disabled option.
-                        if (customEnabled) setCustomMode(false);
-                        setShiftEnablement((prev) => ({ ...prev, own: !prev.own }));
-                      }}
-                      className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
-                        customEnabled ? 'bg-black' : 'bg-gray-300'
-                      }`}
-                  >
-                    <span
-                      className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
-                        customEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Window start / end — hour + minute steppers with an AM/PM toggle.
-              The picker edits whichever shift card is selected above; that card's
-              own Save commits the window to the shared shift definitions. */}
-          <div className="mt-3 grid grid-cols-2 gap-2.5">
-            {([
-              {
-                label: 'Start',
-                which: 'start' as const,
-                hour: activeTime.start.h,
-                min: activeTime.start.m,
-                meridiem: activeTime.start.mer,
-              },
-              {
-                label: 'End',
-                which: 'end' as const,
-                hour: activeTime.end.h,
-                min: activeTime.end.m,
-                meridiem: activeTime.end.mer,
-              },
-            ]).map((f) => (
-              <div key={f.label} className="flex flex-col gap-1">
-                <span className="text-[11px] font-semibold text-gray-700">{f.label}</span>
-                <div className="flex h-[38px] items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2">
-                  {/* Hour stepper (1–12) */}
-                  <div className="flex items-center gap-0.5">
-                    <span className="w-6 text-center text-sm font-normal tabular-nums text-gray-900">
-                      {String(f.hour).padStart(2, '0')}
-                    </span>
-                    <div className="flex flex-col">
-                      <button
-                        type="button"
-                        aria-label={`Increase window ${f.label.toLowerCase()} hour`}
-                        onClick={() => patchTime(f.which, stepHour(1))}
-                        className="text-gray-400 transition-colors hover:text-gray-900"
-                      >
-                        <ChevronUp className="h-2.5 w-2.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Decrease window ${f.label.toLowerCase()} hour`}
-                        onClick={() => patchTime(f.which, stepHour(-1))}
-                        className="text-gray-400 transition-colors hover:text-gray-900"
-                      >
-                        <ChevronDown className="h-2.5 w-2.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <span className="text-sm font-normal text-gray-300">:</span>
-
-                  {/* Minute stepper (0–55, 5-min steps) */}
-                  <div className="flex items-center gap-0.5">
-                    <span className="w-6 text-center text-sm font-normal tabular-nums text-gray-900">
-                      {String(f.min).padStart(2, '0')}
-                    </span>
-                    <div className="flex flex-col">
-                      <button
-                        type="button"
-                        aria-label={`Increase window ${f.label.toLowerCase()} minute`}
-                        onClick={() => patchTime(f.which, stepMin(1))}
-                        className="text-gray-400 transition-colors hover:text-gray-900"
-                      >
-                        <ChevronUp className="h-2.5 w-2.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Decrease window ${f.label.toLowerCase()} minute`}
-                        onClick={() => patchTime(f.which, stepMin(-1))}
-                        className="text-gray-400 transition-colors hover:text-gray-900"
-                      >
-                        <ChevronDown className="h-2.5 w-2.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* AM / PM toggle */}
-                  <div className="ml-auto flex items-center gap-0.5 rounded-md bg-gray-100 p-0.5">
-                    {(['AM', 'PM'] as const).map((mer) => (
-                      <button
-                        key={mer}
-                        type="button"
-                        onClick={() => patchTime(f.which, (cur) => ({ ...cur, mer }))}
-                        className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
-                          f.meridiem === mer ? 'bg-black text-white' : 'text-gray-400 hover:text-gray-700'
-                        }`}
-                      >
-                        {mer}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
             ))}
-          </div>
-
+          </Select>
         </div>
-
-        {/* Float and note sit side by side so the whole form fits the dialog height. */}
-        <div className="grid grid-cols-2 gap-3">
+        {staff.length > 0 && (
           <div>
-            <label htmlFor="rs-float" className={labelCls}>
-              Opening float (cash in drawer) <span className="text-red-500">*</span>
-            </label>
-            <div className="relative">
-              <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm font-semibold text-gray-400">
-                Rs
-              </span>
-              <input
-                id="rs-float"
-                className={`${inputCls} pl-9 tabular-nums`}
-                inputMode="numeric"
-                value={float}
-                onChange={(e) => setFloat(e.target.value.replace(/[^\d.]/g, ''))}
-              />
-            </div>
-            {!floatValid && float.trim() !== '' && (
-              <p className="mt-1 text-[11px] font-semibold text-red-600">Enter a valid amount of 0 or more.</p>
-            )}
+            <FieldLabel>Cashier</FieldLabel>
+            <Select value={cashierId} onChange={(e) => setCashierId(e.target.value)}>
+              {staff.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </Select>
           </div>
-
-          <div>
-            <span className={labelCls}>Roster check</span>
-            <p
-              className={`rounded-lg px-3 py-2 text-xs font-semibold ring-1 ${
-                !picked
-                  ? 'bg-gray-50 text-gray-400 ring-gray-200'
-                  : needsApproval
-                    ? 'bg-amber-50 text-amber-800 ring-amber-200'
-                    : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-              }`}
-            >
-              {!picked
-                ? 'Pick a cashier to check the roster.'
-                : needsApproval
-                  ? approver
-                    ? `Override authorized by ${fullName(approver)}.`
-                    : 'Manager approval required above.'
-                  : `Rostered on ${todayKey} — no approval needed.`}
-            </p>
-          </div>
-        </div>
-
-        {/* Note grows to fill the space the opening checklist used to occupy. */}
-        <div className="flex min-h-0 flex-1 flex-col">
-          <label htmlFor="rs-note" className={labelCls}>
-            Note (optional)
-          </label>
-          <textarea
-            id="rs-note"
-            className={`${inputCls} min-h-24 flex-1 resize-none py-2.5 leading-relaxed`}
-            placeholder="e.g. Float verified by manager"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
+        )}
+        <div>
+          <FieldLabel>Opening Float *</FieldLabel>
+          <Input
+            type="number"
+            min="0"
+            step="100"
+            value={openingFloat}
+            onChange={(e) => {
+              setOpeningFloat(e.target.value);
+              setErr(null);
+            }}
+            placeholder="5000"
           />
         </div>
+        <div>
+          <FieldLabel>Note (Optional)</FieldLabel>
+          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Verified note count" />
+        </div>
+        {err && <p className="text-xs font-medium text-red-600">{err}</p>}
       </div>
     </Modal>
   );
 }
 
-function MovementDialog({
-  drawerExpected,
-  onCancel,
-  onSave,
+function CashMovementModal({
+  shift,
+  onClose,
+  onSubmit,
 }: {
-  drawerExpected: number;
-  onCancel: () => void;
-  onSave: (type: MovementType, amount: number, reason: string) => void;
+  shift: RegisterShift;
+  onClose: () => void;
+  onSubmit: (type: MovementType, amount: number, reason: string) => void;
 }) {
   const [type, setType] = useState<MovementType>('drop');
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
+  const [err, setErr] = useState<string | null>(null);
 
-  const amountNum = Number(amount);
-  const amountValid = amount.trim() !== '' && Number.isFinite(amountNum) && amountNum > 0;
-  const overDrawer = (type === 'drop' || type === 'payout') && amountValid && amountNum > drawerExpected;
-  const valid = amountValid && reason.trim().length > 0 && !overDrawer;
-
-  const TYPES: { key: MovementType; label: string; hint: string }[] = [
-    { key: 'drop', label: 'Drop to safe', hint: 'Move excess cash out of the drawer' },
-    { key: 'payout', label: 'Payout', hint: 'Petty cash / supplier paid from drawer' },
-    { key: 'cash-in', label: 'Cash in', hint: 'Add cash into the drawer' },
-  ];
+  const handleSave = () => {
+    const val = Number(amount);
+    if (!Number.isFinite(val) || val <= 0) {
+      setErr('Enter a positive amount.');
+      return;
+    }
+    if (!reason.trim()) {
+      setErr('Provide a brief reason for this drawer movement.');
+      return;
+    }
+    onSubmit(type, round(val), reason.trim());
+  };
 
   return (
     <Modal
-      title="Cash In / Out"
-      subtitle={`Expected in drawer right now: ${rs(drawerExpected)}`}
-      onClose={onCancel}
+      open
+      onClose={onClose}
+      title={`Cash Movement · ${shift.number}`}
+      subtitle="Log a cash drop, drawer payout, or float top-up"
+      maxWidth="max-w-md"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={handleSave}>Save Movement</Button>
+        </>
+      }
     >
-      <div className="flex flex-col gap-3.5">
+      <div className="space-y-3.5">
         <div>
-          <span className={labelCls}>Movement type</span>
-          <div className="flex flex-col gap-1.5">
-            {TYPES.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => setType(t.key)}
-                className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left transition-colors ${
-                  type === t.key ? 'border-foreground bg-muted ring-1 ring-foreground' : 'border-border hover:bg-muted'
-                }`}
-              >
-                <span className="text-sm font-semibold text-foreground">{t.label}</span>
-                <span className="text-[11px] text-muted-foreground">{t.hint}</span>
-              </button>
-            ))}
-          </div>
+          <FieldLabel>Movement Type</FieldLabel>
+          <Select value={type} onChange={(e) => setType(e.target.value as MovementType)}>
+            <option value="drop">Safe Drop (Cash Out)</option>
+            <option value="payout">Drawer Payout (Cash Out)</option>
+            <option value="cash-in">Float Top-up (Cash In)</option>
+          </Select>
         </div>
-
         <div>
-          <label htmlFor="rs-mv-amount" className={labelCls}>
-            Amount <span className="text-red-500">*</span>
-          </label>
-          <div className="relative">
-            <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm font-semibold text-gray-400">
-              Rs
-            </span>
-            <input
-              id="rs-mv-amount"
-              className={`${inputCls} pl-9 tabular-nums`}
-              inputMode="numeric"
-              placeholder="0"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ''))}
-              autoFocus
-            />
-          </div>
-          {overDrawer && (
-            <p className="mt-1 text-[11px] font-semibold text-red-600">
-              Cannot take more than the expected drawer cash ({rs(drawerExpected)}).
-            </p>
-          )}
-        </div>
-
-        <div>
-          <label htmlFor="rs-mv-reason" className={labelCls}>
-            Reason <span className="text-red-500">*</span>
-          </label>
-          <input
-            id="rs-mv-reason"
-            className={inputCls}
-            placeholder="e.g. Safe drop — drawer over limit"
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
+          <FieldLabel>Amount *</FieldLabel>
+          <Input
+            type="number"
+            min="1"
+            value={amount}
+            onChange={(e) => {
+              setAmount(e.target.value);
+              setErr(null);
+            }}
+            placeholder="0"
           />
         </div>
-
-        <div className="mt-1 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-50"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!valid}
-            onClick={() => valid && onSave(type, amountNum, reason.trim())}
-            className="rounded-lg bg-black px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-900 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Record Movement
-          </button>
+        <div>
+          <FieldLabel>Reason *</FieldLabel>
+          <Input
+            value={reason}
+            onChange={(e) => {
+              setReason(e.target.value);
+              setErr(null);
+            }}
+            placeholder="e.g. Safe drop mid-shift, ice purchase"
+          />
         </div>
+        {err && <p className="text-xs font-medium text-red-600">{err}</p>}
       </div>
     </Modal>
   );
 }
 
-function CloseShiftDialog({
+function CloseShiftModal({
   shift,
   sales,
-  expected,
-  onCancel,
   onClose,
+  onSubmit,
 }: {
   shift: RegisterShift;
-  sales: { orderCount: number; gross: number; cash: number; card: number; online: number };
-  expected: number;
-  onCancel: () => void;
-  onClose: (countedCash: number, closeNote: string) => void;
+  sales: ReturnType<typeof salesForShift>;
+  onClose: () => void;
+  onSubmit: (counted: number, note: string, denoms: DenominationCount, usedDenoms: boolean) => void;
 }) {
   const [counted, setCounted] = useState('');
+  const [denoms, setDenoms] = useState<DenominationCount>({});
+  const [useDenoms, setUseDenoms] = useState(false);
   const [note, setNote] = useState('');
+  const [err, setErr] = useState<string | null>(null);
 
-  const countedNum = Number(counted);
-  const countedValid = counted.trim() !== '' && Number.isFinite(countedNum) && countedNum >= 0;
-  const variance = countedValid ? countedNum - expected : undefined;
-  const needsNote = variance !== undefined && variance !== 0;
-  const valid = countedValid && (!needsNote || note.trim().length > 0);
+  const expected = expectedCashOf(shift.openingFloat, sales.cash, shift.movements);
+  const effectiveCounted = useDenoms ? denominationTotal(denoms) : Number(counted || 0);
+  const variance = round(effectiveCounted - expected);
+
+  const handleSave = () => {
+    if (!useDenoms && counted.trim() === '') {
+      setErr('Enter the counted cash in the drawer.');
+      return;
+    }
+    if (variance !== 0 && !note.trim()) {
+      setErr('A note is required when closing with a cash variance.');
+      return;
+    }
+    onSubmit(round(effectiveCounted), note.trim(), denoms, useDenoms);
+  };
 
   return (
     <Modal
-      title={`Close Shift — ${shift.number}`}
-      subtitle={`${shift.period} shift · Cashier ${shift.cashier}`}
-      onClose={onCancel}
+      open
+      onClose={onClose}
+      title={`Close Shift · ${shift.number}`}
+      subtitle="Enter blind drawer count to generate the Z-report"
+      maxWidth="max-w-lg"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={handleSave}>
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            Close &amp; Generate Z-Report
+          </Button>
+        </>
+      }
     >
-      <div className="flex flex-col gap-3.5">
-        {/* Z summary */}
-        <div className="rounded-lg border border-border bg-muted/40 p-3 text-[13px]">
-          <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
-            <ZLine label={`Sales (${sales.orderCount} orders)`} value={rs(sales.gross)} />
-            <ZLine label="Cash sales" value={rs(sales.cash)} />
-            <ZLine label="Card sales" value={rs(sales.card)} />
-            <ZLine label="Online / wallet" value={rs(sales.online)} />
-            <ZLine label="Opening float" value={rs(shift.openingFloat)} />
-            <ZLine label="Expected cash" value={rs(expected)} accent="text-foreground font-bold" />
+      <div className="space-y-4">
+        <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-xs">
+          <span className="text-gray-600">Count Mode</span>
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => setUseDenoms(false)}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                !useDenoms ? 'bg-black text-white' : 'bg-white text-gray-700 border border-gray-200'
+              }`}
+            >
+              Direct Amount
+            </button>
+            <button
+              type="button"
+              onClick={() => setUseDenoms(true)}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                useDenoms ? 'bg-black text-white' : 'bg-white text-gray-700 border border-gray-200'
+              }`}
+            >
+              Note Tally
+            </button>
+          </div>
+        </div>
+
+        {!useDenoms ? (
+          <div>
+            <FieldLabel>Counted Cash *</FieldLabel>
+            <Input
+              type="number"
+              min="0"
+              value={counted}
+              onChange={(e) => {
+                setCounted(e.target.value);
+                setErr(null);
+              }}
+              placeholder="Enter physical cash counted"
+            />
+          </div>
+        ) : (
+          <div className="grid grid-cols-3 gap-2">
+            {CASH_DENOMINATIONS.map((d) => (
+              <div key={d.key} className="rounded-lg border border-gray-200 p-2">
+                <p className="text-[10px] font-semibold text-gray-500">{d.label}</p>
+                <Input
+                  type="number"
+                  min="0"
+                  value={denoms[d.key] ?? ''}
+                  onChange={(e) =>
+                    setDenoms((prev) => ({ ...prev, [d.key]: Math.max(0, Number(e.target.value) || 0) }))
+                  }
+                  placeholder="0"
+                  className="mt-1 h-8 text-xs"
+                />
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-3 rounded-lg border border-gray-200 bg-gray-50/70 p-3 text-xs">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Expected</p>
+            <p className="mt-0.5 text-sm font-bold tabular-nums text-gray-900">{formatMoney(expected)}</p>
+          </div>
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Variance</p>
+            <p
+              className={`mt-0.5 text-sm font-bold tabular-nums ${
+                variance < 0 ? 'text-red-600' : variance > 0 ? 'text-emerald-700' : 'text-gray-900'
+              }`}
+            >
+              {variance > 0 ? '+' : ''}
+              {formatMoney(variance)}
+            </p>
           </div>
         </div>
 
         <div>
-          <label htmlFor="rs-counted" className={labelCls}>
-            Counted cash in drawer <span className="text-red-500">*</span>
-          </label>
-          <div className="relative">
-            <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm font-semibold text-gray-400">
-              Rs
-            </span>
-            <input
-              id="rs-counted"
-              className={`${inputCls} pl-9 tabular-nums`}
-              inputMode="numeric"
-              placeholder="Physically count the drawer"
-              value={counted}
-              onChange={(e) => setCounted(e.target.value.replace(/[^\d.]/g, ''))}
-              autoFocus
-            />
-          </div>
+          <FieldLabel>Closing Note {variance !== 0 ? '*' : '(Optional)'}</FieldLabel>
+          <Input
+            value={note}
+            onChange={(e) => {
+              setNote(e.target.value);
+              setErr(null);
+            }}
+            placeholder={variance !== 0 ? 'Explain cash variance...' : 'Optional handover notes'}
+          />
         </div>
-
-        {variance !== undefined && (
-          <div
-            className={`flex items-center justify-between rounded-lg px-3 py-2.5 ring-1 ${
-              variance === 0
-                ? 'bg-emerald-50 ring-emerald-200'
-                : variance > 0
-                  ? 'bg-sky-50 ring-sky-200'
-                  : 'bg-red-50 ring-red-200'
-            }`}
-          >
-            <span className="text-sm font-semibold text-gray-700">Variance</span>
-            <VarianceBadge variance={variance} />
-          </div>
-        )}
-
-        {needsNote && (
-          <div>
-            <label htmlFor="rs-close-note" className={labelCls}>
-              Variance reason <span className="text-red-500">*</span>
-            </label>
-            <input
-              id="rs-close-note"
-              className={inputCls}
-              placeholder="Required when the drawer is over or short"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
-          </div>
-        )}
-
-        <div className="mt-1 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-50"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!valid}
-            onClick={() => valid && onClose(countedNum, note.trim())}
-            className="rounded-lg bg-black px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-900 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Close &amp; Print Z-Report
-          </button>
-        </div>
+        {err && <p className="text-xs font-medium text-red-600">{err}</p>}
       </div>
     </Modal>
   );

@@ -1,8 +1,13 @@
 'use client';
 
+import ThemeToggle from '@/components/admin/theme-toggle';
+import { checkOrderAllergens } from '@/lib/allergen-check';
+import { useCustomers } from '@/lib/crm-store';
+import { useThemeChoice } from '@/hooks/useThemeChoice';
+
 import React, { useState, useRef, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
- import { ShoppingCart, Copy, Trash2, Clock, MoreVertical, RefreshCw, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Phone, MapPin, ShoppingBag, Eye, Bike, PackageCheck, HandPlatter, BellRing, Pause, CalendarDays, Wallet, ArrowDownToLine, ArrowUpFromLine, Receipt, Lock, TrendingUp, AlertTriangle, History, Check } from 'lucide-react';
+ import { ShoppingCart, Copy, Trash2, Clock, MoreVertical, RefreshCw, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Phone, MapPin, ShoppingBag, Eye, Bike, PackageCheck, HandPlatter, BellRing, CalendarDays, Wallet, ArrowDownToLine, ArrowUpFromLine, Receipt, Lock, TrendingUp, AlertTriangle, History, Check, MessageCircle } from 'lucide-react';
 import { Toaster, sileo } from 'sileo';
 import 'sileo/styles.css';
 import Image from 'next/image';
@@ -39,6 +44,13 @@ import { printScreenNode, detectAndStorePrinter, expandCategoryTokenItems } from
 import { routeTokensToPrinters } from '@/lib/print-routing';
 import { hasImagePrint, hasRawPrint, printRawOnDesktop } from '@/lib/print-bridge';
 import { recordReprint } from '@/lib/reprint-log-store';
+import {
+  buildOrderMessage,
+  clickToChatLink,
+  sendReceiptImageToCustomerWhatsApp,
+  useWhatsAppOrders,
+} from '@/lib/whatsapp-store';
+import { invoiceLabel } from '@/lib/einvoice-store';
 import { escPosTokenJob, writeToDevice } from '@/lib/serial-printers';
 import { getCurrency,
   usePosOrdersState,
@@ -74,88 +86,34 @@ import { getCurrency,
 } from '@/lib/pos-store';
 import { checkoutTotals } from '@/lib/tax-rollup';
 import ManagerPinDialog from '@/components/operations/manager-pin-dialog';
+import ShiftDrawerModal from '@/components/cashier/shift-drawer-modal';
+import { getOpenShift, useOpenShift } from '@/lib/shift-store';
+import { useCoupons, normalizeCode, isWithinValidity, fromPaisa as couponFromPaisa, ruleIdFor as couponRuleIdFor } from '@/lib/coupon-store';
+import { useGiftCards } from '@/lib/gift-card-store';
+import { useDeliveryZones, matchZone } from '@/lib/delivery-zones-store';
 import { FloatingSelect } from '@/components/cashier/floating-select';
 import { usePosCatalogProducts, activePosProducts } from '@/lib/pos-products';
 import { getDealItems, dealChoiceSlots, buildDealLines, describeItem, usePosDeals, buildDealComponents, type DealComponent } from '@/lib/pos-deals';
-
-// Style for select dropdown options
-const selectStyle = `
-  select {
-    border-radius: 0.375rem;
-  }
-  select option {
-    background-color: #000;
-    color: #fff;
-    padding: 8px;
-    margin: 4px 0;
-  }
-  select option:hover {
-    background-color: #1f2937;
-  }
-  select option:checked {
-    background-color: #3b82f6;
-    color: #fff;
-  }
-`;
-
-  interface OrderItem {
-  id: string;
-  name: string;
-  category?: string;
-  quantity: number;
-  price: number;
-  total: number;
-  notes?: string;
-  dealItems?: string[];
-  /** Structured products inside a deal for inventory recipe resolution. */
-  dealComponents?: DealComponent[];
-  /** Base product name (without the variant suffix), used to resolve the recipe. */
-  productName?: string;
-  /** Variant/size sold (e.g. "Large"); '' for size-less products. Drives per-variant deduction. */
-  variant?: string;
-  }
-
-interface Variant {
-  label: string;
-  price: number;
-}
-
-interface Product {
-  id: number;
-  name: string;
-  category: string;
-  price: number;
-  description?: string;
-  variants?: Variant[];
-  /** Admin-uploaded product art; when present it overrides the id-based image path. */
-  image?: string;
-}
-
-interface CashierScreenProps {
-  onLogout: () => void;
-  /** When provided (i.e. POS was launched from the admin panel), a "Dashboard" button
-   *  is shown in the header that returns to the admin dashboard. Omitted for a direct
-   *  cashier login, in which case no Dashboard button is rendered. */
-  onBackToDashboard?: () => void;
-}
-
-/**
- * Amount still owed on a ticket. `credit` is authoritative once a ticket has been
- * through settlement — a credit-ledger payment leaves cash/card/online at 0, so
- * subtracting tenders alone would report the whole bill as still due. Mirrors
- * `leftToPay` in operations/order-history.tsx.
- *
- * NOTE: `credit: 0` is a real value (Pay Now with no amount), not "no credit
- * field" — fall through to total-minus-tenders so a plain unpaid bill shows its
- * true due. Mirrors `leftToPay` in operations/order-history.tsx.
- */
-function owedOnOrder(o: { total?: number; credit?: number; cash?: number; card?: number; online?: number }): number {
-  if (o.credit != null && o.credit > 0) return o.credit;
-  return Math.max(0, (o.total ?? 0) - ((o.cash ?? 0) + (o.card ?? 0) + (o.online ?? 0)));
-}
+import {
+  selectStyle,
+  owedOnOrder,
+  quickTenderAmounts,
+  type OrderItem,
+  type Variant,
+  type Product,
+  type CashierScreenProps,
+} from '@/components/cashier/cashier-types';
+import { ReservationPanel, tablePickerOptions, tableHoldNote } from '@/components/cashier/ReservationPanel';
+import { ProductCatalogPanel } from '@/components/cashier/ProductCatalogPanel';
+import {
+  AccessibilitySettingsModal,
+  CashierShortcutsModal,
+  VariantSelectionModal,
+} from '@/components/cashier/CashierModals';
 
 
 export default function CashierScreen({ onLogout, onBackToDashboard }: CashierScreenProps) {
+  const [theme] = useThemeChoice();
   // Dine mode preference hook - persists across sessions
   const { orderType: savedOrderType, updatePreference, resetToDefault, isLoaded } = useDineModePreference();
   
@@ -248,6 +206,33 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const [dealProduct, setDealProduct] = useState<Product | null>(null);
   const [dealFlavours, setDealFlavours] = useState<string[]>([]);
   const [menuDropdownOpen, setMenuDropdownOpen] = useState(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showShiftModal, setShowShiftModal] = useState(false);
+  const activeShift = useOpenShift();
+  // Wall clock for the top bar. Empty on the first paint so the server render and
+  // the first client render agree; the effect fills it in.
+  const [clockLabel, setClockLabel] = useState('');
+  useEffect(() => {
+    const tick = () =>
+      setClockLabel(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    tick();
+    const id = setInterval(tick, 15_000);
+    return () => clearInterval(id);
+  }, []);
+  const [discountTab, setDiscountTab] = useState<'percentage' | 'fixed' | 'promo'>('percentage');
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [promoError, setPromoError] = useState('');
+  const [giftCardLookupCode, setGiftCardLookupCode] = useState('');
+  const [transferringHoldId, setTransferringHoldId] = useState<string | null>(null);
+  const couponsState = useCoupons();
+  const giftCards = useGiftCards();
+  const deliveryZonesState = useDeliveryZones();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const holdBtnRef = useRef<HTMLButtonElement>(null);
+  const clearCartBtnRef = useRef<HTMLButtonElement>(null);
+  const payBtnRef = useRef<HTMLButtonElement>(null);
+  const printSlipBtnRef = useRef<HTMLButtonElement>(null);
+  const printTokenBtnRef = useRef<HTMLButtonElement>(null);
 
   // Close the header menu dropdown when clicking outside of it.
   // (Rider/waiter/table selectors are self-contained FloatingSelect popovers.)
@@ -408,18 +393,15 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     };
     // Case A: the order was stashed before this screen mounted (typical: admin
     // clicked "Send to Payment", which launched the cashier).
-    const slot = (window as unknown as { __posPendingPaymentOrder?: unknown })
-      .__posPendingPaymentOrder;
+    const slot = window.__posPendingPaymentOrder;
     if (slot) {
       loadPending(slot);
-      (window as unknown as { __posPendingPaymentOrder?: unknown }).__posPendingPaymentOrder =
-        undefined;
+      window.__posPendingPaymentOrder = undefined;
     }
     // Case B: the cashier is already open when the action fires.
     const onSend = (e: Event) => {
       loadPending((e as CustomEvent).detail);
-      (window as unknown as { __posPendingPaymentOrder?: unknown }).__posPendingPaymentOrder =
-        undefined;
+      window.__posPendingPaymentOrder = undefined;
     };
     window.addEventListener('pos:send-to-payment', onSend as EventListener);
     return () => window.removeEventListener('pos:send-to-payment', onSend as EventListener);
@@ -504,14 +486,14 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
         setPendingLiveKey(`${resumedMirror.orderNumber}-${resumedMirror.createdAt}`);
       }
     };
-    const slot = (window as unknown as { __posResumeOrder?: unknown }).__posResumeOrder;
+    const slot = window.__posResumeOrder;
     if (slot) {
       loadResume(slot);
-      (window as unknown as { __posResumeOrder?: unknown }).__posResumeOrder = undefined;
+      window.__posResumeOrder = undefined;
     }
     const onResume = (e: Event) => {
       loadResume((e as CustomEvent).detail);
-      (window as unknown as { __posResumeOrder?: unknown }).__posResumeOrder = undefined;
+      window.__posResumeOrder = undefined;
     };
     window.addEventListener('pos:resume-order', onResume as EventListener);
     return () => window.removeEventListener('pos:resume-order', onResume as EventListener);
@@ -758,9 +740,14 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       ? unifiedOrder.deliveryPhone
       : unifiedOrder.takeawayPhone;
 
+  const liveCustomers = useCustomers();
   const matchedCustomer = useMemo(() => {
-    return activeCustomerPhone ? findCustomerByPhone(activeCustomerPhone) : undefined;
-  }, [activeCustomerPhone]);
+    const phone = normalizePhone(activeCustomerPhone || '');
+    return phone.length >= 3 ? liveCustomers.find(customer => {
+      const storedPhone = normalizePhone(customer.phone);
+      return storedPhone === phone || storedPhone.endsWith(phone) || phone.endsWith(storedPhone);
+    }) : undefined;
+  }, [activeCustomerPhone, liveCustomers]);
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -960,13 +947,13 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     [managedCategories],
   );
   
-  const scrollCategories = (direction: 'left' | 'right') => {
+  const scrollCategories = useCallback((direction: 'left' | 'right') => {
     if (categoryScrollRef.current) {
       const scrollAmount = 200;
       const newScrollPosition = categoryScrollRef.current.scrollLeft + (direction === 'left' ? -scrollAmount : scrollAmount);
       categoryScrollRef.current.scrollTo({ left: newScrollPosition, behavior: 'smooth' });
     }
-  };
+  }, []);
   
   // Deals are read from the shared deals store so anything created or edited on
   // the admin Catalog → Combos screen appears / updates at the till live.
@@ -977,6 +964,15 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   // the till and reappears when set Active again — merged with the live deals
   // store, so the admin Catalog and the till never drift.
   const catalogProducts = usePosCatalogProducts();
+  const allergyCheck = checkOrderAllergens(unifiedOrder.orderItems, catalogProducts, matchedCustomer?.allergies ?? []);
+  const allergyWarning = matchedCustomer?.allergies?.length && unifiedOrder.orderItems.length ? (
+    <div role="alert" className="my-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+      <p className="font-bold">Customer allergies: {matchedCustomer.allergies.join(', ')}</p>
+      {allergyCheck.conflicts.map(conflict => <p key={conflict.product} className="mt-1 font-semibold text-red-700">{conflict.product}: contains {conflict.allergens.join(', ')}</p>)}
+      {allergyCheck.unreviewed.length > 0 && <p className="mt-1">Allergens not reviewed: {allergyCheck.unreviewed.join(', ')}.</p>}
+      <p className="mt-1">Confirm ingredients and cross-contact risks with the kitchen before serving.</p>
+    </div>
+  ) : null;
   const products: Product[] = useMemo(
     () => [
       ...activePosProducts(catalogProducts),
@@ -993,7 +989,18 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
 
   const filteredProducts = products
     .filter(p => selectedCategory === 'All' || p.category.toLowerCase() === selectedCategory.toLowerCase())
-    .filter(p => searchQuery === '' || p.name.toLowerCase().includes(searchQuery.toLowerCase()));
+    .filter(p => {
+      const q = searchQuery.trim().toLowerCase();
+      if (!q) return true;
+      const cleanId = q.startsWith('#') ? q.slice(1) : q;
+      const sku = ((p as Product & { sku?: string }).sku ?? '').toLowerCase();
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        String(p.id) === cleanId ||
+        (sku !== '' && sku.includes(q))
+      );
+    });
 
   // Adds a resolved line item (already priced) to the order. Used for both
   // simple products and specific size/portion variants.
@@ -1126,6 +1133,11 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     getBusinessSettings().taxRatePct,
   );
 
+  // WhatsApp click-to-chat handoff (Level 1): the button below opens a wa.me
+  // link with this cart pre-filled. Disabled until an order number is saved in
+  // Marketing → WhatsApp Orders; nothing is sent or received by the till.
+  const whatsapp = useWhatsAppOrders();
+
   // ---- Live "No Recipe / Insufficient Stock" guard -----------------------
   // Rebuilt from the current cart so the guard is always in sync with what's on
   // screen. When it trips, Proceed to Payment is disabled AND an auto
@@ -1165,6 +1177,45 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   // showing "No Recipe Found" — for an item that is now sellable.
   const inventory = useInventoryState();
 
+  // Live 86'd / Out-of-Stock map: flags a product ONLY when a linked recipe
+  // exists and its required ingredients are currently short in stock.
+  const outOfStockProductIds = useMemo(() => {
+    const out = new Set<number>();
+    if (!inventory.recipes || inventory.recipes.length === 0) return out;
+    for (const p of products) {
+      if (p.category === 'deals') continue;
+      if (p.variants && p.variants.length > 0) {
+        let checked = 0;
+        let shortCount = 0;
+        for (const v of p.variants) {
+          const prev = previewSaleDeduction({
+            id: `oos-${p.id}-${v.label}`,
+            items: [{ productName: p.name, name: `${p.name} (${v.label})`, variant: v.label, quantity: 1 }],
+          });
+          if (!prev.hasMissingRecipe) {
+            checked += 1;
+            if (prev.hasShortage) shortCount += 1;
+          }
+        }
+        if (checked > 0 && shortCount === checked) out.add(p.id);
+      } else {
+        const prev = previewSaleDeduction({
+          id: `oos-${p.id}`,
+          items: [{ productName: p.name, name: p.name, variant: '', quantity: 1 }],
+        });
+        if (!prev.hasMissingRecipe && prev.hasShortage) out.add(p.id);
+      }
+    }
+    return out;
+  }, [products, inventory]);
+
+  // Auto-detect delivery zone & fee from configured Delivery Zones store
+  const matchedDeliveryZone = useMemo(() => {
+    if (unifiedOrder.orderType !== 'delivery') return null;
+    if (!deliveryZonesState.zones.length) return null;
+    return matchZone(unifiedOrder.deliveryAddress || '', deliveryZonesState.zones);
+  }, [unifiedOrder.orderType, unifiedOrder.deliveryAddress, deliveryZonesState.zones]);
+
   const liveGuardPreview = useMemo(() => {
     if (unifiedOrder.orderItems.length === 0 || total <= 0) return null;
     return previewSaleDeduction(liveGuardOrder);
@@ -1173,6 +1224,40 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const guardBlocked =
     !!liveGuardPreview &&
     (liveGuardPreview.hasMissingRecipe || liveGuardPreview.hasShortage);
+
+  // Why Proceed to Payment is off, in the cashier's words. The button is disabled
+  // for exactly these reasons, so this line is the only explanation on screen.
+  const payBlockReason = useMemo(() => {
+    if (unifiedOrder.orderItems.length === 0) return 'Add an item to the order first.';
+    if (total <= 0) return 'The order total must be greater than zero.';
+    if (liveGuardPreview?.hasMissingRecipe) {
+      return 'A product in this order has no recipe — add one in Admin ▸ Catalog ▸ Recipes.';
+    }
+    if (liveGuardPreview?.hasShortage) {
+      return 'Stock is short for this order — restock it or reduce the quantity.';
+    }
+    if (unifiedOrder.orderType === 'dine-in' && (!unifiedOrder.waiterName || !unifiedOrder.tableNumber)) {
+      return 'Select a waiter and a table number for this dine-in order.';
+    }
+    if (
+      unifiedOrder.orderType === 'delivery' &&
+      (!unifiedOrder.riderName || !unifiedOrder.deliveryPhone || !unifiedOrder.deliveryAddress)
+    ) {
+      return 'Select a rider and enter the phone number and address for this delivery.';
+    }
+    return '';
+  }, [
+    unifiedOrder.orderItems.length,
+    unifiedOrder.orderType,
+    unifiedOrder.waiterName,
+    unifiedOrder.tableNumber,
+    unifiedOrder.riderName,
+    unifiedOrder.deliveryPhone,
+    unifiedOrder.deliveryAddress,
+    total,
+    liveGuardPreview,
+  ]);
+  const payDisabled = payBlockReason !== '';
 
   // Drive the live per-item guard toasts, rebuilt from the CURRENT cart on
   // every change:
@@ -1207,8 +1292,8 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
           id: `recipe|${name}`,
           reason: 'recipe',
           title: 'No Recipe Found',
-          // Only the product name — no hint line ("else no other line").
-          message: `There is no recipe is added for "${name}"`,
+          // One line: what is missing and where to fix it.
+          message: `No recipe is linked to "${name}" — add one in Admin ▸ Catalog ▸ Recipes.`,
           hint: '',
         });
       }
@@ -1452,6 +1537,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   // visible after payment), otherwise the live order being built.
   const displayOrder = selectedHistoryOrder ?? lastCompletedOrder ?? null;
   const isBuildingOrder = !displayOrder;
+  // An empty ticket has nothing to print: no invoice number, no token, no
+  // "awaiting payment" — the panel says so instead of showing a blank slip.
+  const showDraftSlip = !!displayOrder || unifiedOrder.orderItems.length > 0;
 
   // The order's token lines, grouped by category once, so the stack shown on screen
   // and the print-only stacks are built from the same data.
@@ -1636,16 +1724,16 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       letter-spacing: 0.02em;
       word-spacing: 0.06em;
     }
-    .access-contrast { background: #ffffff !important; }
+    .access-contrast { background: var(--background) !important; }
     .access-contrast .text-gray-400,
     .access-contrast .text-gray-500,
     .access-contrast .text-gray-600,
-    .access-contrast .text-gray-700 { color: #000000 !important; }
+    .access-contrast .text-gray-700 { color: var(--foreground) !important; }
     .access-contrast .border-gray-100,
     .access-contrast .border-gray-200,
-    .access-contrast .border-gray-300 { border-color: #000000 !important; }
+    .access-contrast .border-gray-300 { border-color: var(--foreground) !important; }
     .access-contrast .bg-gray-50,
-    .access-contrast .bg-gray-100 { background-color: #ffffff !important; }
+    .access-contrast .bg-gray-100 { background-color: var(--background) !important; }
     .access-reduce-motion, .access-reduce-motion * {
       transition: none !important;
       animation: none !important;
@@ -1688,6 +1776,125 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     updateOrder,
   ]);
 
+  // Global cashier keyboard shortcuts — fast hands-on-keyboard POS workflow.
+  // F-keys and Escape work anytime; single-key / Alt combos ignore active text inputs.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inField = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable),
+      );
+
+      if (e.key === 'Escape') {
+        setShowShortcutsModal(false);
+        setShowShiftModal(false);
+        setShowAccessibilityModal(false);
+        setShowDiscountModal(false);
+        setShowPaymentModal(false);
+        setShowPaymentHistoryModal(false);
+        setShowHeldOrdersModal(false);
+        setShowHistoryModal(false);
+        setShowAlertsModal(false);
+        setShowBuzzerModal(false);
+        setShowCustomerDrawer(false);
+        setDrawerCustomer(null);
+        setVariantProduct(null);
+        setDealProduct(null);
+        setSaleBlockNotice(null);
+        setMenuDropdownOpen(false);
+        return;
+      }
+
+      if (e.key === 'F2') {
+        e.preventDefault();
+        payBtnRef.current?.click();
+        return;
+      }
+      if (e.key === 'F3') {
+        e.preventDefault();
+        holdBtnRef.current?.click();
+        return;
+      }
+      if (e.key === 'F4') {
+        e.preventDefault();
+        setShowDiscountModal((v) => !v);
+        return;
+      }
+      if (e.key === 'F6') {
+        e.preventDefault();
+        setShowHeldOrdersModal((v) => !v);
+        return;
+      }
+      if (e.key === 'F7') {
+        e.preventDefault();
+        setShowHistoryModal((v) => !v);
+        return;
+      }
+      if (e.key === 'F8') {
+        e.preventDefault();
+        printSlipBtnRef.current?.click();
+        return;
+      }
+      if (e.key === 'F9') {
+        e.preventDefault();
+        printTokenBtnRef.current?.click();
+        return;
+      }
+
+      if (inField) return;
+
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setShowShortcutsModal((v) => !v);
+        return;
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const k = e.key.toLowerCase();
+        if (k === '1' && tillButtonTypeEnabled('dine-in')) {
+          e.preventDefault();
+          updateOrder({ orderType: 'dine-in' });
+          updatePreference('dine-in');
+          setShowReservationPanel(false);
+        } else if (k === '2' && tillButtonTypeEnabled('takeaway')) {
+          e.preventDefault();
+          updateOrder({ orderType: 'takeaway' });
+          updatePreference('takeaway');
+          setShowReservationPanel(false);
+        } else if (k === '3' && tillButtonTypeEnabled('delivery')) {
+          e.preventDefault();
+          updateOrder({ orderType: 'delivery' });
+          updatePreference('delivery');
+          setShowReservationPanel(false);
+        } else if (k === 'a') {
+          e.preventDefault();
+          setShowAlertsModal((v) => !v);
+        } else if (k === 'b') {
+          e.preventDefault();
+          setShowBuzzerModal((v) => !v);
+        } else if (k === 'c') {
+          e.preventDefault();
+          clearCartBtnRef.current?.click();
+        } else if (k === 's') {
+          e.preventDefault();
+          setShowShiftModal((v) => !v);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [updateOrder, updatePreference]);
+
   return (
     <div className={accessRootClass}>
       <style>{accessStyle}</style>
@@ -1698,9 +1905,29 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
           alert fires on every screen. The cashier only renders the same shared
           over-time alerts inside the bell drawer below. */}
       {/* HEADER - Unified Top Bar */}
-      <header className="bg-black text-white px-4 py-2 flex flex-wrap items-center justify-end gap-y-1.5">
+      <header className="bg-black text-white px-4 py-2 flex flex-wrap items-center justify-between gap-y-1.5" style={{ zoom: 0.93 }}>
+        {/* Left: who is on this till, whether a shift is open, and the time */}
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[12px] font-semibold truncate" title={`Signed in as ${operatorName}`}>
+            {operatorName}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowShiftModal(true)}
+            title={activeShift ? `Shift ${activeShift.number} is open — tap for the drawer / close` : 'No shift is open — tap to open one'}
+            className={`h-6 px-2 rounded-full text-[10px] font-semibold tracking-wide transition-colors ${
+              activeShift ? 'bg-green-600 hover:bg-green-700 text-white' : 'bg-red-600 hover:bg-red-700 text-white'
+            }`}
+          >
+            {activeShift ? `SHIFT OPEN · ${activeShift.number}` : 'SHIFT OFF'}
+          </button>
+          {clockLabel && (
+            <span className="text-[11px] text-white/70 tabular-nums">{clockLabel}</span>
+          )}
+        </div>
         {/* Right: Action Buttons */}
         <div className="flex items-center gap-1.5">
+          <ThemeToggle />
           {onBackToDashboard && (
             <button
               onClick={onBackToDashboard}
@@ -1760,7 +1987,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                       animation: slideInFromLeft 0.3s ease-out;
                     }
                   `}</style>
-                  <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: '10px' }} onClick={(e) => e.stopPropagation()}>
+                  <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'min(770px, 88vh)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: 'var(--radius-sm)' }} onClick={(e) => e.stopPropagation()}>
                     {/* Drawer Header */}
                     <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
                       <h2 className="font-bold text-[14px] ml-[4px]">Alerts &amp; Notifications</h2>
@@ -1778,16 +2005,8 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
 
                     {/* Drawer Content */}
                     {regularNotifications.length === 0 ? (
-                      <div className="flex-1 px-8 pt-2 pb-4 flex flex-col items-center justify-center text-center h-full">
-                        <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-1">
-                          <img src="/bell.png" alt="Notifications" className="w-7 h-7" />
-                        </div>
-                        <h3 className="text-[16px] font-bold text-slate-900 mb-1">No Notification Yet</h3>
-                        <p className="text-[13px] text-slate-600 leading-relaxed">
-                          Order updates and payment activity will appear here.
-                          <br />
-                          Nothing to show yet.
-                        </p>
+                      <div className="flex-1 px-8 pt-2 pb-4 flex items-center justify-center text-center h-full">
+                        <p className="text-[11px] font-medium text-slate-500">No notifications yet</p>
                       </div>
                     ) : (
                       <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3 scrollbar-hide">
@@ -2077,7 +2296,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                       animation: slideInFromLeft 0.3s ease-out;
                     }
                   `}</style>
-                  <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: '10px' }} onClick={(e) => e.stopPropagation()}>
+                  <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'min(770px, 88vh)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: 'var(--radius-sm)' }} onClick={(e) => e.stopPropagation()}>
                     {/* Drawer Header */}
                     <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
                       <h2 className="font-bold text-[14px] ml-[4px] flex items-center gap-2">
@@ -2098,14 +2317,8 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
 
                     {/* Drawer Content */}
                     {buzzerNotifications.length === 0 ? (
-                      <div className="flex-1 px-8 pt-2 pb-4 flex flex-col items-center justify-center text-center h-full">
-                        <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-3 mt-2">
-                          <img src="/icons/hand-cloche.png" alt="" aria-hidden="true" className="w-6 h-6" />
-                        </div>
-                        <h3 className="text-[16px] font-bold text-slate-900 mb-2">No Live Order Alerts</h3>
-                        <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
-                          Orders that run over the time limit will buzz and appear here.
-                        </p>
+                      <div className="flex-1 px-8 pt-2 pb-4 flex items-center justify-center text-center h-full">
+                        <p className="text-[11px] font-medium text-slate-500">No live order alerts yet</p>
                       </div>
                     ) : (
                       <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3 scrollbar-hide">
@@ -2267,7 +2480,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                 </button>
             
                 {menuDropdownOpen && (
-                  <div className="absolute right-2 mt-3 w-40 bg-white border border-gray-200 rounded-lg shadow-xl z-50 origin-top-right animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200">
+                  <div className="absolute right-2 mt-3 w-48 bg-white border border-gray-200 rounded-lg shadow-xl z-50 origin-top-right animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200">
                     <div className="p-2">
                       <Tooltip>
                         <TooltipTrigger asChild>
@@ -2276,8 +2489,8 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                               setMenuDropdownOpen(false);
                               setShowAccessibilityModal(true);
                             }}
-                            className="w-full flex items-center gap-3 px-4 py-2.5 text-gray-700 hover:bg-gray-100 rounded-lg transition-colors text-sm">
-                            <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 512 512" aria-hidden="true">
+                            className="w-full flex items-center gap-3 px-3 py-2 text-gray-700 hover:bg-gray-100 rounded-lg transition-colors text-sm">
+                            <svg className="w-4 h-4 shrink-0" fill="currentColor" viewBox="0 0 512 512" aria-hidden="true">
                               <path d="M256 16a48 48 0 100 96 48 48 0 000-96zm181 121c-3-14-16-22-30-19l-89 20a205 205 0 01-124 0l-89-20c-14-3-27 5-30 19s5 27 19 30l90 20v53l-46 152c-4 14 4 28 18 32s28-4 32-18l45-135 45 135c4 14 18 22 32 18s22-18 18-32l-46-152v-53l90-20c14-3 22-16 19-30z" />
                             </svg>
                             Accessibility
@@ -2287,13 +2500,26 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                           <p>Settings</p>
                         </TooltipContent>
                       </Tooltip>
+                      <button
+                        onClick={() => {
+                          setMenuDropdownOpen(false);
+                          setShowShortcutsModal(true);
+                        }}
+                        className="w-full flex items-center gap-3 px-3 py-2 text-gray-700 hover:bg-gray-100 rounded-lg transition-colors text-sm"
+                      >
+                        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24" aria-hidden="true">
+                          <rect x="2" y="4" width="20" height="16" rx="2" />
+                          <path d="M6 8h.001M10 8h.001M14 8h.001M18 8h.001M8 12h.001M12 12h.001M16 12h.001M7 16h10" />
+                        </svg>
+                        Shortcuts
+                      </button>
                       <div className="border-t border-gray-200 my-1"></div>
                       <button 
                         onClick={() => {
                           resetToDefault();
                           onLogout();
                         }}
-                        className="w-full flex items-center gap-3 px-4 py-2.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors text-sm"
+                        className="w-full flex items-center gap-3 px-3 py-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors text-sm"
                       >
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
@@ -2315,165 +2541,27 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       </header>
 
       {/* MAIN CONTENT - Three Sections (stacks vertically on small screens, 3-across from lg up) */}
-      <div className="flex flex-col flex-1 gap-2 py-4 px-1 overflow-y-auto lg:flex-row lg:overflow-hidden lg:pr-4">
+      <div className="flex flex-col flex-1 gap-2 py-4 px-2 overflow-y-auto lg:flex-row lg:overflow-hidden">
       {/* LEFT SECTION - Product Grid */}
-      <div className="flex-1 min-h-[55vh] lg:min-h-0 flex flex-col bg-white rounded-lg border border-gray-200 overflow-hidden">
-        {/* Search Bar */}
-        <div className="p-3">
-          <div className="flex gap-1.5 mb-3 items-center border border-gray-300 px-3 py-2 focus-within:ring-1 focus-within:ring-black rounded-lg">
-            <Search className="w-4 h-4 text-gray-400" />
-            <input 
-              type="text" 
-              placeholder="Search products... (Press '/' to focus)"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="flex-1 text-sm focus:outline-none bg-transparent"
-            />
-          </div>
-
-          {/* Category Tabs with Horizontal Scroll */}
-          <div className="flex items-center gap-2">
-            {/* Left Arrow Button */}
-            <button
-              onClick={() => scrollCategories('left')}
-              className="flex-shrink-0 w-8 h-8 rounded-lg bg-black hover:bg-gray-900 border border-black shadow-sm flex items-center justify-center transition-all hover:shadow-md active:scale-95"
-            >
-              <ChevronLeft className="w-4 h-4 text-white" />
-            </button>
-
-            {/* Scrollable Container */}
-            <div 
-              ref={categoryScrollRef}
-              className="overflow-x-auto flex gap-2 scrollbar-hide flex-1"
-              style={{ scrollBehavior: 'smooth', scrollbarWidth: 'none', msOverflowStyle: 'none' }}
-            >
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-2 text-xs font-medium whitespace-nowrap transition-all flex-shrink-0 border rounded-lg ${
-                    selectedCategory === cat
-                      ? 'bg-black text-white border-black shadow-md'
-                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 hover:border-gray-400'
-                  }`}
-                >
-                  {cat === 'Deals' ? '% ' + cat : cat}
-                </button>
-              ))}
-            </div>
-
-            {/* Right Arrow Button */}
-            <button
-              onClick={() => scrollCategories('right')}
-              className="flex-shrink-0 w-8 h-8 rounded-lg bg-black hover:bg-gray-900 border border-black shadow-sm flex items-center justify-center transition-all hover:shadow-md active:scale-95"
-            >
-              <ChevronRight className="w-4 h-4 text-white" />
-            </button>
-          </div>
-        </div>
-
-            {/* Products Grid */}
-            <div className="flex-1 overflow-y-auto p-3 scrollbar-hide" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
-          <div className="grid gap-x-[7px] gap-y-11 pt-12" style={{ gridTemplateColumns: `repeat(${productColumns}, minmax(0, 1fr))` }}>
-            {filteredProducts.map((product) => (
-              <button
-                key={product.id}
-                onClick={() => handleProductClick(product)}
-                className="group relative text-white text-left transition-transform duration-300 ease-out scale-[0.98] active:translate-y-0 active:scale-[0.93]"
-                >
-                {/* Black card with sloped top and rounded corners */}
-                <div className="relative h-[9.5rem]">
-                  <svg
-                    viewBox="0 0 200 160"
-                    preserveAspectRatio="none"
-                    className="absolute inset-0 h-full w-full drop-shadow-[0_12px_34px_rgba(0,0,0,0.22)]"
-                  >
-                    <defs>
-                      <linearGradient id={`card-grad-${product.id}`} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#232323" />
-                        <stop offset="55%" stopColor="#161616" />
-                        <stop offset="100%" stopColor="#0c0c0c" />
-                      </linearGradient>
-                    </defs>
-                    <path
-                      d="M 8.2,18.35 L 191.8,45.99 Q 200,47.2 200,62.2 L 200,145 Q 200,160 191.8,160 L 8.2,160 Q 0,160 0,145 L 0,32 Q 0,17 8.2,18.35 Z"
-                      fill={`url(#card-grad-${product.id})`}
-                      stroke="rgba(255,255,255,0.08)"
-                      strokeWidth="1"
-                    />
-                  </svg>
-                  <img
-                    src={product.image ?? `/products/p${product.id}.png?v=11`}
-                    alt={product.name}
-                    loading="lazy"
-                    decoding="async"
-                    onError={(e) => {
-                      // Deals created in admin have no bundled image; fall back
-                      // to a generic deal image instead of showing a broken one.
-                      const img = e.currentTarget;
-                      if (product.category === 'deals' && !img.dataset.fallback) {
-                        img.dataset.fallback = '1';
-                        img.src = '/products/p41.png?v=11';
-                      }
-                    }}
-                    className={`pointer-events-none absolute object-contain drop-shadow-[0_10px_20px_rgba(0,0,0,0.35)] ${
-                      product.id === 40
-                        ? '-left-[1.5rem] -top-[3.9rem] h-[10rem] w-[10rem]'
-                        : product.category === 'deals'
-                          ? 'left-[0.5rem] -top-[3.15rem] h-[8.6rem] w-[8.6rem]'
-                          : 'left-0 -top-[3.15rem] h-[8.6rem] w-[8.6rem]'
-                    }`}
-                  />
-                  {/* Name + description grouped in one container */}
-                  <div className="absolute bottom-3 left-3 right-[44px] flex flex-col gap-1">
-                    {/* Sub-div: product name */}
-                    <div className="flex items-center h-[18px]">
-                    <span
-                      className={`w-full truncate text-[13.5px] font-bold leading-tight tracking-tight text-white ${
-                        product.name === 'Malai boti' ? '-mt-1' : ''
-                      }`}
-                    >
-                      {product.name}
-                    </span>
-                    </div>
-                    {/* Sub-div: description */}
-                  <div className="flex h-[30px]">
-                    <span className="text-[10.1px] leading-snug text-white/55 line-clamp-2 text-pretty">
-                        {product.description ?? ''}
-                      </span>
-                    </div>
-                  </div>
-                  {/* Price bubble + bag icon grouped in one container */}
-                  <div className="absolute bottom-1 right-1 flex flex-col items-center gap-1">
-                    {/* Sub-div: price speech bubble */}
-                    <div className="relative">
-                      <div className="rounded-[3px] bg-white px-2 py-[3px] text-[10px] font-bold tracking-tight text-neutral-900 whitespace-nowrap shadow-[0_2px_8px_rgba(0,0,0,0.45)]">
-                        {getCurrency().symbol} {product.price}
-                      </div>
-                      <div
-                        aria-hidden="true"
-                        className="absolute -bottom-[3px] left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 rounded-[2px] bg-white"
-                      />
-                    </div>
-                    {/* Sub-div: bag icon */}
-                    <div>
-                      <img
-                        src="/products/cart-bag.png"
-                        alt=""
-                        aria-hidden="true"
-                        className="pointer-events-none h-10 w-10 object-contain dark:invert"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+      <ProductCatalogPanel
+        searchInputRef={searchInputRef}
+        categoryScrollRef={categoryScrollRef}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        categories={categories}
+        selectedCategory={selectedCategory}
+        onSelectCategory={setSelectedCategory}
+        onScrollCategories={scrollCategories}
+        filteredProducts={filteredProducts}
+        outOfStockProductIds={outOfStockProductIds}
+        productColumns={productColumns}
+        finalScale={finalScale}
+        onProductClick={handleProductClick}
+      />
 
       {/* MIDDLE SECTION - Order Management */}
         <div className="w-full shrink-0 lg:w-[335px] lg:h-full bg-white rounded-lg border border-gray-200 flex flex-col overflow-hidden">
+        <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" style={{ zoom: 0.93 }}>
         {/* Order Type Selection */}
         <div className="p-3 flex gap-2">
           {visibleOrderTypes.map((type) => {
@@ -2499,11 +2587,14 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               }`}
             >
               {orderTypesAsIcons ? (
-                <img
-                  src={orderTypeIconSrc(type)}
-                  alt=""
-                  className={`h-6 w-6 ${selected ? 'invert' : 'mix-blend-multiply'}`}
-                />
+                <span className="flex flex-col items-center gap-0.5">
+                  <img
+                    src={orderTypeIconSrc(type)}
+                    alt=""
+                    className={`h-5 w-5 ${selected ? 'invert' : 'mix-blend-multiply'}`}
+                  />
+                  <span className="text-[9px] leading-none">{label}</span>
+                </span>
               ) : (
                 label
               )}
@@ -2524,7 +2615,10 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             }`}
           >
             {orderTypesAsIcons ? (
-              <img src="/icons/reservation.png" alt="" className={`h-6 w-6 ${showReservationPanel ? 'invert' : 'mix-blend-multiply'}`} />
+              <span className="flex flex-col items-center gap-0.5">
+                <img src="/icons/reservation.png" alt="" className={`h-5 w-5 ${showReservationPanel ? 'invert' : 'mix-blend-multiply'}`} />
+                <span className="text-[9px] leading-none">Reservation</span>
+              </span>
             ) : (
               'Reservation'
             )}
@@ -2717,6 +2811,28 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                     onChange={(e) => updateOrder({ deliveryAddress: e.target.value })}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors"
                   />
+                  {matchedDeliveryZone && (() => {
+                    const zoneFee = Math.round(matchedDeliveryZone.feePaisa / 100);
+                    const applied = (parseFloat(unifiedOrder.deliveryFee || '0') || 0) === zoneFee;
+                    return (
+                      <div className="mt-1.5 flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px]">
+                        <span className="font-semibold text-emerald-800 truncate">
+                          Zone: {matchedDeliveryZone.name} · {getCurrency().symbol} {zoneFee}
+                        </span>
+                        {applied ? (
+                          <span className="font-bold text-emerald-700 shrink-0 ml-2">Applied</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => updateOrder({ deliveryFee: String(zoneFee) })}
+                            className="shrink-0 ml-2 rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-800 transition-colors"
+                          >
+                            Apply Fee
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -2815,7 +2931,30 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               </div>
             </div>
             <div className="flex gap-0.5">
+              <button
+                type="button"
+                onClick={() => setShowShiftModal(true)}
+                title={activeShift ? `Shift ON (${activeShift.number}) — Tap for Drawer / Close` : 'Shift OFF — Tap to Open Shift'}
+                aria-label={activeShift ? `Shift ON (${activeShift.number})` : 'Shift OFF — Open Shift'}
+                className="p-1.5 hover:p-2 hover:bg-gray-100 active:bg-gray-200 rounded-lg transition-all duration-200 ease-in-out h-8 w-8 flex items-center justify-center"
+              >
+                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" aria-hidden="true">
+                  <path
+                    d="M12 2.5v9"
+                    stroke={activeShift ? '#16a34a' : '#dc2626'}
+                    strokeWidth="2.8"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M6.4 6.2a8.2 8.2 0 1 0 11.2 0"
+                    stroke={activeShift ? '#16a34a' : '#dc2626'}
+                    strokeWidth="2.8"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
               <button 
+                ref={holdBtnRef}
                 onClick={() => {
                   if (unifiedOrder.orderItems.length > 0) {
                     // If this cart was already live-mirrored, holding it reuses
@@ -2888,6 +3027,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                 <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/discount-tUACjIrq9OaTSF7tDHt5gs76iAO6bo.png" alt="Discount" className="w-3 h-3" />
               </button>
 <button
+  ref={clearCartBtnRef}
   onClick={() => {
     const clearedCount = unifiedOrder.orderItems.length;
     // Clear items but PRESERVE discount and delivery fee - they're sticky properties
@@ -3028,22 +3168,15 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                 automatically (no manual "Send to Kitchen"), so Proceed to Payment
                 is the only action and spans the row. */}
             <div className="flex gap-2">
+              {allergyWarning}
               <button
+                ref={payBtnRef}
                 onClick={() => {
-                  // Validate dine-in requirements
-                  if (unifiedOrder.orderType === 'dine-in' && (!unifiedOrder.waiterName || !unifiedOrder.tableNumber)) {
-                    alert('Please select waiter and table number for dine-in orders');
-                    return;
-                  }
-                  // Validate delivery requirements
-                  if (unifiedOrder.orderType === 'delivery' && (!unifiedOrder.riderName || !unifiedOrder.deliveryPhone || !unifiedOrder.deliveryAddress)) {
-                    alert('Please select rider, enter phone number and address for delivery orders');
-                    return;
-                  }
                   if (unifiedOrder.orderItems.length > 0 && total > 0) {
-                    // INVENTORY GUARD — only block when a recipe IS defined for a
-                    // product but stock is insufficient. Products with no recipe
-                    // pass through freely (recipe linking is optional per product).
+                    // INVENTORY GUARD — every sellable product must resolve to a
+                    // recipe or to its own Purchasable stock item, and every
+                    // ingredient must be covered by stock. A product with neither
+                    // blocks here, exactly as the live preview above shows.
                     const guardOrder = {
                       id: 'guard-preview',
                       items: unifiedOrder.orderItems.map((item) => ({
@@ -3079,9 +3212,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                     setShowPaymentModal(true);
                   }
                 }}
-                disabled={unifiedOrder.orderItems.length === 0 || total <= 0 || guardBlocked || (unifiedOrder.orderType === 'dine-in' && (!unifiedOrder.waiterName || !unifiedOrder.tableNumber)) || (unifiedOrder.orderType === 'delivery' && (!unifiedOrder.riderName || !unifiedOrder.deliveryPhone || !unifiedOrder.deliveryAddress))}
+                disabled={payDisabled}
                 className={`flex-1 py-2 rounded-lg font-semibold transition-colors ${
-                  unifiedOrder.orderItems.length === 0 || total <= 0 || guardBlocked || (unifiedOrder.orderType === 'dine-in' && (!unifiedOrder.waiterName || !unifiedOrder.tableNumber)) || (unifiedOrder.orderType === 'delivery' && (!unifiedOrder.riderName || !unifiedOrder.deliveryPhone || !unifiedOrder.deliveryAddress))
+                  payDisabled
                     ? 'bg-gray-400 text-gray-600 dark:bg-neutral-800 dark:text-neutral-500 cursor-not-allowed'
                     : 'bg-black text-white hover:bg-gray-900'
                 }`} 
@@ -3090,14 +3223,19 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                 Proceed to Payment
               </button>
             </div>
+            {payBlockReason && (
+              <p className="mt-1.5 text-[10px] font-medium text-red-600">{payBlockReason}</p>
+            )}
           </div>
         </div>
         </>
         )}
+        </div>
       </div>
 
       {/* RIGHT SECTION - Receipt/Invoice */}
-        <div className="w-full shrink-0 lg:w-[335px] bg-white rounded-lg border border-gray-200 flex flex-col relative">
+        <div className="w-full shrink-0 lg:w-[335px] bg-white rounded-lg border border-gray-200 flex flex-col relative overflow-hidden">
+        <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" style={{ zoom: 0.93 }}>
         {selectedHistoryOrder && (
           <button
             onClick={() => setSelectedHistoryOrder(null)}
@@ -3115,6 +3253,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               tickets with it. */}
           <div>
           <div ref={receiptPrintRef}>
+          {showDraftSlip ? (
           <ReceiptSlip
             mode={displayOrder ? 'completed' : 'draft'}
             invoiceNumber={displayOrder ? displayOrder.orderNumber : previewIdentity.orderNumber}
@@ -3160,6 +3299,13 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             grandTotal={displayOrder ? displayOrder.total : total}
             paymentOrder={displayOrder ?? null}
           />
+          ) : (
+            <div className="px-6 py-10 text-center">
+              <p className="text-[11px] font-medium text-slate-500">
+                No items yet — tap a product to start the ticket.
+              </p>
+            </div>
+          )}
           </div>
 
           {/* The stack the cashier sees — every category, exactly as before routing. */}
@@ -3186,6 +3332,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
           <div className="p-2 space-y-2">
             <div className="grid grid-cols-2 gap-2">
               <button
+                ref={printTokenBtnRef}
                 onClick={handlePrintCategoryTokens}
                 className="bg-red-600 text-white py-2 rounded-lg font-semibold hover:bg-red-700 transition-colors"
                 style={{ fontSize: '13px' }}
@@ -3193,6 +3340,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                 Print Token
               </button>
               <button
+                ref={printSlipBtnRef}
                 onClick={handlePrintReceipt}
                 className="bg-black text-white py-2 rounded-lg font-semibold hover:bg-gray-900 transition-colors"
                 style={{ fontSize: '13px' }}
@@ -3202,12 +3350,15 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             </div>
           </div>
         ) : (
-          <div className="p-2 bg-pink-100">
-            <p className="font-semibold text-red-600 text-[10px] text-center">AWAITING PAYMENT</p>
-            <p className="text-red-600 text-[10px] text-center">{unifiedOrder.orderItems.length} items in order</p>
-            <p className="text-red-600 text-[10px] text-center">Due: {getCurrency().symbol} {Math.floor(total)}</p>
-          </div>
+          unifiedOrder.orderItems.length > 0 && (
+            <div className="p-2 bg-pink-100">
+              <p className="font-semibold text-red-600 text-[10px] text-center">AWAITING PAYMENT</p>
+              <p className="text-red-600 text-[10px] text-center">{unifiedOrder.orderItems.length} items in order</p>
+              <p className="text-red-600 text-[10px] text-center">Due: {getCurrency().symbol} {Math.floor(total)}</p>
+            </div>
+          )
         )}
+        </div>
       </div>
       </div>
     </div>
@@ -3221,6 +3372,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     >
       <div
         className="relative w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-2xl"
+        style={{ zoom: 0.93 }}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="sale-blocked-title"
@@ -3302,7 +3454,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       product/variant, persist-until-retired: the guard effect owns show /
       dismiss via sileo.error / sileo.dismiss (fired with duration: null). */}
   {toasterPortalReady &&
-    createPortal(<Toaster position="top-center" theme="light" />, document.body)}
+    createPortal(<Toaster position="top-center" theme={theme} />, document.body)}
 
   {/* Customer Profile & Credit History Drawer */}
   {showCustomerDrawer && (drawerCustomer || matchedCustomer || activeCustomerPhone) && (() => {
@@ -3362,7 +3514,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
           `}</style>
           <div
             className="bg-white shadow-2xl flex flex-col cust-drawer-in"
-            style={{ width: '400px', maxWidth: 'calc(100vw - 16px)', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', borderRadius: '10px', overflow: 'hidden' }}
+            style={{ width: '400px', maxWidth: 'calc(100vw - 16px)', height: 'min(770px, 88vh)', marginTop: '60px', marginLeft: '10px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', zoom: 0.93 }}
             onClick={e => e.stopPropagation()}
           >
             {/* Header */}
@@ -3472,6 +3624,43 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
 
             {/* Scrollable body */}
             <div className="flex-1 overflow-y-auto cust-drawer-scroll">
+              {/* Gift Card Lookup */}
+              <div className="px-4 pt-3 pb-2 border-b border-gray-100">
+                <p className="text-[10px] font-bold uppercase text-gray-400 tracking-wider mb-1.5">Gift Card Lookup</p>
+                <input
+                  type="text"
+                  value={giftCardLookupCode}
+                  onChange={(e) => setGiftCardLookupCode(e.target.value.toUpperCase())}
+                  placeholder="Enter gift card code (e.g. GC-...)"
+                  className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-mono font-semibold text-gray-900 focus:border-black focus:outline-none uppercase"
+                />
+                {giftCardLookupCode.trim() !== '' && (() => {
+                  const q = giftCardLookupCode.trim().toUpperCase();
+                  const card = giftCards.find((g) => g.code.toUpperCase() === q);
+                  if (!card) {
+                    return <p className="mt-1 text-[10px] text-gray-400">No gift card matching &ldquo;{q}&rdquo;</p>;
+                  }
+                  const holder = findCustomerByPhone(card.customerPhone);
+                  return (
+                    <div className="mt-1.5 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-2 text-[10px] space-y-0.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono font-bold text-gray-900">{card.code}</span>
+                        <span className={`rounded px-1.5 py-0.5 font-bold ${card.status === 'Active' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                          {card.status}
+                        </span>
+                      </div>
+                      <p className="text-gray-600">
+                        Holder: <span className="font-semibold text-gray-900">{card.customerName}</span> ({card.customerPhone})
+                      </p>
+                      <p className="text-gray-600">
+                        Card Value: <span className="font-bold text-gray-900">{getCurrency().symbol} {card.amount.toLocaleString('en-US')}</span>
+                        {holder ? ` · Wallet Bal: ${getCurrency().symbol} ${Math.round(holder.creditBalance).toLocaleString('en-US')}` : ''}
+                      </p>
+                    </div>
+                  );
+                })()}
+              </div>
+
               {/* Orders section */}
               <div className="px-4 pt-3 pb-2">
                 <p className="text-[10px] font-bold uppercase text-gray-400 tracking-wider mb-2">Recent Orders ({custOrders.length})</p>
@@ -3514,7 +3703,45 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                               {o.items.length > 3 ? ` +${o.items.length - 3} more` : ''}
                             </p>
                           )}
-                          <p className="text-[9px] text-gray-300 mt-0.5">{o.timestamp || new Date(o.createdAt).toLocaleString()}</p>
+                          <div className="flex items-center justify-between mt-1">
+                            <p className="text-[9px] text-gray-300">{o.timestamp || new Date(o.createdAt).toLocaleString()}</p>
+                            {o.items && o.items.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const rebuilt: OrderItem[] = o.items.map((it, i) => {
+                                    const qty = Math.max(1, it.quantity || 1);
+                                    const unitPrice = it.price ?? (it.total ? it.total / qty : 0);
+                                    return {
+                                      id: it.id || `reorder-${o.orderNumber}-${i}-${Date.now()}`,
+                                      name: it.name,
+                                      category: it.category,
+                                      quantity: qty,
+                                      price: unitPrice,
+                                      total: unitPrice * qty,
+                                      notes: it.notes,
+                                      dealItems: it.dealItems,
+                                      dealComponents: it.dealComponents,
+                                      productName: it.productName,
+                                      variant: it.variant,
+                                    };
+                                  });
+                                  setSelectedHistoryOrder(null);
+                                  updateOrder({ orderItems: rebuilt });
+                                  setShowCustomerDrawer(false);
+                                  setDrawerCustomer(null);
+                                  addNotification(
+                                    'reorder',
+                                    'Order Loaded',
+                                    `${rebuilt.length} ${rebuilt.length === 1 ? 'item' : 'items'} loaded from ${bp} into current cart.`,
+                                  );
+                                }}
+                                className="rounded bg-black px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-gray-800 transition-colors"
+                              >
+                                Reorder
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -3556,9 +3783,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   {/* Payment Modal */}
   {showPaymentModal && (
       <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setShowPaymentModal(false)}>
-        <div className="bg-white rounded-lg shadow-2xl w-full max-w-md h-auto overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <div className="flex h-[min(770px,88vh)] w-full max-w-md flex-col overflow-hidden rounded-lg bg-white shadow-2xl" style={{ zoom: 0.93 }} onClick={(e) => e.stopPropagation()}>
           {/* Modal Header */}
-            <div className="flex items-center justify-between px-4 py-[15px] rounded-t-lg bg-black text-white">
+            <div className="flex shrink-0 items-center justify-between px-4 py-[15px] rounded-t-lg bg-black text-white">
             <h2 className="font-bold text-[14px] ml-[4px] text-white">Payment</h2>
             <button 
                 onClick={() => setShowPaymentModal(false)}
@@ -3569,14 +3796,15 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
           </div>
 
           {/* Modal Content */}
-          <div className="px-6 pt-5 pb-2 space-y-3 min-h-96">
+          <div className="flex-1 overflow-y-auto px-6 pt-5 pb-2 space-y-3">
             {/* Bill Summary */}
             <div className="bg-white rounded-lg py-2 px-5 text-black text-center mb-2 -mt-2">
               <p className="text-gray-600 text-[11px] font-semibold tracking-widest mb-1">TOTAL AMOUNT</p>
               <p className="text-xl font-bold">{getCurrency().symbol} {total.toFixed(2)}</p>
             </div>
 
-            {/* Payment Method Tabs — styled like the customer drawer's tab pills */}
+            {allergyWarning}
+            {/* Payment Method Tabs - styled like the customer drawer's tab pills */}
             <div className="flex gap-2 rounded-lg border border-gray-200 p-2">
               {(['split', 'cash', 'online', 'card'] as const).map((method) => (
                 <button
@@ -3597,26 +3825,18 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             {paymentMethod === 'cash' && (
               <div>
                 <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
-                <div className="grid grid-cols-3 gap-2">
-                <button 
-                  onClick={() => setCashReceived(total.toFixed(2))}
-                  className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
-                >
-                  {getCurrency().symbol} {total.toFixed(2)}
-                </button>
-                <button 
-                  onClick={() => setCashReceived('500')}
-                  className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
-                >
-                  {getCurrency().symbol} 500.00
-                </button>
-                <button 
-                  onClick={() => setCashReceived('1000')}
-                  className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
-                >
-                  {getCurrency().symbol} 1,000.00
-                </button>
-              </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {quickTenderAmounts(total).map((amt, i) => (
+                    <button
+                      key={`cash-q-${amt}-${i}`}
+                      type="button"
+                      onClick={() => setCashReceived(amt.toFixed(2))}
+                      className="py-2 px-2 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-[11px] transition-all duration-150 hover:shadow-sm whitespace-nowrap"
+                    >
+                      {i === 0 ? `Exact` : `${getCurrency().symbol} ${amt.toLocaleString('en-US')}`}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -3645,76 +3865,117 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               </div>
             )}
 
-            {/* Split Payment Inputs */}
-            {paymentMethod === 'split' && (
-              <div className="space-y-3">
-                <div className="flex gap-3">
-                  <div className="flex-1">
-                    <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">CASH</p>
-                    <input 
-                      type="number"
-                      value={splitCash}
-                      onChange={(e) => setSplitCash(e.target.value)}
-                      placeholder="Enter cash amount"
-                      className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
-                    />
+            {/* Split Payment Inputs — Cash + Card + Online */}
+            {paymentMethod === 'split' && (() => {
+              const cash = parseFloat(splitCash) || 0;
+              const card = parseFloat(splitCard) || 0;
+              const online = parseFloat(splitOnline) || 0;
+              const paid = cash + card + online;
+              const remaining = total - paid;
+              const fillRemaining = (which: 'cash' | 'card' | 'online') => {
+                const others =
+                  which === 'cash'
+                    ? card + online
+                    : which === 'card'
+                      ? cash + online
+                      : cash + card;
+                const due = Math.max(0, total - others);
+                const val = due > 0 ? due.toFixed(2) : '';
+                if (which === 'cash') setSplitCash(val);
+                else if (which === 'card') setSplitCard(val);
+                else setSplitOnline(val);
+              };
+              return (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <p className="text-gray-700 text-[11px] font-semibold tracking-wide">CASH</p>
+                        <button
+                          type="button"
+                          onClick={() => fillRemaining('cash')}
+                          className="text-[10px] font-semibold text-gray-500 hover:text-black underline"
+                        >
+                          Fill
+                        </button>
+                      </div>
+                      <input
+                        type="number"
+                        value={splitCash}
+                        onChange={(e) => setSplitCash(e.target.value)}
+                        placeholder="0"
+                        className="w-full px-2.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <p className="text-gray-700 text-[11px] font-semibold tracking-wide">CARD</p>
+                        <button
+                          type="button"
+                          onClick={() => fillRemaining('card')}
+                          className="text-[10px] font-semibold text-gray-500 hover:text-black underline"
+                        >
+                          Fill
+                        </button>
+                      </div>
+                      <input
+                        type="number"
+                        value={splitCard}
+                        onChange={(e) => setSplitCard(e.target.value)}
+                        placeholder="0"
+                        className="w-full px-2.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <p className="text-gray-700 text-[11px] font-semibold tracking-wide">ONLINE</p>
+                        <button
+                          type="button"
+                          onClick={() => fillRemaining('online')}
+                          className="text-[10px] font-semibold text-gray-500 hover:text-black underline"
+                        >
+                          Fill
+                        </button>
+                      </div>
+                      <input
+                        type="number"
+                        value={splitOnline}
+                        onChange={(e) => setSplitOnline(e.target.value)}
+                        placeholder="0"
+                        className="w-full px-2.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
+                      />
+                    </div>
                   </div>
-                  <div className="flex-1">
-                    <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">ONLINE</p>
-                    <input 
-                      type="number"
-                      value={splitOnline}
-                      onChange={(e) => setSplitOnline(e.target.value)}
-                      placeholder="Enter online amount"
-                      className="w-full px-3.5 py-2.5 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-black focus:ring-4 focus:ring-gray-200 text-xs transition-all"
-                    />
+                  <div className={`p-[11px] rounded-lg border-2 ${remaining > 0 ? 'bg-orange-50 border-orange-200' : 'bg-green-50 border-green-200'}`}>
+                    <div className="text-[11px] flex justify-between mb-[7px] text-gray-700">
+                      <span className="font-medium">Total Paid (Cash + Card + Online)</span>
+                      <span className="font-semibold">{getCurrency().symbol} {paid.toFixed(2)}</span>
+                    </div>
+                    <div className={`text-[11px] flex justify-between font-bold ${remaining > 0 ? 'text-orange-700' : 'text-green-700'}`}>
+                      <span>{remaining > 0 ? 'Remaining' : 'Excess'}</span>
+                      <span>{getCurrency().symbol} {Math.abs(remaining).toFixed(2)}</span>
+                    </div>
                   </div>
                 </div>
-                {(() => {
-                  const cash = parseFloat(splitCash) || 0;
-                  const online = parseFloat(splitOnline) || 0;
-                  const paid = cash + online;
-                  const remaining = total - paid;
-                  return (
-                    <div className={`p-[11px] rounded-lg border-2 ${remaining > 0 ? 'bg-orange-50 border-orange-200' : 'bg-green-50 border-green-200'}`}>
-                      <div className="text-[11px] flex justify-between mb-[7px] text-gray-700">
-                        <span className="font-medium">Total Paid</span>
-                        <span className="font-semibold">{getCurrency().symbol} {paid.toFixed(2)}</span>
-                      </div>
-                      <div className={`text-[11px] flex justify-between font-bold ${remaining > 0 ? 'text-orange-700' : 'text-green-700'}`}>
-                        <span>{remaining > 0 ? 'Remaining' : 'Excess'}</span>
-                        <span>{getCurrency().symbol} {Math.abs(remaining).toFixed(2)}</span>
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-            )}
+              );
+            })()}
 
             {/* Online Payment Input */}
             {paymentMethod === 'online' && (
               <div className="space-y-3">
                 <div>
                   <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
-                  <div className="grid grid-cols-3 gap-2">
-                    <button 
-                      onClick={() => setCashReceived(total.toFixed(2))}
-                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
-                    >
-                      {getCurrency().symbol} {total.toFixed(2)}
-                    </button>
-                    <button 
-                      onClick={() => setCashReceived('500')}
-                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
-                    >
-                      {getCurrency().symbol} 500.00
-                    </button>
-                    <button 
-                      onClick={() => setCashReceived('1000')}
-                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
-                    >
-                      {getCurrency().symbol} 1,000.00
-                    </button>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {quickTenderAmounts(total).map((amt, i) => (
+                      <button
+                        key={`online-q-${amt}-${i}`}
+                        type="button"
+                        onClick={() => setCashReceived(amt.toFixed(2))}
+                        className="py-2 px-2 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-[11px] transition-all duration-150 hover:shadow-sm whitespace-nowrap"
+                      >
+                        {i === 0 ? `Exact` : `${getCurrency().symbol} ${amt.toLocaleString('en-US')}`}
+                      </button>
+                    ))}
                   </div>
                 </div>
                 <div>
@@ -3746,25 +4007,17 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               <div className="space-y-3">
                 <div>
                   <p className="text-gray-700 text-[11px] font-semibold tracking-wide mb-2">QUICK AMOUNTS</p>
-                  <div className="grid grid-cols-3 gap-2">
-                    <button 
-                      onClick={() => setCashReceived(total.toFixed(2))}
-                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
-                    >
-                      {getCurrency().symbol} {total.toFixed(2)}
-                    </button>
-                    <button 
-                      onClick={() => setCashReceived('500')}
-                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
-                    >
-                      {getCurrency().symbol} 500.00
-                    </button>
-                    <button 
-                      onClick={() => setCashReceived('1000')}
-                      className="py-2.5 px-3.5 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-xs transition-all duration-150 hover:shadow-md"
-                    >
-                      {getCurrency().symbol} 1,000.00
-                    </button>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {quickTenderAmounts(total).map((amt, i) => (
+                      <button
+                        key={`card-q-${amt}-${i}`}
+                        type="button"
+                        onClick={() => setCashReceived(amt.toFixed(2))}
+                        className="py-2 px-2 border-2 border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-400 font-semibold text-[11px] transition-all duration-150 hover:shadow-sm whitespace-nowrap"
+                      >
+                        {i === 0 ? `Exact` : `${getCurrency().symbol} ${amt.toLocaleString('en-US')}`}
+                      </button>
+                    ))}
                   </div>
                 </div>
                 <div>
@@ -3790,6 +4043,47 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                 </div>
               </div>
             )}
+
+            {/* Compact Gift Card Code Lookup at Checkout */}
+            <div className="pt-1 border-t border-gray-100">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={giftCardLookupCode}
+                  onChange={(e) => setGiftCardLookupCode(e.target.value.toUpperCase())}
+                  placeholder="Check Gift Card code (optional, e.g. GC-...)"
+                  className="flex-1 rounded-lg border border-gray-200 px-3 py-1.5 text-[11px] font-mono font-semibold text-gray-900 focus:border-black focus:outline-none uppercase"
+                />
+                {giftCardLookupCode && (
+                  <button
+                    type="button"
+                    onClick={() => setGiftCardLookupCode('')}
+                    className="text-[10px] font-semibold text-gray-500 hover:text-black px-1.5"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              {giftCardLookupCode.trim() !== '' && (() => {
+                const q = giftCardLookupCode.trim().toUpperCase();
+                const card = giftCards.find((g) => g.code.toUpperCase() === q);
+                if (!card) {
+                  return <p className="mt-1 text-[10px] text-gray-400">No gift card found for &ldquo;{q}&rdquo;</p>;
+                }
+                const holder = findCustomerByPhone(card.customerPhone);
+                return (
+                  <div className="mt-1.5 flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-[10px]">
+                    <span className="text-gray-700 truncate">
+                      <span className="font-bold text-gray-900">{card.customerName}</span> · {getCurrency().symbol} {card.amount.toLocaleString('en-US')}
+                      {holder ? ` (Wallet: ${getCurrency().symbol} ${Math.round(holder.creditBalance).toLocaleString('en-US')})` : ''}
+                    </span>
+                    <span className={`shrink-0 ml-2 rounded px-1.5 py-0.5 font-bold ${card.status === 'Active' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                      {card.status}
+                    </span>
+                  </div>
+                );
+              })()}
+            </div>
 
             {/* Action Buttons */}
             {(() => {
@@ -3930,6 +4224,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                   // Who punched it: the signed-in operator, read by Live Orders
                   // and Order History in place of their old invented cashier names.
                   cashier: operatorName,
+                  shiftId: getOpenShift()?.id,
                   items: unifiedOrder.orderItems.map(item => ({
                     id: item.id,
                     name: item.name,
@@ -4050,6 +4345,36 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                   } catch (err) {
                     console.error('[crm] recordCustomerOrder failed:', err);
                   }
+                  if (whatsapp.autoSendReceipt) {
+                    void sendReceiptImageToCustomerWhatsApp(
+                      activePhone,
+                      {
+                        reference: invoiceLabel(finalOrderNumber),
+                        lines: unifiedOrder.orderItems.map((it) => ({
+                          name: it.name,
+                          quantity: it.quantity,
+                          amount: (it.price ?? 0) * (it.quantity || 1),
+                        })),
+                        discount: completedSnapshot.discount?.amount,
+                        tax: completedSnapshot.tax?.amount,
+                        total,
+                        currency: getCurrency().symbol,
+                        table: unifiedOrder.tableNumber || undefined,
+                        customerName: unifiedOrder.customerName || undefined,
+                        customerPhone: activePhone,
+                        orderType:
+                          unifiedOrder.orderType === 'dine-in'
+                            ? 'Dine-In'
+                            : unifiedOrder.orderType === 'takeaway'
+                            ? 'Takeaway'
+                            : 'Delivery',
+                        paymentMethod: paymentMethod.charAt(0).toUpperCase() + paymentMethod.slice(1),
+                      },
+                      whatsapp,
+                    ).catch((err) => {
+                      console.error('[whatsapp] auto receipt image handoff failed:', err);
+                    });
+                  }
                 }
 
                 setCompletedOrders((prev) => {
@@ -4157,9 +4482,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   {/* Discount Modal */}
   {showDiscountModal && (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setShowDiscountModal(false)}>
-      <div className="bg-white rounded-lg shadow-2xl w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+      <div className="flex h-[min(770px,88vh)] w-full max-w-md flex-col overflow-hidden rounded-lg bg-white shadow-2xl" style={{ zoom: 0.93 }} onClick={(e) => e.stopPropagation()}>
         {/* Modal Header */}
-          <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white rounded-t-lg">
+          <div className="flex shrink-0 items-center justify-between px-4 py-[15px] bg-black text-white rounded-t-lg">
           <h2 className="font-bold text-[14px] ml-[4px] text-white">Apply Discount</h2>
           <button 
             onClick={() => setShowDiscountModal(false)}
@@ -4170,37 +4495,210 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
         </div>
 
         {/* Modal Content */}
-        <div className="p-6 space-y-4">
+        <div className="flex-1 overflow-y-auto p-6 space-y-4">
           {/* Tabs */}
-          <div className="flex gap-3">
+          <div className="flex gap-2">
             <button
               onClick={() => {
+                setDiscountTab('percentage');
                 setDiscountType('percentage');
                 setDiscountInput('');
+                setPromoError('');
               }}
               className={`flex-1 py-[11px] rounded-lg font-semibold text-xs transition-all ${
-                discountType === 'percentage'
-                  ? 'bg-gray-200 text-black'
-                  : 'bg-gray-100 text-gray-600'
+                discountTab === 'percentage'
+                  ? 'bg-black text-white'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
               }`}
             >
               Percentage (%)
             </button>
             <button
               onClick={() => {
+                setDiscountTab('fixed');
                 setDiscountType('fixed');
                 setDiscountInput('');
+                setPromoError('');
               }}
               className={`flex-1 py-[11px] rounded-lg font-semibold text-xs transition-all ${
-                discountType === 'fixed'
-                  ? 'bg-gray-200 text-black'
-                  : 'bg-gray-100 text-gray-600'
+                discountTab === 'fixed'
+                  ? 'bg-black text-white'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
               }`}
             >
               Fixed Amount
             </button>
+            <button
+              onClick={() => {
+                setDiscountTab('promo');
+                setPromoError('');
+              }}
+              className={`flex-1 py-[11px] rounded-lg font-semibold text-xs transition-all ${
+                discountTab === 'promo'
+                  ? 'bg-black text-white'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
+            >
+              Promo / Rules
+            </button>
           </div>
 
+          {discountTab === 'promo' ? (
+            <div className="space-y-3">
+              {/* Coupon / Promo code input */}
+              <div>
+                <label className="block text-[10px] font-semibold uppercase text-gray-500 mb-1.5">
+                  Enter Coupon / Promo Code
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={promoCodeInput}
+                    onChange={(e) => {
+                      setPromoCodeInput(e.target.value.toUpperCase());
+                      setPromoError('');
+                    }}
+                    placeholder="e.g. SAVE20"
+                    className="flex-1 px-3 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-black bg-white text-xs font-mono font-semibold uppercase"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const code = normalizeCode(promoCodeInput);
+                      if (!code) {
+                        setPromoError('Enter a promo or coupon code.');
+                        return;
+                      }
+                      const expectedRuleId = couponRuleIdFor(code);
+                      const matchedRule = availableDiscountRules.find(
+                        (r) =>
+                          r.id === expectedRuleId ||
+                          normalizeCode(r.id.replace(/^DISC-coupon-/i, '')) === code ||
+                          normalizeCode(r.name) === code,
+                      );
+                      if (matchedRule) {
+                        setPromoCodeInput('');
+                        setPromoError('');
+                        chooseDiscountRule(matchedRule);
+                        return;
+                      }
+                      const matchedCoupon = couponsState.coupons.find(
+                        (c) => normalizeCode(c.code) === code,
+                      );
+                      if (!matchedCoupon) {
+                        setPromoError(`No active promo or coupon found for "${code}".`);
+                        return;
+                      }
+                      if (matchedCoupon.status !== 'live') {
+                        setPromoError(`Coupon "${code}" is currently ${matchedCoupon.status}.`);
+                        return;
+                      }
+                      if (!isWithinValidity(matchedCoupon)) {
+                        setPromoError(`Coupon "${code}" is outside its valid date range.`);
+                        return;
+                      }
+                      const minOrder = couponFromPaisa(matchedCoupon.minOrderPaisa);
+                      if (minOrder > 0 && subtotal < minOrder) {
+                        setPromoError(`Requires min order of ${getCurrency().symbol} ${minOrder.toFixed(0)}.`);
+                        return;
+                      }
+                      const val =
+                        matchedCoupon.type === 'percentage'
+                          ? matchedCoupon.percent ?? 0
+                          : couponFromPaisa(matchedCoupon.fixedPaisa ?? 0);
+                      if (val <= 0) {
+                        setPromoError(`Coupon "${code}" has no valid discount value.`);
+                        return;
+                      }
+                      updateOrder({
+                        discount: {
+                          type: matchedCoupon.type,
+                          value: val,
+                          id: matchedCoupon.discountId ?? expectedRuleId,
+                          name: `${matchedCoupon.code} (${matchedCoupon.label})`,
+                        },
+                      });
+                      addNotification(
+                        'discount',
+                        'Coupon Applied',
+                        `${matchedCoupon.code} (${matchedCoupon.type === 'percentage' ? `${val}%` : `${getCurrency().symbol} ${val}`}) applied.`,
+                      );
+                      setPromoCodeInput('');
+                      setPromoError('');
+                      setShowDiscountModal(false);
+                    }}
+                    className="px-4 py-2.5 bg-black text-white rounded-lg text-xs font-semibold hover:bg-gray-800 transition-colors"
+                  >
+                    Apply
+                  </button>
+                </div>
+                {promoError && (
+                  <p className="mt-1.5 text-[11px] font-semibold text-red-600">{promoError}</p>
+                )}
+              </div>
+
+              {/* Active Admin Discount Rules */}
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-2">
+                  Active Discount Rules ({availableDiscountRules.length})
+                </p>
+                {availableDiscountRules.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-gray-200 py-5 text-center text-xs text-gray-400">
+                    No active discount rules available for this order total.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                    {availableDiscountRules.map((rule) => (
+                      <button
+                        key={rule.id}
+                        type="button"
+                        onClick={() => chooseDiscountRule(rule)}
+                        className="w-full flex items-center justify-between rounded-lg border border-gray-200 px-3 py-2.5 text-left hover:border-black hover:bg-gray-50 transition-colors"
+                      >
+                        <div className="min-w-0 pr-2">
+                          <p className="text-xs font-bold text-gray-900 truncate">{rule.name}</p>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            {rule.id.startsWith('DISC-coupon-') && (
+                              <span className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-gray-600">
+                                {rule.id.replace('DISC-coupon-', '')}
+                              </span>
+                            )}
+                            {rule.requiresManagerApproval && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">
+                                <Lock className="h-2.5 w-2.5" /> PIN
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded-md bg-black px-2 py-1 text-[11px] font-bold text-white">
+                          {rule.type === 'percentage'
+                            ? `${rule.value}%`
+                            : `${getCurrency().symbol} ${rule.value}`}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {unifiedOrder.discount && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDiscountInput('');
+                    setPromoCodeInput('');
+                    updateOrder({ discount: null });
+                    setShowDiscountModal(false);
+                    addNotification('discount-removed', 'Discount Removed', 'The discount was removed from the current order.');
+                  }}
+                  className="w-full py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
+                >
+                  Clear Current Discount
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
           {/* Input Field */}
           <input
             type="number"
@@ -4322,7 +4820,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                       value: parseFloat(discountInput)
                     }
                   });
-                  addNotification('discount', 'Discount Applied', `${discountType === 'percentage' ? `${discountInput}%` : `���${discountInput}`} discount applied to the current order.`);
+                  addNotification('discount', 'Discount Applied', `${discountType === 'percentage' ? `${discountInput}%` : `${getCurrency().symbol} ${discountInput}`} discount applied to the current order.`);
                 }
                 setDiscountInput('');
                 setShowDiscountModal(false);
@@ -4332,6 +4830,8 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               Apply
             </button>
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>
@@ -4368,7 +4868,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             animation: slideInFromLeft 0.3s ease-out;
           }
         `}</style>
-        <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: '10px' }} onClick={(e) => e.stopPropagation()}>
+        <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'min(770px, 88vh)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: 'var(--radius-sm)', zoom: 0.93 }} onClick={(e) => e.stopPropagation()}>
         {/* Modal Header */}
         <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
           <h2 className="font-bold text-[14px] ml-[4px]">Held Orders ({heldOrders.length})</h2>
@@ -4382,14 +4882,8 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
 
         {/* Modal Content */}
         {heldOrders.length === 0 ? (
-          <div className="flex-1 px-8 pt-2 pb-4 flex flex-col items-center justify-center text-center h-full">
-            <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-3 mt-2">
-              <Pause className="w-6 h-6 fill-gray-900 text-gray-900 dark:fill-white dark:text-white" aria-hidden />
-            </div>
-            <h3 className="text-[16px] font-bold text-slate-900 mb-2">No held orders yet</h3>
-            <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
-              Pause table orders and save them as active sessions.
-            </p>
+          <div className="flex-1 px-8 pt-2 pb-4 flex items-center justify-center text-center h-full">
+            <p className="text-[11px] font-medium text-slate-500">No held orders yet</p>
           </div>
         ) : (
                   <div className="px-6 py-4 space-y-3 flex-1 overflow-y-auto scrollbar-hide" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
@@ -4411,6 +4905,18 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                     </div>
                   </div>
                   <div className="flex gap-1.5">
+                    {order.type === 'Dine-in' && dineInTables.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTransferringHoldId((curr) => (curr === order.id ? null : order.id))
+                        }
+                        title="Move Table"
+                        className="flex items-center rounded-md border border-gray-300 bg-white px-2 py-1 text-[10px] font-semibold text-gray-800 transition-colors hover:border-black hover:bg-gray-100"
+                      >
+                        Move
+                      </button>
+                    )}
                     <button
                   onClick={() => {
                   // Atomically restore the ENTIRE unified order state exactly as it was held
@@ -4481,9 +4987,57 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                   </p>
                   {order.discount && (
                     <p className="text-[10px] text-gray-600 mt-1">
-                      Discount: {order.discount.type === 'percentage' ? `${order.discount.value}%` : `₹${order.discount.value}`}
+                      Discount: {order.discount.type === 'percentage' ? `${order.discount.value}%` : `${getCurrency().symbol} ${order.discount.value}`}
                     </p>
                   )}
+                  {transferringHoldId === order.id && order.type === 'Dine-in' && (() => {
+                    const busyTables = new Set(
+                      heldOrders
+                        .filter((h) => h.id !== order.id && h.type === 'Dine-in' && h.tableNumber)
+                        .map((h) => String(h.tableNumber)),
+                    );
+                    const freeTables = dineInTables.filter(
+                      (t) => String(t.name) !== String(order.tableNumber) && !busyTables.has(String(t.name)),
+                    );
+                    return (
+                      <div className="mt-2.5 rounded-md border border-gray-200 bg-white p-2">
+                        <p className="text-[10px] font-bold uppercase text-gray-500 mb-1.5">
+                          Move {order.tableNumber || 'Order'} to table:
+                        </p>
+                        {freeTables.length === 0 ? (
+                          <p className="text-[10px] text-gray-400">No free tables available</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {freeTables.map((t) => (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => {
+                                  const nextTable = t.name;
+                                  const updatedHold = { ...order, tableNumber: nextTable };
+                                  setHeldOrders(
+                                    heldOrders.map((h) => (h.id === order.id ? updatedHold : h)),
+                                  );
+                                  upsertHeldDineInMirror(updatedHold);
+                                  setTransferringHoldId(null);
+                                  addNotification(
+                                    'table-transfer',
+                                    'Table Transferred',
+                                    `${order.invoiceLabel} moved from ${order.tableNumber || 'unassigned'} to ${nextTable}.`,
+                                    undefined,
+                                    invoiceLabelWithTable(order.invoiceLabel, 'dine-in', nextTable),
+                                  );
+                                }}
+                                className="rounded border border-gray-300 bg-gray-50 px-2 py-1 text-[10px] font-semibold text-gray-800 hover:border-black hover:bg-black hover:text-white transition-colors"
+                              >
+                                {t.name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             ))}
@@ -4495,73 +5049,20 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   )}
 
   {/* Accessibility Settings Panel */}
-  {showAccessibilityModal && (
-    <>
-      {/* Overlay */}
-      <div
-        className="fixed inset-0 bg-black/40 z-40"
-        onClick={() => setShowAccessibilityModal(false)}
-      />
-      {/* Panel */}
-      <div className="fixed right-4 top-16 z-50 w-80 max-w-[calc(100vw-2rem)] bg-white rounded-lg shadow-2xl overflow-hidden">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
-          <h2 className="font-bold text-[14px] ml-[4px]">Accessibility Settings</h2>
-        </div>
-
-        <div className="p-4">
-          {/* Text Scale */}
-          <div>
-            <p className="text-[10px] font-bold tracking-wide text-gray-400 uppercase mb-2">Text Scale</p>
-            <div className="flex bg-gray-100 rounded-lg p-1">
-              {(['small', 'medium', 'large'] as const).map((scale) => (
-                <button
-                  key={scale}
-                  onClick={() => setTextScale(scale)}
-                  className={`flex-1 py-1.5 rounded-lg text-[12px] font-semibold capitalize transition-colors ${
-                    textScale === scale
-                      ? 'bg-black text-white shadow-sm'
-                      : 'text-gray-500 hover:text-gray-700'
-                  }`}
-                >
-                  {scale}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Toggles */}
-          <div className="mt-4 border-t border-gray-200 pt-2 space-y-1">
-            {([
-              { label: 'High Contrast Mode', value: highContrast, set: setHighContrast },
-              { label: 'Dyslexia-Friendly Font', value: dyslexiaFont, set: setDyslexiaFont },
-              { label: 'Reduce Interface Motion', value: reduceMotion, set: setReduceMotion },
-              { label: 'Turn On Tablet Mode', value: tabletMode, set: setTabletMode },
-            ] as const).map(({ label, value, set }) => (
-              <div key={label} className="flex items-center justify-between py-2">
-                <span className="text-[12px] font-semibold text-gray-900">{label}</span>
-                <button
-                  role="switch"
-                  aria-checked={value}
-                  aria-label={label}
-                  onClick={() => set(!value)}
-                  className={`relative w-10 h-5 rounded-full transition-colors flex-shrink-0 ${
-                    value ? 'bg-black' : 'bg-gray-200'
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                      value ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    </>
-  )}
+  <AccessibilitySettingsModal
+    open={showAccessibilityModal}
+    onClose={() => setShowAccessibilityModal(false)}
+    textScale={textScale}
+    setTextScale={setTextScale}
+    highContrast={highContrast}
+    setHighContrast={setHighContrast}
+    dyslexiaFont={dyslexiaFont}
+    setDyslexiaFont={setDyslexiaFont}
+    reduceMotion={reduceMotion}
+    setReduceMotion={setReduceMotion}
+    tabletMode={tabletMode}
+    setTabletMode={setTabletMode}
+  />
 
   {/* History Modal - Delivery Time Picker */}
   {showHistoryModal && (
@@ -4594,7 +5095,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             animation: slideInFromLeft 0.3s ease-out;
           }
         `}</style>
-        <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'calc(90% + 10px)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: '10px' }} onClick={(e) => e.stopPropagation()}>
+        <div className="bg-white shadow-2xl w-96 overflow-hidden flex flex-col transform transition-all duration-300 ease-out drawer-slide-in" style={{ maxWidth: 'calc(100vw - 20px)', width: '450px', height: 'min(770px, 88vh)', marginTop: '60px', marginLeft: '10px', marginRight: '-15px', borderRadius: 'var(--radius-sm)', zoom: 0.93 }} onClick={(e) => e.stopPropagation()}>
           {/* Modal Header */}
           <div className="flex items-center justify-between px-4 py-[15px] bg-black text-white">
             <h2 className="font-bold text-[14px] ml-[4px]">Order History ({completedOrders.length})</h2>
@@ -4657,14 +5158,8 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
           {/* History Content */}
           <div className="flex-1 overflow-y-auto px-5 py-4 scrollbar-hide flex flex-col gap-2 h-full">
             {completedOrders.length === 0 ? (
-  <div className="px-8 pt-2 pb-4 flex flex-col items-center justify-center text-center h-full">
-    <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-1">
-      <img src="/history.png" alt="History" className="w-7 h-7" />
-    </div>
-    <h3 className="text-[16px] font-bold text-slate-900 mb-1">No Order History Yet</h3>
-    <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
-      Your completed orders & transactions history.<br />All records will appear here.
-    </p>
+  <div className="px-8 pt-2 pb-4 flex items-center justify-center text-center h-full">
+    <p className="text-[11px] font-medium text-slate-500">No order history yet</p>
   </div>
             ) : (
               <>
@@ -5023,9 +5518,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       {/* Payment Modal for History Orders - Same UI as Main Payment Modal */}
       {showPaymentHistoryModal && paymentHistoryOrder && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setShowPaymentHistoryModal(false)}>
-          <div className="bg-white rounded-lg shadow-2xl w-full max-w-md h-auto overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+          <div className="flex h-[min(770px,88vh)] w-full max-w-md flex-col overflow-hidden rounded-lg bg-white shadow-2xl" style={{ zoom: 0.93 }} onClick={(e) => e.stopPropagation()}>
             {/* Modal Header */}
-                <div className="flex items-center justify-between px-4 py-[15px] rounded-t-lg bg-black text-white">
+                <div className="flex shrink-0 items-center justify-between px-4 py-[15px] rounded-t-lg bg-black text-white">
               <h2 className="font-bold text-[14px] ml-[4px] text-white">Payment</h2>
               <button 
                 onClick={() => {
@@ -5039,7 +5534,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             </div>
 
             {/* Modal Content */}
-          <div className="px-6 pt-5 pb-1 space-y-3 min-h-96">
+          <div className="flex-1 overflow-y-auto px-6 pt-5 pb-1 space-y-3">
               {/* Bill Summary */}
               <div className="bg-white rounded-lg py-2 px-5 text-black text-center mb-4 -mt-2">
                 <p className="text-gray-600 text-[11px] font-semibold tracking-widest mb-1">PENDING AMOUNT</p>
@@ -5240,7 +5735,48 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                 </div>
               )}
 
-              {/* Action Buttons */}
+              {/* Compact Gift Card Code Lookup at Checkout */}
+            <div className="pt-1 border-t border-gray-100">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={giftCardLookupCode}
+                  onChange={(e) => setGiftCardLookupCode(e.target.value.toUpperCase())}
+                  placeholder="Check Gift Card code (optional, e.g. GC-...)"
+                  className="flex-1 rounded-lg border border-gray-200 px-3 py-1.5 text-[11px] font-mono font-semibold text-gray-900 focus:border-black focus:outline-none uppercase"
+                />
+                {giftCardLookupCode && (
+                  <button
+                    type="button"
+                    onClick={() => setGiftCardLookupCode('')}
+                    className="text-[10px] font-semibold text-gray-500 hover:text-black px-1.5"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              {giftCardLookupCode.trim() !== '' && (() => {
+                const q = giftCardLookupCode.trim().toUpperCase();
+                const card = giftCards.find((g) => g.code.toUpperCase() === q);
+                if (!card) {
+                  return <p className="mt-1 text-[10px] text-gray-400">No gift card found for &ldquo;{q}&rdquo;</p>;
+                }
+                const holder = findCustomerByPhone(card.customerPhone);
+                return (
+                  <div className="mt-1.5 flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-[10px]">
+                    <span className="text-gray-700 truncate">
+                      <span className="font-bold text-gray-900">{card.customerName}</span> · {getCurrency().symbol} {card.amount.toLocaleString('en-US')}
+                      {holder ? ` (Wallet: ${getCurrency().symbol} ${Math.round(holder.creditBalance).toLocaleString('en-US')})` : ''}
+                    </span>
+                    <span className={`shrink-0 ml-2 rounded px-1.5 py-0.5 font-bold ${card.status === 'Active' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                      {card.status}
+                    </span>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Action Buttons */}
               <div className="flex gap-2 pt-4 pb-4">
                 <button
                   type="button"
@@ -5386,49 +5922,42 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
     </>
   )}
 
-    {/* Variant / Size Selection Modal */}
-    {variantProduct && (
-      <div
-        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
-        onClick={() => setVariantProduct(null)}
-      >
-        <div
-          className="w-full max-w-sm rounded-lg bg-white shadow-2xl overflow-hidden"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* Modal Header */}
-          <div className="flex items-center justify-between bg-black px-4 py-3">
-            <div>
-              <h3 className="text-sm font-bold text-white">{variantProduct.name}</h3>
-              <p className="text-[11px] text-white/60">Select a size to add</p>
-            </div>
-            <button
-              onClick={() => setVariantProduct(null)}
-              className="flex h-7 w-7 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white transition-colors"
-              aria-label="Close"
-            >
-              &times;
-            </button>
-          </div>
+    {/* Shift & Cash Drawer Modal */}
+    <ShiftDrawerModal
+      open={showShiftModal}
+      onClose={() => setShowShiftModal(false)}
+      orders={completedOrders}
+      operatorName={operatorName}
+      operatorId={currentUserId != null ? String(currentUserId) : undefined}
+      onNotify={(title, msg) => addNotification('shift', title, msg)}
+    />
 
-          {/* Modal Content */}
-          <div className="p-4 space-y-2">
-            {variantProduct.variants?.map((variant) => (
-              <button
-                key={variant.label}
-                onClick={() => addVariantToOrder(variantProduct, variant)}
-                className="flex w-full items-center justify-between rounded-lg border border-gray-200 px-4 py-3 text-left transition-colors hover:border-black hover:bg-gray-50"
-              >
-                <span className="text-sm font-semibold text-gray-900">{variant.label}</span>
-                <span className="rounded-full bg-black px-3 py-1 text-xs font-bold text-white">
-                  {getCurrency().symbol} {variant.price}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-    )}
+    {/* Manager PIN Gate for approval-flagged discount rules */}
+    <ManagerPinDialog
+      open={!!pinRule}
+      title="Manager Approval Required"
+      subtitle={pinRule ? `Enter manager PIN to apply "${pinRule.name}"` : undefined}
+      onApprove={() => {
+        if (pinRule) {
+          applyDiscountRule(pinRule);
+          setPinRule(null);
+        }
+      }}
+      onCancel={() => setPinRule(null)}
+    />
+
+    {/* Cashier Keyboard Shortcuts Modal */}
+    <CashierShortcutsModal
+      open={showShortcutsModal}
+      onClose={() => setShowShortcutsModal(false)}
+    />
+
+    {/* Variant / Size Selection Modal */}
+    <VariantSelectionModal
+      product={variantProduct}
+      onClose={() => setVariantProduct(null)}
+      onSelectVariant={addVariantToOrder}
+    />
 
     {/* Deal Choice Selection Modal — one picker per at-till choice, generic
         (works for pizza flavours, drinks, sides, anything the deal defines) */}
@@ -5472,7 +6001,8 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
           onClick={() => setDealProduct(null)}
         >
           <div
-            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg bg-white shadow-2xl"
+            className="flex h-[min(770px,88vh)] w-full max-w-2xl flex-col overflow-hidden rounded-lg bg-white shadow-2xl"
+            style={{ zoom: 0.93 }}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
@@ -5584,439 +6114,5 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       );
     })()}
   </div>
-  );
-}
-
-function isoToDate(iso: string): Date | undefined {
-  if (!iso) return undefined;
-  const [y, m, d] = iso.split('-').map(Number);
-  if (!y || !m || !d) return undefined;
-  return new Date(y, m - 1, d);
-}
-
-/** Format a local Date back to a yyyy-mm-dd string. */
-function dateToISO(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-/**
- * Calendar-backed date field exchanging plain yyyy-mm-dd strings — the same widget
- * the Stock Levels restock dialog uses for its expiry date, copied here rather
- * than imported across screens, as this repo does for DateField.
- */
-function DateField({
-  value,
-  onChange,
-  placeholder = 'Pick a date',
-}: {
-  value: string;
-  onChange: (iso: string) => void;
-  placeholder?: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const selected = isoToDate(value);
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={`flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-[12px] transition-colors hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-black/10 ${selected ? 'text-gray-900' : 'text-gray-400'}`}
-        >
-          <span className="tabular-nums">
-            {selected ? selected.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' }) : placeholder}
-          </span>
-          <CalendarDays className="h-4 w-4 shrink-0 text-gray-400" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent className="z-[120] w-auto overflow-hidden rounded-3xl border-black bg-black p-0 shadow-2xl" align="end" side="bottom">
-        <Calendar
-          mode="single"
-                      className="rounded-3xl border !border-black !bg-black p-4 pr-[calc(1rem+10px)] pl-[calc(1rem+10px)] text-white [--cell-size:--spacing(7)] [&_.rdp-caption_label]:font-normal [&_.rdp-caption_label]:text-white [&_.rdp-day_button]:text-white [&_.rdp-day_button:hover]:!bg-white/10 [&_.rdp-weekday]:text-white/40 [&_thead]:hidden [&_.rdp-weekdays]:!hidden [&_.rdp-month]:gap-2 [&_.rdp-month_grid]:-mt-2 [&_button]:text-white [&_[data-selected-single=true]]:!bg-white [&_[data-selected-single=true]]:!text-black [&_[data-today=true]]:!bg-white/10 [&_[data-today=true]]:!text-white"
-          selected={selected}
-          defaultMonth={selected}
-          onSelect={(date) => {
-            onChange(date ? dateToISO(date) : '');
-            setOpen(false);
-          }}
-        />
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-/**
- * Hour : Minute with up/down steppers + an AM/PM pill — the same widget the Staff
- * module uses for shift and clock times, copied here rather than imported across
- * screens. Reads and writes a 24-hour "HH:MM", which is what the reservation
- * store keeps, so the overlap rule is untouched. A native <input type="time">
- * only paints its carets on the focused segment, which is why this exists.
- */
-function TimePicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const [rawH, rawM] = (value || '00:00').split(':');
-  const h24 = Number.parseInt(rawH, 10) || 0;
-  const minute = Number.parseInt(rawM, 10) || 0;
-  const period: 'AM' | 'PM' = h24 >= 12 ? 'PM' : 'AM';
-  const hour12 = h24 % 12 === 0 ? 12 : h24 % 12;
-
-  const pad = (n: number) => n.toString().padStart(2, '0');
-
-  const emit = (h12: number, m: number, p: 'AM' | 'PM') => {
-    const h = p === 'PM' ? (h12 % 12) + 12 : h12 % 12;
-    onChange(`${pad(h)}:${pad(m)}`);
-  };
-
-  const stepHour = (dir: 1 | -1) => {
-    const next = ((hour12 - 1 + dir + 12) % 12) + 1; // wrap 1..12
-    emit(next, minute, period);
-  };
-  const stepMinute = (dir: 1 | -1) => {
-    const next = (minute + dir * 5 + 60) % 60; // wrap in 5-min steps
-    emit(hour12, next, period);
-  };
-
-  const Stepper = ({
-    label,
-    display,
-    onUp,
-    onDown,
-  }: {
-    label: string;
-    display: string;
-    onUp: () => void;
-    onDown: () => void;
-  }) => (
-    <div className="flex flex-1 items-center justify-center gap-0.5">
-      <span className="text-sm font-semibold tabular-nums leading-none text-black" aria-label={label}>
-        {display}
-      </span>
-      {/* The two carets are stacked flush at their own box height, so the only way
-          to close the gap without shrinking them is to overlap the boxes. */}
-      <div className="flex flex-col -space-y-1">
-        <button
-          type="button"
-          aria-label={`Increase ${label}`}
-          onClick={onUp}
-          className="flex h-3 w-4 items-center justify-center rounded-[3px] text-gray-400 transition-colors hover:bg-gray-100 hover:text-black"
-        >
-          <ChevronUp className="h-3 w-3" />
-        </button>
-        <button
-          type="button"
-          aria-label={`Decrease ${label}`}
-          onClick={onDown}
-          className="flex h-3 w-4 items-center justify-center rounded-[3px] text-gray-400 transition-colors hover:bg-gray-100 hover:text-black"
-        >
-          <ChevronDown className="h-3 w-3" />
-        </button>
-      </div>
-    </div>
-  );
-
-  return (
-    <div className="flex h-[38px] items-center gap-1 rounded-sm border border-gray-300 bg-white px-2 shadow-sm transition-colors focus-within:border-black/40">
-      <Stepper label="hour" display={pad(hour12)} onUp={() => stepHour(1)} onDown={() => stepHour(-1)} />
-      <span className="text-sm font-bold text-gray-300">:</span>
-      <Stepper label="minute" display={pad(minute)} onUp={() => stepMinute(1)} onDown={() => stepMinute(-1)} />
-      <div className="ml-0.5 flex shrink-0 overflow-hidden rounded-[5px] bg-gray-100 p-0.5">
-        {(['AM', 'PM'] as const).map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => emit(hour12, minute, p)}
-            className={`rounded-sm px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
-              period === p ? 'bg-black text-white shadow-sm' : 'text-gray-500 hover:text-black'
-            }`}
-          >
-            {p}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/**
- * One row shape for both table pickers — Dine In's and the booking form's — so a
- * held or reserved table reads the same way in either. A blocked table stays on
- * the list and simply cannot be picked: `blocked` maps it to the booking that
- * owns it, Dine In passing the holds that cover RIGHT NOW and the booking form
- * the ones covering the window being typed, which is what still leaves a second
- * window on the same table bookable.
- */
-function tablePickerOptions(
-  tables: { name: string; seats: number; area: string }[],
-  held: (name: string) => boolean,
-  holdsToday: Map<string, Reservation[]>,
-  blocked?: Map<string, Reservation>,
-) {
-  return tables.map((table) => {
-    const isOccupied = held(table.name);
-    const holds = holdsToday.get(table.name);
-    const blocker = blocked?.get(table.name);
-    // Not `holds?.find(holdIsLive)` — Array#find passes (value, index, array) and
-    // holdIsLive takes a second `now` argument the index would silently become.
-    const shown = blocker ?? holds?.find((r) => holdIsLive(r)) ?? holds?.find((r) => r.status === 'Booked');
-    return {
-      value: table.name,
-      label: table.name,
-      meta: `${table.area} · ${table.seats} seats`,
-      disabled: isOccupied || !!blocker,
-      tag: isOccupied ? 'On Hold' : shown ? `Reserved ${shown.startTime}` : undefined,
-    };
-  });
-}
-
-/** What the Table Number field says about a booking that holds that table now. */
-function tableHoldNote(r: Reservation | undefined): string {
-  return r ? `Reserved ${r.startTime}–${r.endTime} · ${r.guestName}` : '';
-}
-
-/**
- * Table booking, opened by the fourth cell of the order-type row. It writes only
- * to `pos:reservations` — never to the order — so a booking cannot reach the
- * kitchen, start an over-time clock or print a receipt. Renders inline in the
- * till's detail area, wearing the same label + input styling as its neighbours.
- */
-function ReservationPanel({ tables, held, holdsToday, onClose }: {
-  tables: { name: string; seats: number; area: string }[];
-  held: (name: string) => boolean;
-  holdsToday: Map<string, Reservation[]>;
-  onClose: () => void;
-}) {
-  const blank = () => ({
-    guestName: '', phone: '', date: todayKey(), startTime: '19:00', endTime: '21:00', partySize: '2',
-    tableNumber: tables[0]?.name ?? '', note: '',
-  });
-  const [form, setForm] = useState(blank);
-  const [editingId, setEditingId] = useState<number | null>(null);
-  // Which half of today's bookings the list shows. Resets with the view, because
-  // this panel unmounts when the fourth cell is toggled off.
-  const [bookingTab, setBookingTab] = useState<'pending' | 'completed'>('pending');
-  const [error, setError] = useState('');
-  const set = (key: keyof ReturnType<typeof blank>, value: string) => setForm((f) => ({ ...f, [key]: value }));
-  const bookings = useReservations();
-  const todays = bookings.filter((r) => r.date === todayKey());
-  // Two groups in the one list: what still has to be seated or billed, and what
-  // is already the record of a table having been held.
-  const pending = todays.filter((r) => !isHoldClosed(r));
-  const finished = todays.filter((r) => isHoldClosed(r));
-  const shown = bookingTab === 'pending' ? pending : finished;
-  // The store owns what a complete booking is — including the double-booking rule,
-  // which must ignore the row being edited or every edit clashes with itself.
-  const others = bookings.filter((r) => r.id !== editingId);
-  const problem = validateReservation(form, others);
-  const ready = problem === null;
-  // A disabled button needs its reason, but only once a name is typed: an empty
-  // form should not complain about a table the user has not chosen yet.
-  const clashReason = form.guestName.trim() && findTableConflict(form, others) ? problem : null;
-  // Tables another open booking already covers across the window being typed.
-  // They stay on the list, greyed and tagged with their own start time, so the
-  // cashier can see who holds a table rather than watch it go missing.
-  const blocked = tablesBookedInWindow(bookings, form, editingId);
-
-  const startEdit = (r: Reservation) => {
-    setEditingId(r.id);
-    setError('');
-    setForm({
-      guestName: r.guestName, phone: r.phone, date: r.date, startTime: r.startTime, endTime: r.endTime,
-      partySize: String(r.partySize), tableNumber: r.tableNumber, note: r.note,
-    });
-  };
-
-  const save = () => {
-    const isNew = editingId === null;
-    const result = isNew ? addReservation(form) : updateReservation(editingId, form);
-    if (!result.ok) { setError(result.error); return; }
-    const r = result.reservation;
-    sileo.success({
-      title: isNew ? 'Reservation booked' : 'Booking updated',
-      description: `${r.guestName} · ${r.date} ${r.startTime}-${r.endTime} · ${r.partySize} guests${r.tableNumber ? ` · ${r.tableNumber}` : ''}`,
-    });
-    // A new booking closes the view as it always has; an edit stays open so the
-    // list below can be checked.
-    if (isNew) { onClose(); return; }
-    setEditingId(null);
-    setForm(blank());
-  };
-
-  // The same label + input classes the dine-in / delivery detail block uses.
-  const label = 'block font-semibold text-gray-600 mb-1.5 uppercase text-[10px]';
-  const fieldBase = 'w-full px-3 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-black/20 bg-white text-black text-sm font-semibold transition-colors';
-  const field = `${fieldBase} h-10`;
-
-  // One row, used by both tabs. The top-right corner carries the actions on an
-  // open booking and the status on a closed one — which has none — and the time
-  // sits in the detail line either way.
-  const bookingRow = (r: Reservation) => (
-    <div key={r.id} className="rounded-lg border border-gray-200 px-2.5 py-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-[13px] font-semibold text-gray-900">{r.guestName}</span>
-        {isHoldClosed(r) ? (
-          <span className={`shrink-0 text-[11px] ${r.status === 'Completed' ? 'text-green-600' : 'text-gray-500'}`}>{r.status}</span>
-        ) : (
-          <div className="flex shrink-0 gap-1">
-            {r.status === 'Booked' && (
-              <button
-                onClick={() => seatAndHandOff(r.id)}
-                title="Open"
-                aria-label={`Open ${r.guestName}`}
-                className="rounded-md bg-white px-1 py-1 text-gray-900 transition-colors hover:bg-gray-50"
-              >
-                <img src="/icons/dine-in.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] mix-blend-multiply" />
-              </button>
-            )}
-            <button
-              onClick={() => setReservationStatus(r.id, 'Completed')}
-              title="Complete"
-              aria-label={`Complete ${r.guestName}`}
-              className="rounded-md bg-white px-1 py-1 text-green-600 transition-colors hover:bg-blue-50"
-            >
-              <Check className="h-[15px] w-[15px]" aria-hidden="true" />
-            </button>
-            <button
-              onClick={() => startEdit(r)}
-              title="Edit"
-              aria-label={`Edit ${r.guestName}`}
-              className="rounded-md bg-white px-1 py-1 text-gray-700 transition-colors hover:bg-gray-50"
-            >
-              <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
-            </button>
-            <button
-              onClick={() => deleteReservation(r.id)}
-              title="Delete"
-              aria-label={`Delete ${r.guestName}`}
-              className="rounded-md bg-white px-1 py-1 text-red-600 transition-colors hover:bg-red-50"
-            >
-              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
-            </button>
-          </div>
-        )}
-      </div>
-      <div className="mt-2 flex items-baseline justify-between gap-2">
-        <p className="min-w-0 truncate text-[11px] text-gray-500">
-          {[`${r.partySize} guests`, r.tableNumber || 'No table', ...(isHoldClosed(r) ? [] : [r.status])].join(' · ')}
-        </p>
-        <span className="shrink-0 text-[11px] tabular-nums text-gray-500">{r.startTime}–{r.endTime}</span>
-      </div>
-    </div>
-  );
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col px-3 pt-3 -mt-1">
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <div className="flex shrink-0 flex-col gap-2.5">
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={label}>Guest name</label>
-              <input className={field} value={form.guestName} onChange={(e) => set('guestName', e.target.value)} placeholder="Name on the booking" />
-            </div>
-            <div>
-              <label className={label}>Phone</label>
-              <input className={field} value={form.phone} onChange={(e) => set('phone', e.target.value)} placeholder="Optional" />
-            </div>
-          </div>
-          <div>
-            <label className={label}>Table Number</label>
-            <FloatingSelect
-              value={form.tableNumber}
-              placeholder="Choose table"
-              clearLabel="Not held to a table"
-              hideCheck
-              hideChevron
-              weightless
-              emptyMessage="No tables configured. Add tables in Admin → Tables."
-              options={tablePickerOptions(tables, held, holdsToday, blocked)}
-              onChange={(val) => set('tableNumber', val)}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={label}>Party size</label>
-              <input className={field} type="number" min={1} value={form.partySize} onChange={(e) => set('partySize', e.target.value)} />
-            </div>
-            <div>
-              <label className={label}>Date</label>
-              <DateField value={form.date} onChange={(v) => set('date', v)} placeholder="Pick a date" />
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={label}>Start time</label>
-              <TimePicker value={form.startTime} onChange={(v) => set('startTime', v)} />
-            </div>
-            <div>
-              <label className={label}>End time</label>
-              <TimePicker value={form.endTime} onChange={(v) => set('endTime', v)} />
-            </div>
-          </div>
-          {clashReason && <p className="text-[12px] font-semibold text-red-600">{clashReason}</p>}
-          {error && <p className="text-[12px] font-semibold text-red-600">{error}</p>}
-      </div>
-
-      {/* Today's bookings, live in the same view behind a Pending / Completed tab.
-          Open seats the party: the booking becomes a normal Dine In ticket. */}
-      <div className="mt-4 flex flex-1 flex-col gap-2">
-        {/* The field-label recipe, but black and centred. Spelled out rather than
-            appended to `label`: without tailwind-merge, two colour utilities in one
-            class list are settled by CSS order, not by which came last. */}
-        <span className="block font-semibold text-black mb-1.5 uppercase text-[10px] text-center">Today&apos;s Bookings</span>
-        {todays.length === 0 ? (
-          <p className="text-[12px] text-gray-400">Nothing booked for today yet.</p>
-        ) : (
-          <>
-            <div className="flex gap-1.5">
-              {([['pending', 'Pending', pending], ['completed', 'Completed', finished]] as const).map(
-                ([id, text, list]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={bookingTab === id}
-                    onClick={() => setBookingTab(id)}
-                    className={`flex-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-                      bookingTab === id
-                        ? 'bg-black text-white'
-                        : 'border border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
-                    }`}
-                  >
-                    {text} · {list.length}
-                  </button>
-                ),
-              )}
-            </div>
-            {shown.length === 0 ? (
-              <div className="flex flex-1 items-center justify-center">
-                <p className="text-[12px] text-gray-400">
-                  {bookingTab === 'pending' ? 'Nothing pending right now.' : 'Nothing completed yet.'}
-                </p>
-              </div>
-            ) : (
-              shown.map(bookingRow)
-            )}
-          </>
-        )}
-      </div>
-      </div>
-
-      {/* Same box as the Proceed to Payment block: full-bleed 0.5px hairline, 5.4px
-          of side and bottom padding, ~11px above the button, and the identical
-          button classes — including its gray-400 "not ready" state. */}
-      <div className="mt-auto -mx-3 border-t border-gray-200" style={{ borderTopWidth: '0.5px' }}>
-        <div className="flex gap-2 px-1.5 pb-1.5 pt-3">
-          <button
-            onClick={save}
-            disabled={!ready}
-            className={`flex-1 rounded-lg py-2 font-semibold transition-colors ${
-              ready ? 'bg-black text-white hover:bg-gray-900' : 'bg-gray-400 text-gray-600 dark:bg-neutral-800 dark:text-neutral-500 cursor-not-allowed'
-            }`}
-            style={{ fontSize: '13px' }}
-          >
-            {editingId === null ? 'Book table' : 'Update booking'}
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }

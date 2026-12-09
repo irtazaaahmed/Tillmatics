@@ -1,38 +1,30 @@
 'use client';
 
-// Finance ▸ Settlement — what the bank paid in, against what it should have.
-//
-// There is no bank feed in this app and none is invented here. The owner declares
-// the credit the bank actually made for a window; the volume, the merchant
-// discount and the expected credit are computed from the card and online tenders
-// those orders really carry. The variance is the number that matters: negative
-// means the bank short-paid, positive means a credit arrived the till cannot
-// account for.
-//
-// Cash never appears here. It is already in the drawer and settles through the
-// register shift, not through a bank batch.
+// Finance ▸ Settlement — Bank Batch Settlement & MDR Variance Register.
 
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Banknote, Landmark, Pencil, Plus, Scale, SearchX, Trash2 } from 'lucide-react';
 import {
-  FINANCE_TABLE_CELL,
-  FINANCE_TABLE_ROW,
-  FinanceEmptyState,
-  FinanceMetric,
-  FinancePanel,
-  FinanceTable,
-  FinanceToolbar,
-} from '@/components/finance/finance-ui';
-import { SearchInput } from '@/components/operations/operations-ui';
+  AlertTriangle,
+  Banknote,
+  ChevronDown,
+  Landmark,
+  Scale,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { DateField } from '@/components/ui/date-field';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
-  ActionCell,
-  ActionIconBtn,
+  Button,
+  EmptyPanel,
   FieldLabel,
   Input,
-  money,
+  Modal,
+  useToast,
 } from '@/components/inventory/inventory-ui';
-import { registerExportProvider } from '@/lib/csv-export';
-import { isDayInListWindow, RANGES, type RangeId } from '@/lib/dashboard-filters';
+import { type RangeId } from '@/lib/dashboard-filters';
+import { dayShort, round } from '@/lib/expense-model';
 import { bankVolumeOf, expectedCredit, mdrCost, settlementVariance } from '@/lib/finance-settlement';
 import {
   deleteSettlement,
@@ -40,32 +32,42 @@ import {
   useSettlements,
   type BankSettlement,
 } from '@/lib/inventory-store';
-import { businessDateOf, usePosOrders } from '@/lib/pos-store';
+import { businessDateOf, formatMoney, usePosOrders } from '@/lib/pos-store';
+import { registerExportProvider } from '@/lib/csv-export';
 
-/** Column widths: each is the widest line its cell can hold. */
-const COL_W = [184, 168, 152, 132, 92, 124, 140, 140, 140, 132, 152];
+/* -------------------------------- Constants ------------------------------- */
 
-const dayLabel = (iso: string) => {
-  const ms = Date.parse(`${iso}T00:00:00`);
-  return Number.isNaN(ms)
-    ? iso
-    : new Date(ms).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-};
-
-const windowLabel = (s: BankSettlement) => `${dayLabel(s.from)} → ${dayLabel(s.to)}`;
-
-/** Tenders that settle through a bank: card and online. Cash is excluded by design. */
 const SETTLEMENT_EXCLUDED = new Set(['CANCELLED', 'REVERSED']);
 
-/** Card/online volume falling inside an inclusive ISO day window. */
+type VarianceFilter = 'all' | 'matched' | 'short' | 'over';
+
+const VARIANCE_OPTIONS: { key: VarianceFilter; label: string }[] = [
+  { key: 'all', label: 'All Variances' },
+  { key: 'matched', label: 'Matched (0)' },
+  { key: 'short', label: 'Short-Paid' },
+  { key: 'over', label: 'Over-Paid' },
+];
+
+const COL_WIDTHS = [165, 140, 125, 115, 76, 105, 120, 120, 115, 114];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
+}
+
 function volumeBetween(days: Map<string, number>, from: string, to: string): number {
   let total = 0;
   for (const [day, v] of days) if (day >= from && day <= to) total += v;
-  return +total.toFixed(2);
+  return round(total);
 }
 
-/** One declared settlement with the volume, fee, expected credit and variance derived from live orders. */
-interface Row {
+interface SettlementRow {
   settlement: BankSettlement;
   volume: number;
   fee: number;
@@ -74,6 +76,7 @@ interface Row {
 }
 
 interface Draft {
+  id?: number;
   from: string;
   to: string;
   bank: string;
@@ -81,7 +84,6 @@ interface Draft {
   credited: string;
   mdrPct: string;
   note: string;
-  id?: number;
 }
 
 const emptyDraft = (): Draft => ({
@@ -94,26 +96,42 @@ const emptyDraft = (): Draft => ({
   note: '',
 });
 
-export default function SettlementScreen({ range }: { range: RangeId }) {
+/* ---------------------------------- Root ---------------------------------- */
+
+export default function SettlementScreen({ range: _range }: { range: RangeId }) {
   const settlements = useSettlements();
   const orders = usePosOrders();
+  const { push } = useToast();
 
-  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  const [bankFilter, setBankFilter] = useState('All');
+  const [bankOpen, setBankOpen] = useState(false);
+  const [varFilter, setVarFilter] = useState<VarianceFilter>('all');
+  const [varOpen, setVarOpen] = useState(false);
+  const [inspectRow, setInspectRow] = useState<SettlementRow | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [formErr, setFormErr] = useState<string | null>(null);
 
-  /** Card/online volume per business day, newest window first. */
+  useEffect(() => {
+    const onNew = () => {
+      setDraft(emptyDraft());
+      setFormErr(null);
+    };
+    window.addEventListener('pos:new-settlement', onNew as EventListener);
+    return () => window.removeEventListener('pos:new-settlement', onNew as EventListener);
+  }, []);
+
   const volumeByDay = useMemo(() => {
     const map = new Map<string, number>();
     for (const o of orders) {
       if (SETTLEMENT_EXCLUDED.has(o.status)) continue;
       const day = businessDateOf(o.createdAt);
-      map.set(day, +((map.get(day) ?? 0) + bankVolumeOf(o)).toFixed(2));
+      map.set(day, round((map.get(day) ?? 0) + bankVolumeOf(o)));
     }
     return map;
   }, [orders]);
 
-  const rows = useMemo<Row[]>(
+  const rows = useMemo<SettlementRow[]>(
     () =>
       settlements
         .map((s) => {
@@ -127,361 +145,635 @@ export default function SettlementScreen({ range }: { range: RangeId }) {
           };
         })
         .sort((a, b) => b.settlement.from.localeCompare(a.settlement.from) || b.settlement.id - a.settlement.id),
-    // volumeByDay is rebuilt from orders, so it is the real dependency here.
     [settlements, volumeByDay],
   );
 
-  const listed = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter(({ settlement: s }) =>
-      [s.bank, s.reference, s.note ?? '', windowLabel(s)].some((v) => v.toLowerCase().includes(q)),
-    );
-  }, [rows, query]);
+  const bankOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of settlements) if (s.bank) set.add(s.bank);
+    return ['All', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [settlements]);
 
-  const totals = useMemo(() => {
-    const periodVolume = +[...volumeByDay.entries()]
-      .filter(([day]) => isDayInListWindow(day, range))
-      .reduce((t, [, v]) => t + v, 0)
-      .toFixed(2);
-    const covered = new Set<string>();
-    for (const s of settlements) {
-      for (const day of volumeByDay.keys()) if (day >= s.from && day <= s.to) covered.add(day);
+  // Detect card/online POS sales dates not covered by any settlement batch
+  const unsettledGap = useMemo(() => {
+    const uncovered: { day: string; volume: number }[] = [];
+    for (const [day, vol] of volumeByDay) {
+      if (vol <= 0) continue;
+      const covered = settlements.some((s) => day >= s.from && day <= s.to);
+      if (!covered) uncovered.push({ day, volume: vol });
     }
-    const unsettled = +[...volumeByDay.entries()]
-      .filter(([day, v]) => v > 0 && !covered.has(day) && isDayInListWindow(day, range))
-      .reduce((t, [, v]) => t + v, 0)
-      .toFixed(2);
-    const credited = rows.reduce((t, r) => t + r.settlement.credited, 0);
-    const variance = +rows.reduce((t, r) => t + r.variance, 0).toFixed(2);
-    return { periodVolume, unsettled, credited, variance, unexplained: rows.filter((r) => Math.abs(r.variance) > 0.009).length };
-  }, [rows, settlements, volumeByDay, range]);
+    uncovered.sort((a, b) => a.day.localeCompare(b.day));
+    if (uncovered.length === 0) return null;
+    const totalVolume = round(uncovered.reduce((s, d) => s + d.volume, 0));
+    return {
+      days: uncovered.length,
+      from: uncovered[0].day,
+      to: uncovered[uncovered.length - 1].day,
+      volume: totalVolume,
+    };
+  }, [volumeByDay, settlements]);
 
-  const periodLabel = RANGES.find((r) => r.id === range)?.label ?? 'Selected period';
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((r) => {
+      const { settlement: s, variance } = r;
+      if (bankFilter !== 'All' && s.bank !== bankFilter) return false;
+      if (varFilter === 'matched' && variance !== 0) return false;
+      if (varFilter === 'short' && variance >= 0) return false;
+      if (varFilter === 'over' && variance <= 0) return false;
+      if (!q) return true;
+      return [s.bank, s.reference, s.note ?? '', s.from, s.to].some((v) => v.toLowerCase().includes(q));
+    });
+  }, [rows, bankFilter, varFilter, search]);
 
-  useEffect(
-    () =>
-      registerExportProvider('bank-settlement', () => ({
-        filename: 'bank-settlement',
-        headers: [
-          'Window',
-          'Bank',
-          'Reference',
-          'Card + online volume',
-          'MDR %',
-          'Merchant discount',
-          'Expected credit',
-          'Credited',
-          'Variance',
-          'Declared by',
-          'Note',
-        ],
-        rows: listed.map((r) => [
-          `${r.settlement.from} to ${r.settlement.to}`,
-          r.settlement.bank,
-          r.settlement.reference,
-          r.volume,
-          r.settlement.mdrPct,
-          r.fee,
-          r.expected,
-          r.settlement.credited,
-          r.variance,
-          r.settlement.by,
-          r.settlement.note ?? '',
-        ]),
-      })),
-    [listed],
+  useEffect(() => {
+    return registerExportProvider('bank-settlement', () => ({
+      filename: 'bank-settlements-reconciliation',
+      headers: ['From', 'To', 'Bank', 'Reference', 'Volume', 'MDR %', 'MDR Fee', 'Expected Credit', 'Credited', 'Variance', 'Note'],
+      rows: filtered.map(({ settlement: s, volume, fee, expected, variance }) => [
+        s.from,
+        s.to,
+        s.bank,
+        s.reference,
+        volume,
+        `${s.mdrPct}%`,
+        fee,
+        expected,
+        s.credited,
+        variance,
+        s.note ?? '',
+      ]),
+    }));
+  }, [filtered]);
+
+  const inspectDailyBreakdown = useMemo(() => {
+    if (!inspectRow) return [];
+    const { from, to } = inspectRow.settlement;
+    const out: { day: string; volume: number }[] = [];
+    for (const [day, vol] of volumeByDay) {
+      if (day >= from && day <= to && vol > 0) out.push({ day, volume: vol });
+    }
+    return out.sort((a, b) => a.day.localeCompare(b.day));
+  }, [inspectRow, volumeByDay]);
+
+  const totals = useMemo(
+    () => ({
+      volume: round(filtered.reduce((s, r) => s + r.volume, 0)),
+      fee: round(filtered.reduce((s, r) => s + r.fee, 0)),
+      expected: round(filtered.reduce((s, r) => s + r.expected, 0)),
+      credited: round(filtered.reduce((s, r) => s + r.settlement.credited, 0)),
+      variance: round(filtered.reduce((s, r) => s + r.variance, 0)),
+    }),
+    [filtered],
   );
 
-  const submit = () => {
+  // Live preview inside modal
+  const draftPreview = useMemo(() => {
+    if (!draft) return null;
+    const vol = volumeBetween(volumeByDay, draft.from, draft.to);
+    const mdr = Math.max(0, Number(draft.mdrPct) || 0);
+    const cred = Math.max(0, Number(draft.credited) || 0);
+    return {
+      volume: vol,
+      fee: mdrCost(vol, mdr),
+      expected: expectedCredit(vol, mdr),
+      variance: settlementVariance(cred, vol, mdr),
+    };
+  }, [draft, volumeByDay]);
+
+  const handleSave = () => {
     if (!draft) return;
+    if (!draft.bank.trim()) {
+      setFormErr('Bank name is required.');
+      return;
+    }
+    if (!draft.reference.trim()) {
+      setFormErr('Batch reference is required.');
+      return;
+    }
+    const credited = Number(draft.credited);
+    if (!Number.isFinite(credited) || credited < 0) {
+      setFormErr('Enter a valid credited amount.');
+      return;
+    }
+    const mdrPct = Number(draft.mdrPct);
+    if (!Number.isFinite(mdrPct) || mdrPct < 0) {
+      setFormErr('Enter a valid MDR percentage.');
+      return;
+    }
     const res = saveSettlement({
       id: draft.id,
       from: draft.from,
       to: draft.to,
-      bank: draft.bank,
-      reference: draft.reference,
-      credited: Number(draft.credited),
-      mdrPct: Number(draft.mdrPct),
-      note: draft.note,
+      bank: draft.bank.trim(),
+      reference: draft.reference.trim(),
+      credited: round(credited),
+      mdrPct: round(mdrPct),
+      note: draft.note.trim() || undefined,
     });
     if (!res.ok) {
-      setStatus({ ok: false, text: res.reason ?? 'Could not save this settlement.' });
+      setFormErr(res.reason ?? 'Could not save settlement.');
       return;
     }
-    setStatus({
-      ok: true,
-      text: draft.id
-        ? 'Settlement corrected — the variance below is recomputed from live tender data.'
-        : `Settlement ${draft.reference.trim()} declared against ${money(volumeBetween(volumeByDay, draft.from, draft.to))} of card and online volume.`,
-    });
+    push(draft.id ? 'Updated bank settlement' : 'Recorded bank settlement');
     setDraft(null);
   };
 
-  const remove = (s: BankSettlement) => {
+  const handleDelete = (s: BankSettlement) => {
     const res = deleteSettlement(s.id);
     if (!res.ok) {
-      setStatus({ ok: false, text: res.reason ?? 'Could not remove that settlement.' });
+      push(res.reason ?? 'Could not delete settlement.');
       return;
     }
-    setStatus({ ok: true, text: `Settlement ${s.reference} removed.` });
+    push(`Deleted settlement for ${s.bank}`);
   };
 
-  const kpis = [
-    {
-      label: 'Card + online in period',
-      value: money(totals.periodVolume),
-      delta: '',
-      positive: true,
-      hint: `${periodLabel} · what the acquirer takes in, cash excluded`,
-      icon: Banknote,
-    },
-    {
-      label: 'Declared credits',
-      value: money(totals.credited),
-      delta: '',
-      positive: true,
-      hint: `All records · ${rows.length} settlements on record`,
-      icon: Landmark,
-    },
-    {
-      label: 'Total variance',
-      value: money(totals.variance),
-      delta: '',
-      positive: Math.abs(totals.variance) < 0.01,
-      hint: `All records · ${totals.unexplained} settlement${totals.unexplained === 1 ? '' : 's'} not matching its volume`,
-      icon: AlertTriangle,
-    },
-    {
-      label: 'Not yet settled',
-      value: money(totals.unsettled),
-      delta: '',
-      positive: totals.unsettled === 0,
-      hint: `${periodLabel} · card/online days no settlement window covers`,
-      icon: Scale,
-    },
-  ];
-
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4">
-      <div className="grid w-full shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {kpis.map((c) => (
-          <FinanceMetric key={c.label} {...c} />
-        ))}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Card & Online Volume"
+          value={formatMoney(totals.volume)}
+          delta=""
+          positive
+          hint={`${rows.length} settlement batch${rows.length === 1 ? '' : 'es'} declared`}
+          icon={Banknote}
+        />
+        <StatCard
+          label="Expected Credit"
+          value={formatMoney(totals.expected)}
+          delta=""
+          positive
+          hint={`After ${formatMoney(totals.fee)} MDR fees`}
+          icon={Scale}
+        />
+        <StatCard
+          label="Declared Credited"
+          value={formatMoney(totals.credited)}
+          delta=""
+          positive
+          hint="Confirmed bank credits"
+          icon={Landmark}
+        />
+        <StatCard
+          label="Net Variance"
+          value={`${totals.variance > 0 ? '+' : ''}${formatMoney(totals.variance)}`}
+          delta=""
+          positive={totals.variance >= 0}
+          hint={totals.variance < 0 ? 'Bank short-paid vs expected' : 'Reconciled with till volume'}
+          icon={AlertTriangle}
+        />
       </div>
 
-      <FinanceToolbar>
-        <SearchInput
-          value={query}
-          onChange={setQuery}
-          placeholder="Search bank, reference or note…"
-          className="min-w-[200px] flex-1"
-          inputClassName="w-full rounded-lg border border-border bg-background py-2.5 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/15"
-        />
-        <ActionIconBtn
-          label="Declare a bank credit"
-          tone="primary"
-          onClick={() => {
-            setStatus(null);
-            setDraft(emptyDraft());
-          }}
-          className="ml-auto"
-        >
-          <Plus />
-          <span>Declare credit</span>
-        </ActionIconBtn>
-      </FinanceToolbar>
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search bank, batch reference, date, or note..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
 
-      {draft && (
-        <FinancePanel className="shrink-0" bodyClassName="p-3">
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Window from</FieldLabel>
-              <Input aria-label="Settlement window start" type="date" value={draft.from} onChange={(e) => setDraft({ ...draft, from: e.target.value })} className="w-40" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Window to</FieldLabel>
-              <Input aria-label="Settlement window end" type="date" value={draft.to} onChange={(e) => setDraft({ ...draft, to: e.target.value })} className="w-40" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Bank</FieldLabel>
-              <Input aria-label="Bank name" value={draft.bank} onChange={(e) => setDraft({ ...draft, bank: e.target.value })} placeholder="e.g. Meezan Bank" className="w-48" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Reference</FieldLabel>
-              <Input aria-label="Bank credit reference" value={draft.reference} onChange={(e) => setDraft({ ...draft, reference: e.target.value })} placeholder="e.g. CREDIT-88412" className="w-44" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <FieldLabel>Credited (Rs)</FieldLabel>
-              <Input aria-label="Amount credited by bank" type="number" min={0} step="0.01" value={draft.credited} onChange={(e) => setDraft({ ...draft, credited: e.target.value })} className="w-40" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <FieldLabel>MDR %</FieldLabel>
-              <Input aria-label="Merchant discount rate percentage" type="number" min={0} step="0.01" value={draft.mdrPct} onChange={(e) => setDraft({ ...draft, mdrPct: e.target.value })} className="w-28" />
-            </div>
-            <div className="flex min-w-[200px] flex-1 flex-col gap-1">
-              <FieldLabel>Note</FieldLabel>
-              <Input aria-label="Settlement note" value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} placeholder="optional" />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <ActionIconBtn label="Save this settlement" tone="primary" onClick={submit}>
-                <span>Save</span>
-              </ActionIconBtn>
-              <ActionIconBtn
-                label="Cancel"
-                onClick={() => {
-                  setDraft(null);
-                  setStatus(null);
-                }}
+        {(() => {
+          const activeCount = (bankFilter !== 'All' ? 1 : 0) + (varFilter !== 'all' ? 1 : 0);
+          return (
+            <Popover open={bankOpen} onOpenChange={setBankOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                    activeCount > 0
+                      ? 'border-gray-900 bg-gray-900 text-white hover:bg-neutral-800'
+                      : 'border-gray-200 bg-white text-gray-800 hover:border-gray-300'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>Filters</span>
+                  {activeCount > 0 && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white/20 px-1 text-[10px] font-semibold">
+                      {activeCount}
+                    </span>
+                  )}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                sideOffset={6}
+                className="z-[120] w-64 rounded-xl border border-gray-200 bg-white p-3.5 shadow-xl"
               >
-                <span>Cancel</span>
-              </ActionIconBtn>
-            </div>
-          </div>
-          <p className="mt-2 text-[11px] text-muted-foreground">
-            Volume for {draft.from} → {draft.to} is {money(volumeBetween(volumeByDay, draft.from, draft.to))}, so the bank should
-            credit {money(expectedCredit(volumeBetween(volumeByDay, draft.from, draft.to), Number(draft.mdrPct) || 0))} after a{' '}
-            {draft.mdrPct || 0}% discount.
-          </p>
-        </FinancePanel>
-      )}
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-xs font-semibold text-gray-900">Filter Settlements</span>
+                  {activeCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBankFilter('All');
+                        setVarFilter('all');
+                      }}
+                      className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-gray-500">Bank / Acquirer</label>
+                    <select
+                      value={bankFilter}
+                      onChange={(e) => setBankFilter(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                    >
+                      {bankOptions.map((b) => (
+                        <option key={b} value={b}>
+                          {b === 'All' ? 'All Banks' : b}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-gray-500">Variance Status</label>
+                    <select
+                      value={varFilter}
+                      onChange={(e) => setVarFilter(e.target.value as VarianceFilter)}
+                      className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                    >
+                      {VARIANCE_OPTIONS.map((v) => (
+                        <option key={v.key} value={v.key}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </PopoverContent>
+            </Popover>
+          );
+        })()}
 
-      {status && (
-        <p role="status" className={`shrink-0 text-[12px] ${status.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-destructive'}`}>
-          {status.text}
-        </p>
-      )}
+        {unsettledGap && (
+          <button
+            type="button"
+            onClick={() => {
+              const exp = expectedCredit(unsettledGap.volume, 2);
+              setDraft({
+                from: unsettledGap.from,
+                to: unsettledGap.to,
+                bank: settlements[0]?.bank ?? '',
+                reference: `STL-${unsettledGap.to.replace(/-/g, '')}`,
+                credited: String(exp),
+                mdrPct: '2',
+                note: `Auto-filled from ${unsettledGap.days} unsettled day${unsettledGap.days === 1 ? '' : 's'}`,
+              });
+              setFormErr(null);
+            }}
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-black px-3 text-xs font-medium text-white shadow-sm transition-colors hover:bg-neutral-800"
+          >
+            <Landmark className="h-3.5 w-3.5" />
+            Settle Unreconciled ({unsettledGap.days}d · {formatMoney(unsettledGap.volume)})
+          </button>
+        )}
+      </div>
 
-      <FinancePanel
-        title="Settlement register"
-        subtitle="All declared credits · search filters this table only"
-        className="min-h-[280px] flex-1"
-        bodyClassName="overflow-hidden"
-      >
-        <FinanceTable
-          columns={[
-            { label: 'Window', width: COL_W[0], align: 'left' },
-            { label: 'Bank', width: COL_W[1], align: 'left' },
-            { label: 'Reference', width: COL_W[2], align: 'left' },
-            { label: 'Volume', width: COL_W[3], align: 'right' },
-            { label: 'MDR', width: COL_W[4], align: 'right' },
-            { label: 'Discount', width: COL_W[5], align: 'right' },
-            { label: 'Expected', width: COL_W[6], align: 'right' },
-            { label: 'Credited', width: COL_W[7], align: 'right' },
-            { label: 'Variance', width: COL_W[8], align: 'right' },
-            { label: 'Declared by', width: COL_W[9], align: 'left' },
-            { label: 'Actions', width: COL_W[10], align: 'right' },
-          ]}
-          caption="Declared bank settlements compared with card and online volume"
-          ariaLabel="Bank settlement register"
-          empty={listed.length === 0}
-          className="h-full"
-        >
-          <tbody>
-              {listed.length === 0 ? (
+      {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Window</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Bank</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Reference</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Volume</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">MDR</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Fee</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Expected</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Credited</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Variance</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={COL_W.length} className="align-middle">
-                    <FinanceEmptyState
-                      icon={query.trim() !== '' ? SearchX : Landmark}
-                      title={query.trim() !== '' ? 'No settlement matches your search' : 'No bank credit declared yet'}
-                      description={
-                        query.trim() !== ''
-                          ? 'Try another bank, reference, note or settlement window, or clear the search to see every declared credit.'
-                          : 'Declare what the bank paid in for a window and this table compares it with the card and online volume the till recorded. Nothing is fetched from a bank feed.'
-                      }
-                      action={
-                        query.trim() !== '' ? (
-                          <ActionIconBtn label="Clear settlement search" onClick={() => setQuery('')}>
-                            <span>Clear search</span>
-                          </ActionIconBtn>
-                        ) : (
-                          <ActionIconBtn
-                            label="Declare the first bank credit"
-                            tone="primary"
-                            onClick={() => {
-                              setStatus(null);
-                              setDraft(emptyDraft());
-                            }}
-                          >
-                            <Plus />
-                            <span>Declare credit</span>
-                          </ActionIconBtn>
-                        )
-                      }
-                    />
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No bank settlements recorded" />
                   </td>
                 </tr>
               ) : (
-                listed.map((r) => (
-                  <tr key={r.settlement.id} className={`${FINANCE_TABLE_ROW} text-center even:bg-muted/30`}>
-                    <td className={`${FINANCE_TABLE_CELL} text-left`}>
-                      <p className="whitespace-nowrap text-[12px] font-medium text-foreground">{windowLabel(r.settlement)}</p>
-                      {r.settlement.note && (
-                        <p className="truncate text-[11px] leading-tight text-muted-foreground" title={r.settlement.note}>
-                          {r.settlement.note}
-                        </p>
-                      )}
+                filtered.map(({ settlement: s, volume, fee, expected, variance }) => (
+                  <tr key={s.id} className="transition-colors hover:bg-gray-50">
+                    <td className="px-3 py-2.5 align-middle">
+                      <p className="font-medium text-gray-900">
+                        {dayShort(s.from)} – {dayShort(s.to)}
+                      </p>
+                      <p className="text-[10px] leading-tight text-gray-400">{s.from}</p>
                     </td>
-                    <td className={`${FINANCE_TABLE_CELL} text-left`}>
-                      <span className="block truncate text-foreground" title={r.settlement.bank}>
-                        {r.settlement.bank}
+                    <td className="px-3 py-2.5 align-middle">
+                      <p className="truncate font-semibold text-gray-900" title={s.bank}>
+                        {s.bank}
+                      </p>
+                      {s.note && <p className="truncate text-[10px] text-gray-400">{s.note}</p>}
+                    </td>
+                    <td className="px-3 py-2.5 align-middle font-mono text-[11px] text-gray-600">
+                      {s.reference || '—'}
+                    </td>
+                    <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">{formatMoney(volume)}</td>
+                    <td className="px-3 py-2.5 align-middle">
+                      <span className="inline-flex items-center justify-center rounded-sm bg-gray-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-gray-700 ring-1 ring-inset ring-gray-500/15">
+                        {s.mdrPct}%
                       </span>
                     </td>
-                    <td className={`${FINANCE_TABLE_CELL} truncate text-left font-mono text-[11px] text-muted-foreground`} title={r.settlement.reference}>
-                      {r.settlement.reference}
+                    <td className="px-3 py-2.5 align-middle tabular-nums text-gray-500">{formatMoney(fee)}</td>
+                    <td className="px-3 py-2.5 align-middle font-medium tabular-nums text-gray-900">
+                      {formatMoney(expected)}
                     </td>
-                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums font-medium text-foreground`}>{money(r.volume)}</td>
-                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-muted-foreground`}>{r.settlement.mdrPct}%</td>
-                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-muted-foreground`}>{money(r.fee)}</td>
-                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>{money(r.expected)}</td>
-                    <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums font-medium text-foreground`}>
-                      {money(r.settlement.credited)}
+                    <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                      {formatMoney(s.credited)}
                     </td>
                     <td
-                      className={`${FINANCE_TABLE_CELL} text-right tabular-nums font-semibold ${
-                        Math.abs(r.variance) < 0.01
-                          ? 'text-muted-foreground'
-                          : r.variance < 0
-                            ? 'text-destructive'
-                            : 'text-emerald-700 dark:text-emerald-300'
+                      className={`px-3 py-2.5 align-middle font-semibold tabular-nums ${
+                        variance < 0 ? 'text-red-600' : variance > 0 ? 'text-emerald-700' : 'text-gray-600'
                       }`}
                     >
-                      {Math.abs(r.variance) < 0.01 ? 'matched' : `${r.variance > 0 ? '+' : '−'}${money(Math.abs(r.variance))}`}
+                      {variance > 0 ? '+' : ''}
+                      {formatMoney(variance)}
                     </td>
-                    <td className={`${FINANCE_TABLE_CELL} truncate text-left text-muted-foreground`} title={r.settlement.by}>{r.settlement.by}</td>
-                    <td className={FINANCE_TABLE_CELL}>
-                      <ActionCell alwaysVisible className="justify-end gap-1 pr-0">
-                        <ActionIconBtn
-                          label={`Correct the settlement ${r.settlement.reference}`}
-                          onClick={() => {
-                            setStatus(null);
-                            setDraft({
-                              id: r.settlement.id,
-                              from: r.settlement.from,
-                              to: r.settlement.to,
-                              bank: r.settlement.bank,
-                              reference: r.settlement.reference,
-                              credited: String(r.settlement.credited),
-                              mdrPct: String(r.settlement.mdrPct),
-                              note: r.settlement.note ?? '',
-                            });
-                          }}
+                    <td className="px-3 py-2.5 text-right align-middle">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setInspectRow({ settlement: s, volume, fee, expected, variance })}
+                          title="Inspect batch breakdown"
+                          aria-label={`Inspect settlement ${s.reference || s.bank}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
                         >
-                          <Pencil />
-                          <span>Edit</span>
-                        </ActionIconBtn>
-                        <ActionIconBtn label={`Remove the settlement ${r.settlement.reference}`} tone="danger" onClick={() => remove(r.settlement)}>
-                          <Trash2 />
-                          <span>Delete</span>
-                        </ActionIconBtn>
-                      </ActionCell>
+                          <img src="/link.png" alt="Inspect" className="h-4 w-4 object-contain" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraft({
+                              id: s.id,
+                              from: s.from,
+                              to: s.to,
+                              bank: s.bank,
+                              reference: s.reference,
+                              credited: String(s.credited),
+                              mdrPct: String(s.mdrPct),
+                              note: s.note ?? '',
+                            });
+                            setFormErr(null);
+                          }}
+                          title="Edit settlement"
+                          aria-label={`Edit settlement ${s.reference || s.bank}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
+                        >
+                          <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(s)}
+                          title="Delete settlement"
+                          aria-label={`Delete settlement ${s.reference || s.bank}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-600 transition-colors hover:bg-red-50"
+                        >
+                          <img src="/delete.png" alt="Delete" className="h-4 w-4 object-contain" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
               )}
-          </tbody>
-        </FinanceTable>
-      </FinancePanel>
+            </tbody>
+          </table>
+        </div>
+
+        {filtered.length > 0 && (
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="text-gray-900">Total ({filtered.length})</td>
+                  <td />
+                  <td />
+                  <td className="text-gray-700">{formatMoney(totals.volume)}</td>
+                  <td />
+                  <td className="text-gray-500">{formatMoney(totals.fee)}</td>
+                  <td className="text-gray-900">{formatMoney(totals.expected)}</td>
+                  <td className="text-gray-900">{formatMoney(totals.credited)}</td>
+                  <td className={totals.variance < 0 ? 'text-red-600' : 'text-emerald-700'}>
+                    {totals.variance > 0 ? '+' : ''}
+                    {formatMoney(totals.variance)}
+                  </td>
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Batch Drill-Down Inspector Modal */}
+      {inspectRow && (
+        <Modal
+          open
+          onClose={() => setInspectRow(null)}
+          title={`Settlement Batch · ${inspectRow.settlement.reference || inspectRow.settlement.bank}`}
+          subtitle={`${inspectRow.settlement.bank} · ${dayShort(inspectRow.settlement.from)} – ${dayShort(inspectRow.settlement.to)}`}
+          bodyClassName="flex flex-col overflow-hidden"
+          footer={
+            <Button onClick={() => setInspectRow(null)}>Close</Button>
+          }
+        >
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden">
+            <div className="grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4">
+              <StatCard compact label="Card/Online Vol" value={formatMoney(inspectRow.volume)} delta="" positive />
+              <StatCard compact label={`MDR (${inspectRow.settlement.mdrPct}%)`} value={formatMoney(inspectRow.fee)} delta="" positive />
+              <StatCard compact label="Credited" value={formatMoney(inspectRow.settlement.credited)} delta="" positive />
+              <StatCard
+                compact
+                label="Variance"
+                value={`${inspectRow.variance > 0 ? '+' : ''}${formatMoney(inspectRow.variance)}`}
+                delta=""
+                positive={inspectRow.variance >= 0}
+                valueClassName={inspectRow.variance < 0 ? 'text-red-600' : 'text-emerald-700'}
+              />
+            </div>
+
+            <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto rounded-lg border border-gray-200 bg-white">
+              {inspectDailyBreakdown.length === 0 ? (
+                <div className="flex flex-1 items-center justify-center p-8 text-xs text-gray-400">
+                  No card or online POS orders found in this settlement window ({inspectRow.settlement.from} to {inspectRow.settlement.to}).
+                </div>
+              ) : (
+                <table role="grid" className="w-full border-collapse text-xs">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm">
+                      <th className="px-3 py-2 font-medium">Business Date</th>
+                      <th className="px-3 py-2 text-right font-medium">Card &amp; Online Volume</th>
+                      <th className="px-3 py-2 text-right font-medium">Est. MDR ({inspectRow.settlement.mdrPct}%)</th>
+                      <th className="px-3 py-2 text-right font-medium">Expected Net</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {inspectDailyBreakdown.map((d) => {
+                      const dFee = mdrCost(d.volume, inspectRow.settlement.mdrPct);
+                      return (
+                        <tr key={d.day} className="hover:bg-gray-50">
+                          <td className="px-3 py-2 font-medium text-gray-800">{dayShort(d.day)} ({d.day})</td>
+                          <td className="px-3 py-2 text-right tabular-nums text-gray-900">{formatMoney(d.volume)}</td>
+                          <td className="px-3 py-2 text-right tabular-nums text-gray-500">{formatMoney(dFee)}</td>
+                          <td className="px-3 py-2 text-right font-semibold tabular-nums text-gray-900">
+                            {formatMoney(round(d.volume - dFee))}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Record / Edit Settlement Modal */}
+      {draft && (
+        <Modal
+          open={!!draft}
+          onClose={() => setDraft(null)}
+          title={draft.id ? 'Edit Bank Settlement' : 'Record Bank Settlement'}
+          subtitle="Compare bank batch credit against card & online till volume"
+          maxWidth="max-w-lg"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setDraft(null)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSave}>{draft.id ? 'Save Changes' : 'Record Settlement'}</Button>
+            </>
+          }
+        >
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div>
+                <FieldLabel>From Date *</FieldLabel>
+                <DateField
+                  value={draft.from}
+                  onChange={(v) => setDraft((d) => (d ? { ...d, from: v } : d))}
+                  placeholder="Start date"
+                  ariaLabel="From date"
+                />
+              </div>
+              <div>
+                <FieldLabel>To Date *</FieldLabel>
+                <DateField
+                  value={draft.to}
+                  onChange={(v) => setDraft((d) => (d ? { ...d, to: v } : d))}
+                  placeholder="End date"
+                  ariaLabel="To date"
+                />
+              </div>
+              <div>
+                <FieldLabel>Bank / Acquirer *</FieldLabel>
+                <Input
+                  value={draft.bank}
+                  onChange={(e) => {
+                    setDraft((d) => (d ? { ...d, bank: e.target.value } : d));
+                    setFormErr(null);
+                  }}
+                  placeholder="e.g. HBL Merchant, Meezan POS"
+                />
+              </div>
+              <div>
+                <FieldLabel>Batch Reference *</FieldLabel>
+                <Input
+                  value={draft.reference}
+                  onChange={(e) => {
+                    setDraft((d) => (d ? { ...d, reference: e.target.value } : d));
+                    setFormErr(null);
+                  }}
+                  placeholder="e.g. STL-2026-014"
+                />
+              </div>
+              <div>
+                <FieldLabel>Credited Amount *</FieldLabel>
+                <Input
+                  type="number"
+                  min="0"
+                  value={draft.credited}
+                  onChange={(e) => {
+                    setDraft((d) => (d ? { ...d, credited: e.target.value } : d));
+                    setFormErr(null);
+                  }}
+                  placeholder="0"
+                />
+              </div>
+              <div>
+                <FieldLabel>MDR Fee (%)</FieldLabel>
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  value={draft.mdrPct}
+                  onChange={(e) => setDraft((d) => (d ? { ...d, mdrPct: e.target.value } : d))}
+                  placeholder="2"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <FieldLabel>Note (Optional)</FieldLabel>
+                <Input
+                  value={draft.note}
+                  onChange={(e) => setDraft((d) => (d ? { ...d, note: e.target.value } : d))}
+                  placeholder="Optional settlement remark"
+                />
+              </div>
+            </div>
+
+            {draftPreview && (
+              <div className="grid grid-cols-3 gap-2.5 rounded-lg border border-gray-200 bg-gray-50/80 p-3 text-xs">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Volume</p>
+                  <p className="mt-0.5 font-bold tabular-nums text-gray-900">{formatMoney(draftPreview.volume)}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Expected</p>
+                  <p className="mt-0.5 font-bold tabular-nums text-gray-900">{formatMoney(draftPreview.expected)}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Variance</p>
+                  <p
+                    className={`mt-0.5 font-bold tabular-nums ${
+                      draftPreview.variance < 0 ? 'text-red-600' : 'text-emerald-700'
+                    }`}
+                  >
+                    {draftPreview.variance > 0 ? '+' : ''}
+                    {formatMoney(draftPreview.variance)}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {formErr && <p className="text-xs font-medium text-red-600">{formErr}</p>}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

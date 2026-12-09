@@ -1,4 +1,5 @@
 'use client';
+import { Input } from '@/components/ui/input';
 
 import { useMemo, useState } from 'react';
 import { AlertTriangle, CalendarClock, FileText, ShieldCheck } from 'lucide-react';
@@ -205,8 +206,8 @@ export default function LicencesScreen() {
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Documents on file" value={docs.length} hint={`${rows.filter((r) => r.state === 'withdrawn').length} withdrawn`} icon={FileText} tone="neutral" />
-        <Metric label="Expired" value={expiredCount} hint={expiredCount ? 'Trading on an expired licence is a closure risk' : 'Nothing on the register has lapsed'} icon={AlertTriangle} tone={expiredCount ? 'bad' : 'good'} />
-        <Metric label="Due within 30 days" value={due30Count} hint={due30Count ? 'Start these renewals now' : 'Nothing else falls due in a month'} icon={CalendarClock} tone={due30Count ? 'warn' : 'good'} />
+        <Metric label="Expired" value={expiredCount} hint={expiredCount ? 'Expired licence — closure risk' : 'Nothing on the register has lapsed'} icon={AlertTriangle} tone={expiredCount ? 'bad' : 'good'} />
+        <Metric label="Due within 30 days" value={due30Count} hint={due30Count ? 'Start these renewals now' : 'Nothing else due this month'} icon={CalendarClock} tone={due30Count ? 'warn' : 'good'} />
         <Metric
           label="Next expiry"
           value={next ? fmtDate(next.doc.expiresOn) : '—'}
@@ -303,7 +304,7 @@ export default function LicencesScreen() {
               <form onSubmit={submitRenew} className="flex flex-col gap-3 p-4">
                 <div>
                   <Label htmlFor="lic-renew-expiry">New expiry date</Label>
-                  <input id="lic-renew-expiry" type="date" value={renew.expiresOn} onChange={(e) => setRenew((r) => ({ ...r, expiresOn: e.target.value }))} className={cn(FIELD, 'w-full tabular-nums')} required />
+                  <Input id="lic-renew-expiry" type="date" value={renew.expiresOn} onChange={(e) => setRenew((r) => ({ ...r, expiresOn: e.target.value }))} className={cn(FIELD, 'w-full tabular-nums')} required />
                 </div>
                 <div>
                   <Label htmlFor="lic-renew-cost">Cost paid (Rs) <span className="font-normal normal-case">(optional)</span></Label>
@@ -348,11 +349,11 @@ export default function LicencesScreen() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label htmlFor="lic-issued">Issued on</Label>
-                  <input id="lic-issued" type="date" value={form.issuedOn} onChange={(e) => set({ issuedOn: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} />
+                  <Input id="lic-issued" type="date" value={form.issuedOn} onChange={(e) => set({ issuedOn: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} />
                 </div>
                 <div>
                   <Label htmlFor="lic-expires">Expires on</Label>
-                  <input id="lic-expires" type="date" value={form.expiresOn} onChange={(e) => set({ expiresOn: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} />
+                  <Input id="lic-expires" type="date" value={form.expiresOn} onChange={(e) => set({ expiresOn: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} />
                 </div>
               </div>
 

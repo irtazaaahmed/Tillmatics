@@ -42,22 +42,33 @@ function dayLabel(iso: string): string {
 const money = (n: number) => (n ? currency(n) : <span className="text-gray-300">—</span>);
 
 export default function FinancialReport({ period = '7d' }: { period?: PeriodId }) {
-  // The admin shell hands down an opening period; the control is the screen's own,
-  // so switching to 30 days re-reads the stores instead of scaling a series.
-  const [range, setRange] = useState<PeriodId>(period);
   const orders = usePosOrders();
   const expenses = useExpenses();
   const payments = useSupplierPayments();
-
-  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
-  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
-  const inWindow = useMemo(() => new Set(days), [days]);
 
   // Cancelled tickets are dropped exactly as `lib/pos-analytics` drops them, so the
   // two screens never disagree about what a sale was worth.
   const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
 
-  const rows = useMemo(() => rollupByDay(days, live, expenses, PAYROLL_EXPENSE_PREFIX), [days, live, expenses]);
+  const [range, setRange] = useState<PeriodId>(period);
+
+  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
+  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
+  const inWindow = useMemo(() => new Set(days), [days]);
+
+  // The window is empty when no settled ticket and no expense falls inside it —
+  // the page then says so instead of printing a zero ledger.
+  const emptyWindow = useMemo(
+    () =>
+      !live.some((o) => inWindow.has(businessDateOf(o.createdAt))) &&
+      !expenses.some((e) => inWindow.has(e.date)),
+    [live, inWindow, expenses],
+  );
+
+  const rows = useMemo(
+    () => rollupByDay(days, live, expenses, PAYROLL_EXPENSE_PREFIX),
+    [days, live, expenses],
+  );
   const totals = useMemo(() => sumRows(rows), [rows]);
 
   // The equally-long window sitting immediately before this one, so every delta on
@@ -100,14 +111,14 @@ export default function FinancialReport({ period = '7d' }: { period?: PeriodId }
       delta: expensesChange.delta,
       // Rising spend is not a win.
       positive: !expensesChange.positive,
-      hint: `${currency(unpaidExpenses)} still unpaid · ${currency(totals.payroll)} payroll`,
+      hint: `${currency(unpaidExpenses)} unpaid · ${currency(totals.payroll)} payroll`,
     },
     {
       label: 'Net position',
       value: currency(totals.net),
       delta: netChange.delta,
       positive: netChange.positive,
-      hint: 'Collected less every expense logged in the window',
+      hint: 'Collected less every expense',
     },
     {
       label: 'On account',
@@ -129,16 +140,14 @@ export default function FinancialReport({ period = '7d' }: { period?: PeriodId }
       value: currency(vendorCash),
       delta: `${windowPayments.length} payments`,
       positive: true,
-      hint: 'Settling bills already counted in money out — not added again',
+      hint: 'Already counted in money out',
     },
   ];
-
-  const empty = totals.tickets === 0 && totals.expenses === 0;
 
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {kpis.map((c) => (
             <StatCard key={c.label} {...c} />
           ))}
@@ -151,71 +160,74 @@ export default function FinancialReport({ period = '7d' }: { period?: PeriodId }
         onPeriodChange={setRange}
       />
 
+      {emptyWindow ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
+          <p className="text-sm font-semibold text-gray-900">No data yet</p>
+          <p className="max-w-md text-xs leading-relaxed text-gray-500">
+            Once money is collected or an expense is logged in this window, the day-by-day ledger appears here.
+          </p>
+        </div>
+      ) : (
       <Panel
         title="Day by day"
         subtitle={`${opt.label} · business-day buckets · payroll is a slice of expenses, never extra`}
       >
-        {empty ? (
-          <p className="py-10 text-center text-sm text-gray-400">
-            No sales and no expenses recorded in this window.
-          </p>
-        ) : (
-          <div className="min-h-0 overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
-            <table className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: TABLE_MIN_W }}>
-              <colgroup>
-                <col style={{ width: DATE_COL_W }} />
-                <col style={{ width: TICKETS_COL_W }} />
-                {Array.from({ length: 7 }, (_, i) => <col key={i} style={{ width: MONEY_COL_W }} />)}
-              </colgroup>
-              <thead className="sticky top-0 z-10">
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                  <th className="px-3 py-3 text-left font-normal">Day</th>
-                  <th className="px-3 py-3 text-center font-normal">Tickets</th>
-                  <th className="px-3 py-3 text-right font-normal">Gross</th>
-                  <th className="px-3 py-3 text-right font-normal">Discounts</th>
-                  <th className="px-3 py-3 text-right font-normal">Collected</th>
-                  <th className="px-3 py-3 text-right font-normal">On account</th>
-                  <th className="px-3 py-3 text-right font-normal">Expenses</th>
-                  <th className="px-3 py-3 text-right font-normal">of which payroll</th>
-                  <th className="px-3 py-3 text-right font-normal">Net</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {rows.map((r) => (
-                  <tr key={r.day} className="group transition-colors hover:bg-gray-100">
-                    <td className="px-3 py-3 text-left text-gray-900">{dayLabel(r.day)}</td>
-                    <td className="px-3 py-3 text-center tabular-nums text-gray-700">{r.tickets || <span className="text-gray-300">—</span>}</td>
-                    <td className="px-3 py-3 text-right tabular-nums text-gray-700">{money(r.gross)}</td>
-                    <td className="px-3 py-3 text-right tabular-nums text-amber-700">{money(r.discounts)}</td>
-                    <td className="px-3 py-3 text-right tabular-nums text-gray-900">{money(r.collected)}</td>
-                    <td className="px-3 py-3 text-right tabular-nums text-gray-500">{money(r.onAccount)}</td>
-                    <td className="px-3 py-3 text-right tabular-nums text-gray-700">{money(r.expenses)}</td>
-                    <td className="px-3 py-3 text-right tabular-nums text-gray-400">{money(r.payroll)}</td>
-                    <td className={cn('px-3 py-3 text-right font-semibold tabular-nums', r.net < 0 ? 'text-red-600' : 'text-emerald-700')}>
-                      {currency(r.net)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t-2 border-gray-300 bg-gray-50">
-                  <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">Total</td>
-                  <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">{totals.tickets}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.gross)}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.discounts)}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.collected)}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.onAccount)}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.expenses)}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-600">{currency(totals.payroll)}</td>
-                  <td className={cn('px-3 py-3 text-right text-[12px] font-bold tabular-nums', totals.net < 0 ? 'text-red-600' : 'text-emerald-700')}>
-                    {currency(totals.net)}
+        <div className="min-h-0 overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
+          <table data-erp-table="true" className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: TABLE_MIN_W }}>
+            <colgroup>
+              <col style={{ width: DATE_COL_W }} />
+              <col style={{ width: TICKETS_COL_W }} />
+              {Array.from({ length: 7 }, (_, i) => <col key={i} style={{ width: MONEY_COL_W }} />)}
+            </colgroup>
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="px-3 py-3 text-left font-normal">Day</th>
+                <th className="px-3 py-3 text-center font-normal">Tickets</th>
+                <th className="px-3 py-3 text-right font-normal">Gross</th>
+                <th className="px-3 py-3 text-right font-normal">Discounts</th>
+                <th className="px-3 py-3 text-right font-normal">Collected</th>
+                <th className="px-3 py-3 text-right font-normal">On account</th>
+                <th className="px-3 py-3 text-right font-normal">Expenses</th>
+                <th className="px-3 py-3 text-right font-normal">of which payroll</th>
+                <th className="px-3 py-3 text-right font-normal">Net</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {rows.map((r) => (
+                <tr key={r.day} className="group transition-colors hover:bg-gray-100">
+                  <td className="px-3 py-3 text-left text-gray-900">{dayLabel(r.day)}</td>
+                  <td className="px-3 py-3 text-center tabular-nums text-gray-700">{r.tickets || <span className="text-gray-300">—</span>}</td>
+                  <td className="px-3 py-3 text-right tabular-nums text-gray-700">{money(r.gross)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums text-amber-700">{money(r.discounts)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums text-gray-900">{money(r.collected)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums text-gray-500">{money(r.onAccount)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums text-gray-700">{money(r.expenses)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums text-gray-400">{money(r.payroll)}</td>
+                  <td className={cn('px-3 py-3 text-right font-semibold tabular-nums', r.net < 0 ? 'text-red-600' : 'text-emerald-700')}>
+                    {currency(r.net)}
                   </td>
                 </tr>
-              </tfoot>
-            </table>
-          </div>
-        )}
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="border-t-2 border-gray-300 bg-gray-50">
+                <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">Total</td>
+                <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">{totals.tickets}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.gross)}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.discounts)}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.collected)}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.onAccount)}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(totals.expenses)}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-600">{currency(totals.payroll)}</td>
+                <td className={cn('px-3 py-3 text-right text-[12px] font-bold tabular-nums', totals.net < 0 ? 'text-red-600' : 'text-emerald-700')}>
+                  {currency(totals.net)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
       </Panel>
+      )}
     </div>
   );
 }

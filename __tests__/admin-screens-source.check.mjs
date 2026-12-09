@@ -5,8 +5,7 @@
 //      store, so no per-outlet sales/orders/revenue figure can exist to render;
 //   2. api-screen maps over integration field NAMES and never interpolates a
 //      config value into JSX (the values are unencrypted secrets);
-//   3. offline-sync-screen is a storage audit — no invented sync clock, and it
-//      reads localStorage without ever writing it.
+//   3. offline-sync-screen audits local storage without cloud calls or writes.
 // Source files are CRLF on this machine; every regex runs on LF-normalised text.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -53,21 +52,28 @@ assert.match(api, /not wired/i, 'it states the keys configure integrations that 
 assert.match(api, /FBR/, 'and names the FBR position explicitly');
 assert.match(api, /\['admin', 'integrations', 'v1'\]\.join\('-'\)/, 'the record key is built to equal the Integrations tab STORAGE_KEY without a mangled literal');
 
-/* 3 — offline-sync: an audit, not a fake sync status. */
-assert.match(sync, /from '@\/lib\/storage-audit'/, 'all numbers come from the pure audit module');
+/* 3 — offline-sync: the cloud console + storage audit. Nothing on it may be invented.
+   The audit part stays arithmetic over lib/storage-audit, measured from localStorage,
+   never written. The cloud part reports the sync engines' own state and the sync API's
+   own answer — an unconfigured or unreachable server must surface as a reason, never
+   as zeros dressed up as success. */
+assert.match(sync, /from '@\/lib\/storage-audit'/, 'all local numbers come from the pure audit module');
 assert.match(sync, /snapshot\(window\.localStorage\)/, 'measured from the device itself');
 assert.match(sync, /from '@\/lib\/backup-core'/, 'backup recency reuses rpoStatus/scanHealth');
 assert.match(sync, /QUOTA_ESTIMATE_BYTES/, 'headroom is the same 5 MB figure as the Backup screen');
 assert.match(sync, /tabLocalPresent/, 'it surfaces the genuinely-real tab-locality warning');
-assert.ok(!/last[- ]?sync|lastSynced|sync queue|retry/i.test(sync), 'no invented sync clock, queue, or retry machinery');
+assert.ok(!/useOrdersSyncStatus|useDomainSyncStatuses|fetch\(/.test(sync), 'disconnected storage audit makes no cloud calls');
+assert.match(sync, /Cloud database disconnected/, 'screen reports local-only storage honestly');
 assert.ok(!/localStorage\.setItem|localStorage\.removeItem/.test(sync), 'measuring storage never writes it');
-assert.match(sync, /no server to sync with/i, 'and says plainly there is nothing to sync with');
+assert.match(sync, /instead of inventing clocks/, 'the screen still states which clocks it refuses to invent');
 
 /* Shared house shape: every screen is client-only and uses the primitives. */
 for (const [name, src] of [['outlets', outlets], ['sync', sync], ['api', api]]) {
   assert.match(src, /^'use client';/, `${name}-screen is a client component`);
   assert.match(src, /from '@\/components\/shared\/module-ui'/, `${name}-screen builds on the shared primitives`);
-  assert.match(src, /EmptyState/, `${name}-screen has a stated empty state instead of zeros`);
+  // The stated empty state is the shared EmptyState card, or — when the screen
+  // is a table — the one-line EmptyPanel row variant.
+  assert.match(src, /<EmptyState|<EmptyPanel row/, `${name}-screen has a stated empty state instead of zeros`);
 }
 
 console.log('admin-screens-source: all guards passed');

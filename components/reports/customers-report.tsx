@@ -49,10 +49,14 @@ const dayLabel = (iso: string | null) =>
     : 'never';
 
 export default function CustomersReport({ period = '7d' }: { period?: PeriodId }) {
-  const [range, setRange] = useState<PeriodId>(period);
   const customers = useCustomers();
   const orders = usePosOrders();
 
+  // Lifetime screen: the roster has no window concept, so the page is empty
+  // only when the CRM book itself has no records yet.
+  const empty = customers.length === 0;
+
+  const [range, setRange] = useState<PeriodId>(period);
   const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
   const daySet = useMemo(
     () => new Set(windowDays(opt.startOffset, opt.endOffset)),
@@ -100,16 +104,16 @@ export default function CustomersReport({ period = '7d' }: { period?: PeriodId }
   const roster = useMemo(() => rosterCounts(customers, daySet), [customers, daySet]);
 
   const kpis = [
-    { label: 'Total Customers', value: String(customers.length), delta: `${roster.newInWindow} new in window`, positive: true, hint: 'Created by the CRM as orders settle on a phone number', icon: Users },
+    { label: 'Total Customers', value: String(customers.length), delta: `${roster.newInWindow} new in window`, positive: true, hint: 'Auto-created when tickets settle', icon: Users },
     { label: 'Active', value: String(customers.filter((c) => c.status === 'Active').length), delta: `${customers.filter((c) => c.status !== 'Active').length} other`, positive: true, hint: 'Status on the CRM record', icon: Eye },
-    { label: 'VIP', value: String(customers.filter((c) => c.segment === 'VIP').length), delta: `${roster.returning} repeat`, positive: true, hint: 'Segment assigned by the CRM as spend grows', icon: Star },
-    { label: 'Credit Owed', value: currency(credit.outstanding), delta: `${credit.owing} on account`, positive: credit.owing === 0, hint: `${currency(credit.prepaid)} prepaid by customers, not owed`, icon: CreditCard },
+    { label: 'VIP', value: String(customers.filter((c) => c.segment === 'VIP').length), delta: `${roster.returning} repeat`, positive: true, hint: 'CRM segment, earned by spend', icon: Star },
+    { label: 'Credit Owed', value: currency(credit.outstanding), delta: `${credit.owing} on account`, positive: credit.owing === 0, hint: `${currency(credit.prepaid)} prepaid, not owed`, icon: CreditCard },
   ];
 
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
-        <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+        <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
           {kpis.map((c) => (
             <StatCard key={c.label} {...c} />
           ))}
@@ -152,13 +156,16 @@ export default function CustomersReport({ period = '7d' }: { period?: PeriodId }
         </div>
       </div>
 
-      <Panel title="Customers" subtitle="Lifetime totals the CRM maintains as each order settles">
-        {customers.length === 0 ? (
-          <p className="py-10 text-center text-sm text-gray-400">
-            No customers yet. A guest appears here the first time an order is settled against their phone
-            number at the till.
+      {empty ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
+          <p className="text-sm font-semibold text-gray-900">No data yet</p>
+          <p className="max-w-md text-xs leading-relaxed text-gray-500">
+            Customers appear here the first time an order is settled against their phone number at the till.
           </p>
-        ) : ordered.length === 0 ? (
+        </div>
+      ) : (
+      <Panel title="Customers" subtitle="Lifetime totals the CRM maintains as each order settles">
+        {ordered.length === 0 ? (
           <p className="py-10 text-center text-sm text-gray-400">No customer matches “{query}”.</p>
         ) : (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -174,6 +181,7 @@ export default function CustomersReport({ period = '7d' }: { period?: PeriodId }
           chip above counts customers whose phone matched a settled order inside it.
         </p>
       </Panel>
+      )}
     </div>
   );
 }

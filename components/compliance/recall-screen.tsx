@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { AlertTriangle, Ban, Boxes, Check, ChevronRight, Circle, ClipboardList, PackageX, Search } from 'lucide-react';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   BTN_GHOST,
   BTN_PRIMARY,
@@ -194,9 +195,9 @@ export default function RecallScreen() {
         <Metric label="Lots under recall" value={heldLots.length} icon={PackageX} tone={heldLots.length ? 'warn' : 'neutral'}
           hint={heldLots.length ? `across ${open.length} open case${plural(open.length)}` : 'nothing under a recall notice'} />
         <Metric label="Units affected" value={qty(heldUnits)} icon={Boxes} tone={heldUnits > 0 ? 'warn' : 'neutral'}
-          hint="on hand today, from the batch ledger — not as filed" />
+          hint="on hand today, from batch ledger" />
         <Metric label="Value at risk" value={formatMoney(heldValue)} icon={AlertTriangle} tone={heldValue > 0 ? 'bad' : 'good'}
-          hint="affected units × each lot's own landed cost" />
+          hint="units × each lot's landed cost" />
       </div>
 
       <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
@@ -217,11 +218,15 @@ export default function RecallScreen() {
             {!query.trim() ? (
               <EmptyState icon={Search} title="No lot code entered"
                 description="A recall notice quotes a lot code, not a product name. Enter it and every received lot carrying it appears, with the stock and the money each holds." />
-            ) : matched.length === 0 ? (
-              <EmptyState icon={PackageX} title="No lots match that code"
-                description="Read the code off the carton again — a dropped leading zero or a transposed digit is the usual cause. Try the supplier lot number too, since the ledger files the lot under our own batch number." />
             ) : (
-              <Table columns={lotColumns} caption="Received lots matching the recall query" ariaLabel="Matching lots" className="min-h-0 flex-1">
+              <Table columns={lotColumns} caption="Received lots matching the recall query" ariaLabel="Matching lots" className="min-h-0 flex-1" empty={matched.length === 0}>
+                {matched.length === 0 && (
+                  <tr>
+                    <td colSpan={lotColumns.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No lots match that code" />
+                    </td>
+                  </tr>
+                )}
                 {matched.map((lot) => {
                   const item = items.find((i) => i.id === lot.itemId);
                   return <LotRow key={lot.id} lot={lot} name={item?.name ?? `Item #${lot.itemId}`} sku={item?.sku ?? 'no SKU'}

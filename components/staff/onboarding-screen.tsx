@@ -1,522 +1,565 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+// Staff ▸ Onboarding — Hospitality Induction Checklists, Overdue Alerts & Auto-Verified Readiness.
+
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  BadgeCheck,
-  CalendarClock,
+  CheckCheck,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
   ClipboardCheck,
-  FileText,
-  KeyRound,
   Plus,
   RotateCcw,
+  Search,
   ShieldCheck,
   UserPlus,
-  Users,
 } from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  EmptyState,
-  FIELD,
-  Meter,
-  Metric,
-  Panel,
-  Rail,
-  Scroll,
-  StatusChip,
-  Toolbar,
-} from '@/components/shared/module-ui';
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Modal,
+  Select,
+  useToast,
+} from '@/components/inventory/inventory-ui';
 import {
-  addTask,
+  BUILTIN_TEMPLATES,
   completeTask,
   deriveView,
   reopenTask,
-  setTaskDue,
   startOnboarding,
   useOnboarding,
-  type OnboardingView,
-  type TaskState,
 } from '@/lib/onboarding-store';
-import { useCustomRoles, useCurrentUserId, useStaff } from '@/lib/staff-store';
-import { ROLE_META, fullName, roleUsesPin, type RoleKey, type StaffMember } from '@/components/staff/staff-data';
-import { cn } from '@/lib/utils';
+import { useCurrentUserId, useCustomRoles, useStaff } from '@/lib/staff-store';
+import { fullName } from '@/components/staff/staff-data';
+import { registerExportProvider } from '@/lib/csv-export';
 
-/** What a pending auto step needs, in the manager's words — the fix is always
- *  in the Staff module, never a tick on this screen. */
-const AUTO_FIX: Record<string, string> = {
-  'id-proof': 'Needs the CNIC written on the staff record',
-  'pos-pin': 'Needs a 6-digit POS PIN on the staff record',
-  'role-assigned': 'Needs a role that resolves in Staff → Roles',
-};
+/* -------------------------------- Constants ------------------------------- */
 
-const FILTERS = [
-  { id: 'all', label: 'All hires' },
-  { id: 'progress', label: 'In onboarding' },
-  { id: 'attention', label: 'Needs attention' },
-  { id: 'done', label: 'Done' },
-] as const;
+type StatusFilter = 'all' | 'in-progress' | 'overdue' | 'complete';
 
-type FilterId = (typeof FILTERS)[number]['id'];
+const STATUS_OPTIONS: { key: StatusFilter; label: string }[] = [
+  { key: 'all', label: 'All Plans' },
+  { key: 'in-progress', label: 'In Progress' },
+  { key: 'overdue', label: 'Has Overdue Tasks' },
+  { key: 'complete', label: 'Completed' },
+];
 
-const fmtDate = (iso: string) =>
-  new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
+const COL_WIDTHS = [220, 155, 95, 95, 165, 110, 120];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
 
-const roleLabel = (role: string) => ROLE_META[role as RoleKey]?.label ?? role;
-
-interface HireRow {
-  member: StaffMember;
-  view: OnboardingView;
-}
-
-function rowTone(view: OnboardingView): { tone: 'good' | 'warn' | 'bad' | 'idle'; label: string; icon: typeof Users } {
-  if (!view.record) return { tone: 'idle', label: 'Not started', icon: UserPlus };
-  if (view.onboarded) return { tone: 'good', label: 'Onboarded', icon: BadgeCheck };
-  if (view.overdueKeys.length) return { tone: 'bad', label: 'Overdue', icon: AlertTriangle };
-  if (view.tasks.some((t) => t.kind === 'auto' && !t.done)) return { tone: 'warn', label: 'Proof missing', icon: KeyRound };
-  return { tone: 'warn', label: 'In progress', icon: ClipboardCheck };
-}
-
-/** One hire on the board: name, role, day-N, progress, rail + chip. */
-function HireBoardRow({
-  row,
-  selected,
-  onSelect,
-}: {
-  row: HireRow;
-  selected: boolean;
-  onSelect: (id: string) => void;
-}) {
-  const { member, view } = row;
-  const state = rowTone(view);
-  const meterTone = view.onboarded ? 'emerald' : view.overdueKeys.length ? 'red' : view.record ? 'indigo' : 'amber';
+function ColGroup({ widths }: { widths: number[] }) {
   return (
-    <button
-      type="button"
-      onClick={() => onSelect(member.id)}
-      aria-pressed={selected}
-      className={cn(
-        'grid w-full grid-cols-[3px_minmax(0,1fr)_auto_auto] items-center gap-x-4 border-b border-gray-100 px-4 py-2.5 text-left transition-colors last:border-b-0 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 dark:border-border dark:hover:bg-muted/50 motion-reduce:transition-none',
-        selected && 'bg-indigo-50/70 dark:bg-indigo-950/30',
-      )}
-    >
-      <Rail tone={state.tone} className="self-stretch" />
-      <div className="min-w-0">
-        <p className="truncate text-[12.5px] font-semibold text-foreground">{fullName(member)}</p>
-        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
-          <span>{roleLabel(member.role)}</span>
-          <span aria-hidden="true">·</span>
-          <span className="tabular-nums">{view.record ? `Day ${view.dayNumber} of ${view.planDays}` : 'No plan yet'}</span>
-          <span aria-hidden="true">·</span>
-          <span>hired {fmtDate(member.hireDate)}</span>
-        </p>
-      </div>
-      <div className="w-24 shrink-0">
-        <Meter value={view.pct} tone={meterTone} />
-        <p className="mt-1 text-right text-[10.5px] tabular-nums text-muted-foreground">
-          {view.record ? `${view.done}/${view.total}` : '—'}
-        </p>
-      </div>
-      <StatusChip tone={state.tone} label={state.label} icon={state.icon} className="justify-self-end" />
-    </button>
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
   );
 }
 
-/** One step of the selected hire's plan. Auto steps show their verification,
- *  manual steps show their sign-off — the two must never look the same. */
-function StepRow({
-  task,
-  actorName,
-  onComplete,
-  onReopen,
-  onShiftDue,
-  shifting,
-  shiftValue,
-  onShiftChange,
-  onShiftSave,
-}: {
-  task: TaskState;
-  actorName: (id: string) => string;
-  onComplete: () => void;
-  onReopen: () => void;
-  onShiftDue: () => void;
-  shifting: boolean;
-  shiftValue: string;
-  onShiftChange: (v: string) => void;
-  onShiftSave: () => void;
-}) {
-  const auto = task.kind === 'auto';
-  const tone = task.done ? 'good' : task.overdue ? 'bad' : auto ? 'warn' : 'idle';
-  return (
-    <li className="border-b border-gray-100 last:border-b-0 dark:border-border">
-      <div className="grid grid-cols-[3px_minmax(0,1fr)_auto] items-start gap-x-3 px-4 py-2.5">
-        <Rail tone={tone} className="self-stretch" />
-        <div className="min-w-0">
-          <p className="text-[12px] font-semibold text-foreground">{task.label}</p>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10.5px] text-muted-foreground">
-            {auto ? (
-              <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-[0.06em] text-indigo-700 dark:text-indigo-300">
-                <ShieldCheck className="h-3 w-3" aria-hidden="true" /> Auto-verified
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-[0.06em]">
-                <ClipboardCheck className="h-3 w-3" aria-hidden="true" /> Manager tick
-              </span>
-            )}
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums" title={`Due day ${task.dueAfterDays + 1} of the plan`}>
-              due {fmtDate(task.dueISO)}
-            </span>
-            {auto && !task.done && <span>— {AUTO_FIX[task.check ?? ''] ?? 'staff record incomplete'}</span>}
-            {!auto && task.done && task.completedAt && (
-              <span title={`Signed off ${new Date(task.completedAt).toLocaleString()}`}>
-                by {actorName(task.completedBy ?? '')} · {new Date(task.completedAt).toLocaleDateString(undefined, { day: '2-digit', month: 'short' })}
-              </span>
-            )}
-          </p>
-          {shifting && (
-            <div className="mt-2 flex items-center gap-2">
-              <label className="sr-only" htmlFor={`shift-${task.key}`}>
-                New due offset for {task.label}, in days after start
-              </label>
-              <input
-                id={`shift-${task.key}`}
-                inputMode="numeric"
-                value={shiftValue}
-                onChange={(e) => onShiftChange(e.target.value)}
-                className={cn(FIELD, 'w-20 tabular-nums')}
-              />
-              <button type="button" onClick={onShiftSave} className={cn(BTN_PRIMARY, 'h-7 px-2 text-[11px]')}>
-                Save
-              </button>
-            </div>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {auto ? (
-            <StatusChip
-              tone={task.done ? 'good' : 'bad'}
-              label={task.done ? 'Verified' : 'No proof'}
-              icon={task.done ? BadgeCheck : AlertTriangle}
-            />
-          ) : task.done ? (
-            <button type="button" onClick={onReopen} className={cn(BTN_GHOST, 'h-7 gap-1 px-2 text-[11px]')} title="Undo this sign-off — the hire stops counting as onboarded">
-              <RotateCcw className="h-3 w-3" aria-hidden="true" /> Reopen
-            </button>
-          ) : (
-            <button type="button" onClick={onComplete} className={cn(BTN_PRIMARY, 'h-7 px-2 text-[11px]')}>
-              Sign off
-            </button>
-          )}
-          {!task.done && !auto && (
-            <button type="button" onClick={onShiftDue} className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')} title="Move this deadline, in days from plan start">
-              Shift
-            </button>
-          )}
-        </div>
-      </div>
-    </li>
-  );
-}
+/* ---------------------------------- Root ---------------------------------- */
 
 export default function OnboardingScreen() {
+  const { records } = useOnboarding();
   const staff = useStaff();
   const customRoles = useCustomRoles();
-  const currentUserId = useCurrentUserId();
-  const { records, templates } = useOnboarding();
+  const actorId = useCurrentUserId();
+  const { push } = useToast();
 
-  const [today, setToday] = useState(() => new Date());
-  const [filter, setFilter] = useState<FilterId>('all');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [form, setForm] = useState({ templateId: 'tpl-till', startISO: '' });
-  const [newStep, setNewStep] = useState({ label: '', days: '5' });
-  const [shift, setShift] = useState<{ key: string; value: string } | null>(null);
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'bad' | 'warn'; text: string } | null>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  // Ages "overdue" without a timer: every write refreshes the clock.
-  const touch = () => setToday(new Date());
-  const actorName = (id: string) => {
-    const m = staff.find((s) => s.id === id);
+  // Start Onboarding Modal
+  const [modalOpen, setModalOpen] = useState(false);
+  const [staffId, setStaffId] = useState('');
+  const [templateId, setTemplateId] = useState(BUILTIN_TEMPLATES[0]?.id ?? '');
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  const staffById = useMemo(() => new Map(staff.map((s) => [s.id, s])), [staff]);
+  const nameOf = (id: string) => {
+    const m = staffById.get(id);
     return m ? fullName(m) : id;
   };
-
-  const rows = useMemo<HireRow[]>(
-    () =>
-      staff.map((member) => ({
-        member,
-        view: deriveView(records.find((r) => r.staffId === member.id) ?? null, member, customRoles, today),
-      })),
-    [staff, records, customRoles, today],
+  const startedIds = useMemo(() => new Set(records.map((r) => r.staffId)), [records]);
+  const eligibleStaff = useMemo(
+    () => staff.filter((s) => s.status === 'active' && !startedIds.has(s.id)),
+    [staff, startedIds],
   );
+  const tplLabel = (id: string) => BUILTIN_TEMPLATES.find((t) => t.id === id)?.label ?? id;
 
-  const started = rows.filter((r) => r.view.record);
-  const inProgress = started.filter((r) => !r.view.onboarded);
-  const doneRows = started.filter((r) => r.view.onboarded);
-  const overdueSteps = started.reduce((sum, r) => sum + r.view.overdueKeys.length, 0);
-  const awaitingProof = inProgress.filter((r) => r.view.tasks.some((t) => t.kind === 'auto' && !t.done));
-
-  const visible = rows.filter((r) => {
-    if (filter === 'progress') return !!r.view.record && !r.view.onboarded;
-    if (filter === 'done') return r.view.onboarded;
-    if (filter === 'attention') return !!r.view.record && (r.view.overdueKeys.length > 0 || r.view.tasks.some((t) => t.kind === 'auto' && !t.done));
-    return true;
-  });
-
-  const selected = rows.find((r) => r.member.id === selectedId) ?? null;
-
-  function submitStart(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selected) return setFeedback({ kind: 'bad', text: 'Pick a hire on the left first.' });
-    const result = startOnboarding({ staffId: selected.member.id, templateId: form.templateId, startISO: form.startISO || undefined });
-    if (!result.ok) return setFeedback({ kind: 'bad', text: result.error });
-    setFeedback({
-      kind: 'ok',
-      text: `Plan started for ${fullName(selected.member)}${form.startISO || selected.member.hireDate ? '' : ' from the hire date'}. Auto steps verify themselves against the staff record.`,
+  const rows = useMemo(() => {
+    return records.map((rec) => {
+      const member = staffById.get(rec.staffId);
+      const view = member ? deriveView(rec, member, customRoles) : null;
+      const done = view?.done ?? 0;
+      const total = view?.total ?? rec.tasks.length;
+      const overdue = view?.overdueKeys.length ?? 0;
+      const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+      return {
+        rec,
+        name: member ? fullName(member) : rec.staffId,
+        role: member?.role ?? 'staff',
+        view,
+        done,
+        total,
+        overdue,
+        pct,
+        complete: total > 0 && done >= total,
+      };
     });
-    touch();
-  }
+  }, [records, staffById, customRoles]);
 
-  function signOff(taskKey: string) {
-    if (!selected) return;
-    const result = completeTask(selected.member.id, taskKey, currentUserId);
-    if (!result.ok) return setFeedback({ kind: 'bad', text: result.error });
-    setFeedback({ kind: 'ok', text: 'Signed off. Auto-verified steps never need this — they read the staff record.' });
-    touch();
-  }
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (statusFilter === 'in-progress' && r.complete) return false;
+      if (statusFilter === 'overdue' && r.overdue === 0) return false;
+      if (statusFilter === 'complete' && !r.complete) return false;
+      if (!q) return true;
+      return [r.name, r.role, tplLabel(r.rec.templateId)].some((v) => v.toLowerCase().includes(q));
+    });
+  }, [rows, statusFilter, search]);
 
-  function reopen(taskKey: string) {
-    if (!selected) return;
-    const result = reopenTask(selected.member.id, taskKey);
-    if (!result.ok) return setFeedback({ kind: 'bad', text: result.error });
-    setFeedback({ kind: 'warn', text: 'Step reopened — if that was their last open step, this hire is no longer onboarded.' });
-    touch();
-  }
+  const completedCount = rows.filter((r) => r.complete).length;
+  const totalOverdue = rows.reduce((s, r) => s + r.overdue, 0);
+  const pendingTasks = rows.reduce((s, r) => s + Math.max(0, r.total - r.done), 0);
+  const avgPct = rows.length > 0 ? Math.round(rows.reduce((s, r) => s + r.pct, 0) / rows.length) : 0;
 
-  function submitNewStep(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selected) return;
-    const days = Number.parseInt(newStep.days, 10);
-    const result = addTask(selected.member.id, { label: newStep.label, dueAfterDays: days });
-    if (!result.ok) return setFeedback({ kind: 'bad', text: result.error });
-    setNewStep({ label: '', days: '5' });
-    setFeedback({ kind: 'ok', text: 'Extra step added — it will need a manager sign-off.' });
-    touch();
-  }
+  useEffect(() => {
+    return registerExportProvider('onboarding', () => ({
+      filename: 'staff-onboarding',
+      headers: ['Staff', 'Role', 'Template', 'Start Date', 'Completed', 'Total', 'Overdue', 'Progress %', 'Status'],
+      rows: filtered.map((r) => [
+        r.name,
+        r.role,
+        tplLabel(r.rec.templateId),
+        r.rec.startISO,
+        r.done,
+        r.total,
+        r.overdue,
+        `${r.pct}%`,
+        r.complete ? 'Completed' : r.overdue > 0 ? 'Overdue' : 'In Progress',
+      ]),
+    }));
+  }, [filtered]);
 
-  function saveShift(taskKey: string) {
-    if (!selected || !shift) return;
-    const days = Number.parseInt(shift.value, 10);
-    const result = setTaskDue(selected.member.id, taskKey, Number.isFinite(days) ? days : NaN);
-    if (!result.ok) return setFeedback({ kind: 'bad', text: result.error });
-    setShift(null);
-    setFeedback({ kind: 'ok', text: 'Deadline moved for this hire.' });
-    touch();
-  }
+  const openStartModal = (preselectId?: string) => {
+    setStaffId(preselectId ?? eligibleStaff[0]?.id ?? '');
+    setTemplateId(BUILTIN_TEMPLATES[0]?.id ?? '');
+    setFormErr(null);
+    setModalOpen(true);
+  };
+
+  const handleStart = () => {
+    setFormErr(null);
+    const tpl = BUILTIN_TEMPLATES.find((t) => t.id === templateId);
+    if (!tpl) {
+      setFormErr('Select an onboarding template.');
+      return;
+    }
+    const out = startOnboarding({ staffId, templateId: tpl.id });
+    if (!out.ok) {
+      setFormErr(out.error);
+      return;
+    }
+    push(`Started "${tpl.label}" induction for ${nameOf(staffId)}`, 'success');
+    setExpandedId(staffId);
+    setModalOpen(false);
+  };
+
+  const handleCompleteAllManual = (targetStaffId: string) => {
+    const row = rows.find((r) => r.rec.staffId === targetStaffId);
+    if (!row?.view) return;
+    let count = 0;
+    for (const t of row.view.tasks) {
+      if (t.kind === 'manual' && !t.done) {
+        const res = completeTask(targetStaffId, t.key, actorId);
+        if (res.ok) count += 1;
+      }
+    }
+    if (count > 0) push(`Marked ${count} manual induction tasks complete for ${row.name}`, 'success');
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric
-          label="In onboarding"
-          value={inProgress.length}
-          hint={`of ${staff.length} hires on the roster`}
-          icon={Users}
-          tone="neutral"
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Active Inductions"
+          value={String(rows.length - completedCount)}
+          delta=""
+          positive
+          hint={`${completedCount} completed · ${rows.length} total`}
+          icon={UserPlus}
         />
-        <Metric
-          label="Overdue steps"
-          value={overdueSteps}
-          hint={overdueSteps ? 'Past their plan day and still open' : 'Nothing has slipped past its due date'}
+        <StatCard
+          label="Overdue Tasks"
+          value={String(totalOverdue)}
+          delta=""
+          positive={totalOverdue === 0}
+          valueClassName={totalOverdue > 0 ? 'text-red-600' : 'text-gray-900'}
+          hint="Past target induction day"
           icon={AlertTriangle}
-          tone={overdueSteps ? 'bad' : 'good'}
         />
-        <Metric
-          label="Fully onboarded"
-          value={doneRows.length}
-          hint={doneRows.length ? 'Every step verified right now — reopening any one flips this' : 'No hire has cleared a full plan yet'}
-          icon={BadgeCheck}
-          tone={doneRows.length ? 'good' : 'neutral'}
+        <StatCard
+          label="Open Tasks"
+          value={String(pendingTasks)}
+          delta=""
+          positive={pendingTasks === 0}
+          hint="Auto + manual steps remaining"
+          icon={ClipboardCheck}
         />
-        <Metric
-          label="Awaiting ID / PIN proof"
-          value={awaitingProof.length}
-          hint={awaitingProof.length ? 'The staff record is missing what the step verifies' : 'Every started hire has ID and PIN on file'}
-          icon={KeyRound}
-          tone={awaitingProof.length ? 'warn' : 'good'}
+        <StatCard
+          label="Avg Readiness"
+          value={rows.length > 0 ? `${avgPct}%` : '—'}
+          delta=""
+          positive={avgPct >= 75}
+          hint={`${eligibleStaff.length} staff not yet onboarded`}
+          icon={ShieldCheck}
         />
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="flex min-h-0 flex-col gap-3">
-          <Toolbar>
-            <span className="px-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Show</span>
-            <div role="group" aria-label="Hire filter" className="flex rounded-lg border border-border p-0.5">
-              {FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setFilter(f.id)}
-                  aria-pressed={filter === f.id}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors motion-reduce:transition-none',
-                    filter === f.id ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-            <p className="ml-auto text-[11px] tabular-nums text-muted-foreground">
-              {started.length}/{staff.length} plans started
-            </p>
-          </Toolbar>
+      {/* Unboarded Staff Quick-Start Strip */}
+      {eligibleStaff.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2 text-xs text-gray-700 shadow-sm">
+          <UserPlus className="h-3.5 w-3.5 shrink-0 text-gray-500" />
+          <span className="font-semibold text-gray-900">Ready for onboarding ({eligibleStaff.length}):</span>
+          {eligibleStaff.slice(0, 6).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => openStartModal(m.id)}
+              className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-800 transition-colors hover:bg-gray-900 hover:text-white"
+            >
+              <Plus className="h-3 w-3" />
+              {fullName(m)} ({m.role})
+            </button>
+          ))}
+        </div>
+      )}
 
-          <Panel
-            title="New hires"
-            subtitle="Every row is a real member of the Staff roster. Progress on auto steps is read from the staff record at this moment — nothing here is a tick."
-            className="min-h-0 flex-1"
-          >
-            {staff.length === 0 ? (
-              <EmptyState
-                icon={Users}
-                title="The roster is empty"
-                description="Onboarding follows the Staff module. Add employees there and they appear here, ready for a plan — this screen never invents hires."
-              />
-            ) : visible.length === 0 ? (
-              <EmptyState
-                icon={CalendarClock}
-                title="Nothing in this view"
-                description="No hire matches this filter right now. Every onboarding record is started from a roster member — switch the filter to see the rest."
-              />
-            ) : (
-              <Scroll className="flex-1">
-                {visible.map((r) => (
-                  <HireBoardRow key={r.member.id} row={r} selected={selectedId === r.member.id} onSelect={setSelectedId} />
-                ))}
-              </Scroll>
-            )}
-          </Panel>
+      {/* Row 2: Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search staff member, role, or checklist template..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
         </div>
 
-        <div className="flex min-h-0 flex-col gap-3">
-          {selected && selected.view.record ? (
-            <Panel
-              title={`${fullName(selected.member)} — plan`}
-              subtitle={`Day ${selected.view.dayNumber} of ${selected.view.planDays} · auto steps are verified live, only ticks are stored.`}
-              action={
-                <span className="text-[11px] font-bold tabular-nums text-muted-foreground">
-                  {selected.view.done}/{selected.view.total} · {selected.view.pct}%
-                </span>
-              }
-              className="min-h-0 flex-1"
+        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
             >
-              <Scroll className="flex-1">
-                <ul className="min-w-0">
-                  {selected.view.tasks.map((t) => (
-                    <StepRow
-                      key={t.key}
-                      task={t}
-                      actorName={actorName}
-                      onComplete={() => signOff(t.key)}
-                      onReopen={() => reopen(t.key)}
-                      onShiftDue={() => setShift({ key: t.key, value: String(t.dueAfterDays) })}
-                      shifting={shift?.key === t.key}
-                      shiftValue={shift?.value ?? ''}
-                      onShiftChange={(v) => setShift((s) => (s ? { ...s, value: v } : s))}
-                      onShiftSave={() => saveShift(t.key)}
-                    />
-                  ))}
-                </ul>
-              </Scroll>
-            </Panel>
-          ) : selected ? (
-            <Panel
-              title={`Start onboarding — ${fullName(selected.member)}`}
-              subtitle="The plan snapshots its steps now; auto steps still verify against the live staff record on every read."
-            >
-              <form onSubmit={submitStart} className="flex flex-col gap-3 p-4">
-                <div>
-                  <label htmlFor="ob-template" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    Plan
-                  </label>
-                  <select id="ob-template" value={form.templateId} onChange={(e) => setForm((f) => ({ ...f, templateId: e.target.value }))} className={cn(FIELD, 'w-full')}>
-                    {templates.map((tpl) => (
-                      <option key={tpl.id} value={tpl.id}>
-                        {tpl.label}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="mt-1.5 text-[11px] text-muted-foreground">
-                    {templates.find((t) => t.id === form.templateId)?.blurb}
-                  </p>
-                </div>
-                <div>
-                  <label htmlFor="ob-start" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    Day 1 of the plan <span className="font-normal normal-case">(blank = hire date, {fmtDate(selected.member.hireDate)})</span>
-                  </label>
-                  <input id="ob-start" type="date" value={form.startISO} onChange={(e) => setForm((f) => ({ ...f, startISO: e.target.value }))} className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-                <button type="submit" className={cn(BTN_PRIMARY, 'w-full justify-center')}>
-                  <UserPlus className="h-3.5 w-3.5" aria-hidden="true" /> Start plan
-                </button>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  Nothing is pre-completed. CNIC, PIN and role read straight from this hire&apos;s staff record —
-                  {selected.member.idProof?.trim() ? ' the CNIC is already on file' : ' the CNIC is not on file yet'}
-                  {roleUsesPin(selected.member.role) ? ', and their role needs a 6-digit PIN' : ''}.
-                </p>
-              </form>
-            </Panel>
-          ) : (
-            <Panel title="Selected hire">
-              <EmptyState
-                icon={FileText}
-                title="Pick a hire"
-                description="Onboarding records follow the real Staff roster — select one of the hires on the left to start or review their plan. No one is added here and nothing is ticked by default."
-              />
-            </Panel>
-          )}
-
-          {selected && selected.view.record && (
-            <Panel title="Add a step for this hire" subtitle="Extra house rules — a custom step is always a manager tick.">
-              <form onSubmit={submitNewStep} className="flex flex-col gap-3 p-4">
-                <div>
-                  <label htmlFor="ob-step-label" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    Step
-                  </label>
-                  <input id="ob-step-label" value={newStep.label} onChange={(e) => setNewStep((s) => ({ ...s, label: e.target.value }))} placeholder="Signed the policy handbook…" className={cn(FIELD, 'w-full')} autoComplete="off" />
-                </div>
-                <div className="flex items-end gap-2">
-                  <div className="flex-1">
-                    <label htmlFor="ob-step-days" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                      Due (days after start)
-                    </label>
-                    <input id="ob-step-days" inputMode="numeric" value={newStep.days} onChange={(e) => setNewStep((s) => ({ ...s, days: e.target.value }))} className={cn(FIELD, 'w-full tabular-nums')} />
-                  </div>
-                  <button type="submit" className={BTN_GHOST}>
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add
-                  </button>
-                </div>
-              </form>
-            </Panel>
-          )}
-
-          <p role="status" aria-live="polite" className="min-h-[16px] shrink-0 px-1 text-[11px] leading-relaxed">
-            {feedback && (
-              <span
-                className={
-                  feedback.kind === 'ok'
-                    ? 'text-emerald-700 dark:text-emerald-300'
-                    : feedback.kind === 'warn'
-                      ? 'text-amber-700 dark:text-amber-300'
-                      : 'text-red-700 dark:text-red-300'
-                }
+              <span>{STATUS_OPTIONS.find((s) => s.key === statusFilter)?.label}</span>
+              <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform ${statusOpen ? 'rotate-180' : ''}`} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" sideOffset={6} className="z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl">
+            {STATUS_OPTIONS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(s.key);
+                  setStatusOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  statusFilter === s.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
               >
-                {feedback.text}
-              </span>
-            )}
-          </p>
-        </div>
+                {s.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        <Button onClick={() => openStartModal()} disabled={eligibleStaff.length === 0} className="h-9 shrink-0">
+          <Plus className="h-3.5 w-3.5" /> Start Onboarding
+        </Button>
       </div>
+
+      {/* Row 3: ERP Table with Rich Grouped Checklists */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Staff Member</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Induction Template</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Tasks</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Overdue</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Readiness</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Checklist</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title={records.length === 0 ? 'No onboarding plans started' : 'No plans match your filter'} />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((r) => {
+                  const open = expandedId === r.rec.staffId;
+                  const autoTasks = r.view?.tasks.filter((t) => t.kind === 'auto') ?? [];
+                  const manualTasks = r.view?.tasks.filter((t) => t.kind === 'manual') ?? [];
+                  const hasOpenManual = manualTasks.some((t) => !t.done);
+                  return (
+                    <Fragment key={r.rec.staffId}>
+                      <tr className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 align-middle">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(open ? null : r.rec.staffId)}
+                            className="flex w-full items-center gap-2 text-left"
+                          >
+                            {open ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                            )}
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-gray-900">{r.name}</p>
+                              <p className="truncate text-[10px] capitalize text-gray-400">
+                                {r.role} · started {r.rec.startISO}
+                              </p>
+                            </div>
+                          </button>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle font-medium text-gray-800">
+                          {tplLabel(r.rec.templateId)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums text-gray-900">
+                          {r.done} / {r.total}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums">
+                          <span className={r.overdue > 0 ? 'text-red-600' : 'text-gray-400'}>
+                            {r.overdue}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <div className="flex items-center gap-2">
+                            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-gray-100">
+                              <div
+                                className={`h-full rounded-full ${r.complete ? 'bg-emerald-600' : r.overdue > 0 ? 'bg-red-600' : 'bg-gray-900'}`}
+                                style={{ width: `${r.pct}%` }}
+                              />
+                            </div>
+                            <span className="w-8 text-right text-[11px] font-semibold tabular-nums text-gray-700">
+                              {r.pct}%
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <span
+                            className={`inline-flex items-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${
+                              r.complete
+                                ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15'
+                                : r.overdue > 0
+                                  ? 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/15'
+                                  : 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20'
+                            }`}
+                          >
+                            {r.complete ? 'Ready' : r.overdue > 0 ? 'Overdue' : 'In Progress'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(open ? null : r.rec.staffId)}
+                            className="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50"
+                          >
+                            {open ? 'Hide' : 'Checklist'}
+                          </button>
+                        </td>
+                      </tr>
+
+                      {open && r.view && (
+                        <tr className="bg-gray-50/80">
+                          <td colSpan={COL_WIDTHS.length} className="space-y-3 px-6 py-4">
+                            {/* System Auto-Verified Checks */}
+                            <div>
+                              <p className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-gray-500">
+                                Auto-Verified Roster &amp; POS Checks
+                              </p>
+                              <div className="grid gap-2 sm:grid-cols-3">
+                                {autoTasks.map((task) => (
+                                  <div
+                                    key={task.key}
+                                    className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${
+                                      task.done
+                                        ? 'border-emerald-200 bg-emerald-50/50'
+                                        : 'border-amber-200 bg-amber-50/50'
+                                    }`}
+                                  >
+                                    {task.done ? (
+                                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                                    ) : (
+                                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="truncate text-xs font-semibold text-gray-900">{task.label}</p>
+                                      <p className="truncate text-[10px] text-gray-500">
+                                        {task.done ? 'Verified on staff profile' : task.hint ?? 'Complete under Staff ▸ Team'}
+                                      </p>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Manual Induction Steps */}
+                            <div>
+                              <div className="mb-1.5 flex items-center justify-between">
+                                <p className="text-[10.5px] font-bold uppercase tracking-wider text-gray-500">
+                                  Manual HR &amp; Kitchen Induction Tasks
+                                </p>
+                                {hasOpenManual && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCompleteAllManual(r.rec.staffId)}
+                                    className="inline-flex items-center gap-1 rounded-md bg-black px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-gray-800"
+                                  >
+                                    <CheckCheck className="h-3.5 w-3.5" /> Complete All Manual
+                                  </button>
+                                )}
+                              </div>
+                              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                {manualTasks.map((task) => (
+                                  <div
+                                    key={task.key}
+                                    className={`flex items-center justify-between gap-2 rounded-lg border bg-white px-3 py-2 ${
+                                      task.overdue ? 'border-red-200' : 'border-gray-200'
+                                    }`}
+                                  >
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      {task.done ? (
+                                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                                      ) : (
+                                        <Circle className="h-4 w-4 shrink-0 text-gray-300" />
+                                      )}
+                                      <div className="min-w-0">
+                                        <p className={`truncate text-xs font-medium ${task.done ? 'text-gray-500 line-through' : 'text-gray-900'}`}>
+                                          {task.label}
+                                        </p>
+                                        <p className={`truncate text-[10px] ${task.overdue ? 'font-semibold text-red-600' : 'text-gray-400'}`}>
+                                          {task.done && task.completedBy
+                                            ? `Done by ${nameOf(task.completedBy)}`
+                                            : task.overdue
+                                              ? `Overdue · due ${task.dueISO}`
+                                              : `Due ${task.dueISO}`}
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const out = task.done
+                                          ? reopenTask(r.rec.staffId, task.key)
+                                          : completeTask(r.rec.staffId, task.key, actorId);
+                                        if (!out.ok) push(out.error, 'error');
+                                      }}
+                                      title={task.done ? 'Reopen task' : 'Mark complete'}
+                                      className="inline-flex h-7 items-center gap-1 rounded-md border border-gray-200 bg-white px-2 text-[11px] font-medium text-gray-700 hover:bg-gray-100"
+                                    >
+                                      {task.done ? <RotateCcw className="h-3 w-3" /> : 'Done'}
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {filtered.length > 0 && (
+          <div className="shrink-0 border-t border-gray-200 bg-gray-50 px-4 py-2.5 text-xs font-semibold text-gray-700">
+            Showing {filtered.length} of {rows.length} plans · {completedCount} ready · {totalOverdue} overdue tasks · Avg readiness {avgPct}%
+          </div>
+        )}
+      </div>
+
+      {/* Start Onboarding Modal */}
+      {modalOpen && (
+        <Modal
+          open={modalOpen}
+          onClose={() => setModalOpen(false)}
+          title="Start Staff Onboarding"
+          subtitle="Assign a hospitality induction checklist. Roster fields auto-verify."
+          footer={
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="secondary" onClick={() => setModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleStart} disabled={!staffId}>
+                Start Plan
+              </Button>
+            </div>
+          }
+        >
+          <div className="space-y-4">
+            {formErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {formErr}
+              </div>
+            )}
+            <div>
+              <FieldLabel>Staff Member</FieldLabel>
+              <Select value={staffId} onChange={(e) => setStaffId(e.target.value)}>
+                {eligibleStaff.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {fullName(s)} ({s.role})
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <FieldLabel>Checklist Template</FieldLabel>
+              <Select value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
+                {BUILTIN_TEMPLATES.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label} ({t.tasks.length} tasks)
+                  </option>
+                ))}
+              </Select>
+              {BUILTIN_TEMPLATES.find((t) => t.id === templateId)?.blurb && (
+                <p className="mt-1.5 text-[11px] text-gray-500">
+                  {BUILTIN_TEMPLATES.find((t) => t.id === templateId)?.blurb}
+                </p>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

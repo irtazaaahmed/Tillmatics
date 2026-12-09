@@ -1,48 +1,37 @@
 'use client';
 
-/**
- * Catering — large advance orders, managed off the till but tied to it only
- * where a ticket genuinely exists.
- *
- * The register (rms:catering) starts empty — orders AND packages. No invented
- * "Box Menu — Rs 950/head" ships with the app: the owner defines their own
- * packages with their own agreed prices, and until they do, an order can only
- * be quoted manually. The headline figures here are plain arithmetic over the
- * stored rows (sum of depositPaid, quotedTotal − depositPaid per row); the one
- * cross-store figure — "billed through the till" — counts only catering rows
- * whose link resolves to a real pos:orders ticket, verified at write time by
- * the store. A day with nothing booked reads zero and an honest empty state,
- * never a demo event.
- */
+// Front of House ▸ Catering — Event Orders, Per-Head Packages, Deposits, Status Pipeline & POS Invoice Linkage.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Banknote,
   CalendarClock,
   ChefHat,
-  Link2,
-  PartyPopper,
+  ChevronDown,
+  CircleDollarSign,
+  Plus,
+  Search,
+  Send,
+  SlidersHorizontal,
   Users,
 } from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { DateField } from '@/components/ui/date-field';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  EmptyState,
-  FIELD,
-  Metric,
-  Panel,
-  Scroll,
-  StatusChip,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  Textarea,
+  useToast,
+} from '@/components/inventory/inventory-ui';
 import {
-  CATERING_STATUSES,
   addCateringOrder,
   addPackage,
   balanceDue,
+  CATERING_STATUSES,
   cateringTotals,
   daysToEvent,
   linkCateringOrder,
@@ -53,408 +42,772 @@ import {
   type CateringOrder,
   type CateringStatus,
 } from '@/lib/catering-store';
-import { formatMoney, usePosOrders, type PosOrder } from '@/lib/pos-store';
-import { cn } from '@/lib/utils';
+import { formatMoney } from '@/lib/pos-store';
+import { invoiceLabel } from '@/lib/einvoice-store';
+import { clickToChatLink } from '@/lib/whatsapp-store';
+import { registerExportProvider } from '@/lib/csv-export';
 
-const STATUS_META: Record<CateringStatus, { label: string; tone: 'good' | 'warn' | 'bad' | 'idle' }> = {
-  quote: { label: 'Quoting', tone: 'idle' },
-  confirmed: { label: 'Confirmed', tone: 'good' },
-  delivered: { label: 'Delivered', tone: 'warn' },
-  settled: { label: 'Settled', tone: 'good' },
-  cancelled: { label: 'Cancelled', tone: 'bad' },
+/* -------------------------------- Constants ------------------------------- */
+
+const rs = (n: number) => formatMoney(n, true);
+
+const STATUS_LABEL: Record<CateringStatus, string> = {
+  quote: 'Quote',
+  confirmed: 'Confirmed',
+  delivered: 'Delivered',
+  settled: 'Settled',
+  cancelled: 'Cancelled',
 };
 
-/** `2026-12-06` → `Sun 6 Dec`; an unparseable value shows as it was stored. */
-function dayLabel(iso: string): string {
-  const d = new Date(`${iso}T00:00:00`);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
-}
+const STATUS_TONE: Record<CateringStatus, string> = {
+  quote: 'bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
+  confirmed: 'bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-600/15',
+  delivered: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  settled: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  cancelled: 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/15',
+};
 
-function countdown(order: CateringOrder): string {
-  const days = daysToEvent(order);
-  if (days === 0) return 'today';
-  if (days > 0) return `in ${days}d`;
-  return `${-days}d ago`;
-}
+const ORDER_COLS = [125, 190, 90, 120, 115, 115, 110, 100];
+const ORDER_MIN_W = ORDER_COLS.reduce((a, b) => a + b, 0);
 
-const money = (n: number | null) => (n === null ? <span className="italic text-muted-foreground">unquoted</span> : formatMoney(n));
+const PKG_COLS = [220, 130, 320, 120];
+const PKG_MIN_W = PKG_COLS.reduce((a, b) => a + b, 0);
 
-const Label = ({ htmlFor, children }: { htmlFor: string; children: React.ReactNode }) => (
-  <label htmlFor={htmlFor} className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-    {children}
-  </label>
-);
-
-export default function CateringScreen() {
-  const { orders, packages } = useCatering();
-  const posOrders = usePosOrders();
-
-  const [form, setForm] = useState({
-    customerName: '',
-    phone: '',
-    eventDate: '',
-    eventTime: '',
-    venue: '',
-    headcount: '',
-    packageId: '',
-    quotedTotal: '',
-    depositPaid: '',
-    note: '',
-  });
-  const [pkgForm, setPkgForm] = useState({ label: '', perHead: '' });
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [editor, setEditor] = useState({ deposit: '', quote: '', link: '' });
-
-  const totals = useMemo(() => cateringTotals(orders), [orders]);
-  // Reactive on purpose: the link figure must move when the till's order list moves.
-  const linked = useMemo(() => linkedTicketsFor(orders, posOrders), [orders, posOrders]);
-
-  const selected = orders.find((o) => o.id === selectedId) ?? null;
-  const pkgLabel = (id: string | null) => packages.find((p) => p.id === id)?.label ?? '—';
-
-  function submitOrder(e: React.FormEvent) {
-    e.preventDefault();
-    const res = addCateringOrder(form);
-    if (!res.ok) return setFeedback({ kind: 'bad', text: res.error });
-    setFeedback({ kind: 'ok', text: `${res.order.customerName} — ${res.order.eventDate}, ${res.order.headcount} guests, logged as a quote.` });
-    setForm({ customerName: '', phone: '', eventDate: '', eventTime: '', venue: '', headcount: '', packageId: '', quotedTotal: '', depositPaid: '', note: '' });
-  }
-
-  function submitPackage(e: React.FormEvent) {
-    e.preventDefault();
-    const res = addPackage(pkgForm);
-    if (!res.ok) return setFeedback({ kind: 'bad', text: res.error });
-    setFeedback({ kind: 'ok', text: 'Package added — pick it on an order now.' });
-    setPkgForm({ label: '', perHead: '' });
-  }
-
-  function move(id: string, status: CateringStatus) {
-    const res = setCateringStatus(id, status);
-    if (!res.ok) setFeedback({ kind: 'bad', text: res.error });
-  }
-  function saveDeposit(id: string) {
-    const res = recordDeposit(id, editor.deposit);
-    setFeedback(res.ok ? { kind: 'ok', text: 'Deposit recorded.' } : { kind: 'bad', text: res.error });
-    if (res.ok) setEditor((e) => ({ ...e, deposit: '' }));
-  }
-  function saveQuote(id: string) {
-    const res = setQuotedTotal(id, editor.quote);
-    setFeedback(res.ok ? { kind: 'ok', text: 'Quote saved.' } : { kind: 'bad', text: res.error });
-    if (res.ok) setEditor((e) => ({ ...e, quote: '' }));
-  }
-  function saveLink(id: string) {
-    const res = linkCateringOrder(id, editor.link);
-    setFeedback(res.ok ? { kind: 'ok', text: 'Linked to the till ticket.' } : { kind: 'bad', text: res.error });
-    if (res.ok) setEditor((e) => ({ ...e, link: '' }));
-  }
-
-  const sorted = useMemo(() => {
-    const rank = (o: CateringOrder) => (o.status === 'cancelled' ? 1 : 0);
-    return orders.slice().sort((a, b) => rank(a) - rank(b) || a.eventDate.localeCompare(b.eventDate));
-  }, [orders]);
-
-  const columns: TableColumn[] = [
-    { label: 'Event', width: 220 },
-    { label: 'Date', width: 150 },
-    { label: 'In', width: 76 },
-    { label: 'Guests', width: 72, align: 'right' },
-    { label: 'Package', width: 140 },
-    { label: 'Quoted', width: 110, align: 'right' },
-    { label: 'Deposits', width: 110, align: 'right' },
-    { label: 'Balance', width: 110, align: 'right' },
-    { label: 'Till', width: 70, align: 'center' },
-    { label: 'Status', width: 140 },
-  ];
-
-  const hasQuotes = orders.some((o) => o.status !== 'cancelled' && o.quotedTotal !== null);
-
+function ColGroup({ widths }: { widths: number[] }) {
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Upcoming events" value={totals.upcomingEvents} hint="quote + confirmed, dated today or later" icon={CalendarClock} tone={totals.upcomingEvents ? 'good' : 'neutral'} />
-        <Metric label="Expected covers" value={totals.upcomingCovers} hint={totals.upcomingEvents ? `summed from those ${totals.upcomingEvents} events' headcounts` : 'the stored headcount is the only source'} icon={Users} />
-        <Metric
-          label="Deposits collected"
-          value={formatMoney(totals.depositsCollected)}
-          hint={`money actually taken across ${totals.openOrders} ${totals.openOrders === 1 ? 'order' : 'orders'}`}
-          icon={Banknote}
-          tone={totals.depositsCollected > 0 ? 'good' : 'neutral'}
-        />
-        <Metric
-          label="Balance to collect"
-          value={hasQuotes ? formatMoney(totals.balanceOutstanding) : '—'}
-          hint={
-            !totals.openOrders
-              ? 'no catering orders yet'
-              : hasQuotes
-                ? `${totals.unquotedOpen > 0 ? `${totals.unquotedOpen} still unquoted, not counted` : 'quoted − deposits, per row'}`
-                : 'nothing quoted yet — enter agreed totals to see this'
-          }
-          icon={PartyPopper}
-          tone="neutral"
-        />
-      </div>
-
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="flex min-h-0 flex-col gap-3">
-          <Panel
-            title="Catering orders"
-            subtitle="Every event ever logged. Money columns are stored facts; “Till” shows a link only when that ticket exists in pos:orders."
-            className="min-h-[300px] flex-1"
-          >
-            {sorted.length === 0 ? (
-              <EmptyState
-                icon={ChefHat}
-                title="No catering orders yet"
-                description="Log an event when a real enquiry lands — customer, date, headcount. Define your packages first if you want per-head pricing; the app ships none on purpose."
-              />
-            ) : (
-              <Table columns={columns} caption="Catering orders" ariaLabel="Catering orders">
-                {sorted.map((o) => {
-                  const balance = balanceDue(o);
-                  const isLinked = linked.some((l) => l.order.id === o.id);
-                  return (
-                    <tr
-                      key={o.id}
-                      className={cn(TABLE_ROW, 'cursor-pointer', selectedId === o.id && 'bg-indigo-50/60 dark:bg-indigo-950/30')}
-                      onClick={() => {
-                        setSelectedId(o.id);
-                        setEditor({ deposit: String(o.depositPaid), quote: o.quotedTotal === null ? '' : String(o.quotedTotal), link: o.orderNumber === null ? '' : String(o.orderNumber) });
-                      }}
-                    >
-                      <td className={cn(TABLE_CELL, 'min-w-0')}>
-                        <p className="truncate font-semibold text-foreground">{o.customerName}</p>
-                        <p className="truncate text-[11px] text-muted-foreground">{o.venue || (o.phone ? o.phone : '—')}</p>
-                      </td>
-                      <td className={cn(TABLE_CELL, 'whitespace-nowrap tabular-nums')}>
-                        {dayLabel(o.eventDate)}
-                        {o.eventTime && <span className="text-muted-foreground"> · {o.eventTime}</span>}
-                      </td>
-                      <td className={cn(TABLE_CELL, 'tabular-nums text-muted-foreground', daysToEvent(o) < 0 && o.status !== 'cancelled' && 'text-red-700 dark:text-red-300')}>
-                        {countdown(o)}
-                      </td>
-                      <td className={cn(TABLE_CELL, 'text-right tabular-nums')}>{o.headcount}</td>
-                      <td className={cn(TABLE_CELL, 'truncate text-muted-foreground')}>{pkgLabel(o.packageId)}</td>
-                      <td className={cn(TABLE_CELL, 'text-right tabular-nums')}>{money(o.quotedTotal)}</td>
-                      <td className={cn(TABLE_CELL, 'text-right tabular-nums')}>{formatMoney(o.depositPaid)}</td>
-                      <td className={cn(TABLE_CELL, 'text-right font-semibold tabular-nums', (balance ?? 0) > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-foreground')}>
-                        {balance === null ? '—' : formatMoney(balance)}
-                      </td>
-                      <td className={cn(TABLE_CELL, 'text-center')}>
-                        {o.orderNumber !== null ? (
-                          <span className="text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300" title={isLinked ? 'Verified against pos:orders' : 'Ticket no longer exists in pos:orders'}>
-                            #{o.orderNumber}{!isLinked && ' ⚠'}
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-muted-foreground">—</span>
-                        )}
-                      </td>
-                      <td className={TABLE_CELL} onClick={(e) => e.stopPropagation()}>
-                        <label className="sr-only" htmlFor={`st-${o.id}`}>Status for {o.customerName}</label>
-                        <select id={`st-${o.id}`} value={o.status} onChange={(e) => move(o.id, e.target.value as CateringStatus)} className={cn(FIELD, 'w-full max-w-[120px]')}>
-                          {CATERING_STATUSES.map((s) => (
-                            <option key={s} value={s}>{STATUS_META[s].label}</option>
-                          ))}
-                        </select>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </Table>
-            )}
-          </Panel>
-
-          {selected && (
-            <Panel
-              title={`Edit — ${selected.customerName} · ${dayLabel(selected.eventDate)}`}
-              subtitle="Money facts land here as the floor records them: deposits actually taken, the agreed quote, the till ticket once billed."
-              action={
-                <button type="button" onClick={() => setSelectedId(null)} className={BTN_GHOST}>
-                  Close
-                </button>
-              }
-              className="shrink-0"
-            >
-              <div className="grid gap-3 p-4 sm:grid-cols-3">
-                <form
-                  className="flex items-end gap-2"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    saveQuote(selected.id);
-                  }}
-                >
-                  <div className="min-w-0 flex-1">
-                    <Label htmlFor={`quote-${selected.id}`}>Quoted total</Label>
-                    <input id={`quote-${selected.id}`} value={editor.quote} onChange={(e) => setEditor((x) => ({ ...x, quote: e.target.value }))} inputMode="decimal" placeholder={selected.quotedTotal === null ? 'blank = unquoted' : ''} className={cn(FIELD, 'w-full tabular-nums')} />
-                  </div>
-                  <button type="submit" className={BTN_PRIMARY}>Save</button>
-                </form>
-                <form
-                  className="flex items-end gap-2"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    saveDeposit(selected.id);
-                  }}
-                >
-                  <div className="min-w-0 flex-1">
-                    <Label htmlFor={`dep-${selected.id}`}>Deposits taken (total)</Label>
-                    <input id={`dep-${selected.id}`} value={editor.deposit} onChange={(e) => setEditor((x) => ({ ...x, deposit: e.target.value }))} inputMode="decimal" className={cn(FIELD, 'w-full tabular-nums')} />
-                  </div>
-                  <button type="submit" className={BTN_PRIMARY}>Record</button>
-                </form>
-                <form
-                  className="flex items-end gap-2"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    saveLink(selected.id);
-                  }}
-                >
-                  <div className="min-w-0 flex-1">
-                    <Label htmlFor={`link-${selected.id}`}>Till order no.</Label>
-                    <input id={`link-${selected.id}`} value={editor.link} onChange={(e) => setEditor((x) => ({ ...x, link: e.target.value }))} inputMode="numeric" placeholder="e.g. 142" className={cn(FIELD, 'w-full tabular-nums')} />
-                  </div>
-                  <button type="submit" className={cn(BTN_PRIMARY, 'gap-1')} disabled={!editor.link.trim()}>
-                    <Link2 className="h-3.5 w-3.5" aria-hidden="true" /> Link
-                  </button>
-                </form>
-              </div>
-              <p className="px-4 pb-3 text-[11px] text-muted-foreground">
-                Headcount {selected.headcount} · balance {selected.quotedTotal === null ? 'not quotable yet' : formatMoney(balanceDue(selected) ?? 0)} · taken by {selected.createdBy}
-              </p>
-            </Panel>
-          )}
-        </div>
-
-        <div className="flex min-h-0 flex-col gap-3">
-          <Panel title="Log an event" subtitle="A real enquiry, dated. Nothing here pre-fills — the store carries no demo events.">
-            <form onSubmit={submitOrder} className="flex flex-col gap-3 p-4">
-              <div className="grid grid-cols-2 gap-2">
-                <div className="col-span-2">
-                  <Label htmlFor="cat-name">Customer</Label>
-                  <input id="cat-name" value={form.customerName} onChange={(e) => setForm((f) => ({ ...f, customerName: e.target.value }))} className={cn(FIELD, 'w-full')} autoComplete="off" />
-                </div>
-                <div>
-                  <Label htmlFor="cat-phone">Phone</Label>
-                  <input id="cat-phone" value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} inputMode="tel" className={cn(FIELD, 'w-full')} autoComplete="off" />
-                </div>
-                <div>
-                  <Label htmlFor="cat-heads">Guests</Label>
-                  <input id="cat-heads" value={form.headcount} onChange={(e) => setForm((f) => ({ ...f, headcount: e.target.value }))} inputMode="numeric" placeholder="e.g. 60" className={cn(FIELD, 'w-full tabular-nums')} autoComplete="off" />
-                </div>
-                <div>
-                  <Label htmlFor="cat-date">Event date</Label>
-                  <input id="cat-date" type="date" value={form.eventDate} onChange={(e) => setForm((f) => ({ ...f, eventDate: e.target.value }))} className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-                <div>
-                  <Label htmlFor="cat-time">Service time</Label>
-                  <input id="cat-time" type="time" value={form.eventTime} onChange={(e) => setForm((f) => ({ ...f, eventTime: e.target.value }))} className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-                <div className="col-span-2">
-                  <Label htmlFor="cat-venue">Venue / delivery address</Label>
-                  <input id="cat-venue" value={form.venue} onChange={(e) => setForm((f) => ({ ...f, venue: e.target.value }))} className={cn(FIELD, 'w-full')} autoComplete="off" />
-                </div>
-                <div>
-                  <Label htmlFor="cat-pkg">Package</Label>
-                  <select id="cat-pkg" value={form.packageId} onChange={(e) => setForm((f) => ({ ...f, packageId: e.target.value }))} className={cn(FIELD, 'w-full')}>
-                    <option value="">None (quote manually)</option>
-                    {packages.map((p) => (
-                      <option key={p.id} value={p.id}>{p.label} — {formatMoney(p.perHead)}/head</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <Label htmlFor="cat-note">Note</Label>
-                  <input id="cat-note" value={form.note} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} className={cn(FIELD, 'w-full')} autoComplete="off" />
-                </div>
-                <div>
-                  <Label htmlFor="cat-quote">Quoted total</Label>
-                  <input id="cat-quote" value={form.quotedTotal} onChange={(e) => setForm((f) => ({ ...f, quotedTotal: e.target.value }))} inputMode="decimal" className={cn(FIELD, 'w-full tabular-nums')} autoComplete="off" />
-                </div>
-                <div>
-                  <Label htmlFor="cat-deposit">Deposit taken</Label>
-                  <input id="cat-deposit" value={form.depositPaid} onChange={(e) => setForm((f) => ({ ...f, depositPaid: e.target.value }))} inputMode="decimal" className={cn(FIELD, 'w-full tabular-nums')} autoComplete="off" />
-                </div>
-              </div>
-              <button type="submit" className={cn(BTN_PRIMARY, 'w-full justify-center')}>
-                <ChefHat className="h-3.5 w-3.5" aria-hidden="true" /> Log event
-              </button>
-            </form>
-          </Panel>
-
-          <Panel title="Packages" subtitle="You set the names and the agreed per-head prices — the app ships none.">
-            {packages.length === 0 ? (
-              <p className="px-4 py-3 text-[11px] leading-relaxed text-muted-foreground">
-                No packages defined. Add the menus you actually sell and their real prices; orders can quote against a package or stay manual.
-              </p>
-            ) : (
-              <Scroll className="max-h-[140px] px-4 py-2">
-                {packages.map((p) => {
-                  const used = orders.filter((o) => o.packageId === p.id && o.status !== 'cancelled').length;
-                  return (
-                    <p key={p.id} className="flex items-center justify-between gap-2 border-b border-gray-100 py-1.5 text-[12px] last:border-b-0 dark:border-border">
-                      <span className="truncate font-medium text-foreground">{p.label}</span>
-                      <span className="shrink-0 tabular-nums text-muted-foreground">{formatMoney(p.perHead)}/head · {used} {used === 1 ? 'order' : 'orders'}</span>
-                    </p>
-                  );
-                })}
-              </Scroll>
-            )}
-            <form onSubmit={submitPackage} className="flex items-end gap-2 border-t border-border p-4 pt-3">
-              <div className="min-w-0 flex-1">
-                <Label htmlFor="pkg-label">Name</Label>
-                <input id="pkg-label" value={pkgForm.label} onChange={(e) => setPkgForm((x) => ({ ...x, label: e.target.value }))} className={cn(FIELD, 'w-full')} autoComplete="off" />
-              </div>
-              <div className="w-28">
-                <Label htmlFor="pkg-price">Per head</Label>
-                <input id="pkg-price" value={pkgForm.perHead} onChange={(e) => setPkgForm((x) => ({ ...x, perHead: e.target.value }))} inputMode="decimal" className={cn(FIELD, 'w-full tabular-nums')} autoComplete="off" />
-              </div>
-              <button type="submit" className={BTN_PRIMARY}>Add</button>
-            </form>
-          </Panel>
-
-          <Panel title="Billed through the till" subtitle="Only events whose linked ticket exists in pos:orders — never a projection." className="min-h-0 flex-1">
-            {linked.length === 0 ? (
-              <p className="px-4 py-3 text-[11px] leading-relaxed text-muted-foreground">
-                {orders.some((o) => o.orderNumber !== null)
-                  ? 'Some events carry an order number, but no linked ticket is in the till records — the figure stays empty until one resolves.'
-                  : 'No catering event has been billed on a till ticket yet. When the party is rung up at the cashier, link its order number on the event row.'}
-              </p>
-            ) : (
-              <Scroll className="max-h-[180px] px-4 py-2">
-                {linked.map(({ order, total }) => (
-                  <p key={order.id} className="flex items-center justify-between gap-2 border-b border-gray-100 py-1.5 text-[12px] last:border-b-0 dark:border-border">
-                    <span className="truncate text-foreground">{order.customerName} <span className="text-muted-foreground">· #{order.orderNumber}</span></span>
-                    <span className="shrink-0 font-semibold tabular-nums text-foreground">{formatMoney(total)}</span>
-                  </p>
-                ))}
-                <p className="mt-2 flex items-center justify-between gap-2 border-t border-border pt-2 text-[12px] font-bold tabular-nums text-foreground">
-                  <span>{linked.length} linked {linked.length === 1 ? 'ticket' : 'tickets'}</span>
-                  <span>{formatMoney(linked.reduce((n, l) => n + l.total, 0))}</span>
-                </p>
-              </Scroll>
-            )}
-          </Panel>
-        </div>
-      </div>
-
-      <p role="status" aria-live="polite" className="shrink-0 min-h-[16px] text-[11px]">
-        {feedback && <span className={feedback.kind === 'ok' ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}>{feedback.text}</span>}
-      </p>
-    </div>
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
   );
 }
 
-/**
- * The linked-ticket pair list, recomputed against the CURRENT pos:orders list.
- * The store's own `linkedTickets` reads the same records synchronously; this
- * wrapper exists so the panel repaints when the till changes underneath it.
- */
-function linkedTicketsFor(orders: CateringOrder[], posOrders: PosOrder[]): { order: CateringOrder; total: number }[] {
-  const live = new Map(posOrders.map((o) => [o.orderNumber, o.total]));
-  return orders.flatMap((o) => {
-    if (o.orderNumber === null) return [];
-    const total = live.get(o.orderNumber);
-    return total === undefined ? [] : [{ order: o, total }];
-  });
+/* ---------------------------------- Root ---------------------------------- */
+
+export default function CateringScreen() {
+  const { orders, packages } = useCatering();
+  const { push } = useToast();
+
+  const [view, setView] = useState<'events' | 'packages'>('events');
+  const [viewOpen, setViewOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | CateringStatus>('all');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
+  // New Catering Order Modal
+  const [newOpen, setNewOpen] = useState(false);
+  const [customerName, setCustomerName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [eventDate, setEventDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [eventTime, setEventTime] = useState('19:00');
+  const [venue, setVenue] = useState('');
+  const [headcount, setHeadcount] = useState('50');
+  const [packageId, setPackageId] = useState('');
+  const [quotedTotal, setQuotedTotalDraft] = useState('');
+  const [depositPaid, setDepositPaid] = useState('0');
+  const [note, setNote] = useState('');
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  // Add Package Modal
+  const [pkgOpen, setPkgOpen] = useState(false);
+  const [pkgLabel, setPkgLabel] = useState('');
+  const [pkgPerHead, setPkgPerHead] = useState('');
+  const [pkgNote, setPkgNote] = useState('');
+  const [pkgErr, setPkgErr] = useState<string | null>(null);
+
+  // Event Inspector / Manage Modal
+  const [inspectId, setInspectId] = useState<string | null>(null);
+  const inspectOrder = useMemo(
+    () => (inspectId ? orders.find((o) => o.id === inspectId) ?? null : null),
+    [inspectId, orders],
+  );
+  const [addDepositAmt, setAddDepositAmt] = useState('');
+  const [editQuoteAmt, setEditQuoteAmt] = useState('');
+  const [linkOrderNo, setLinkOrderNo] = useState('');
+
+  useEffect(() => {
+    const onNew = () => {
+      setCustomerName('');
+      setPhone('');
+      setEventDate(new Date().toISOString().slice(0, 10));
+      setEventTime('19:00');
+      setVenue('');
+      setHeadcount('50');
+      setPackageId(packages[0]?.id ?? '');
+      setQuotedTotalDraft('');
+      setDepositPaid('0');
+      setNote('');
+      setFormErr(null);
+      setNewOpen(true);
+    };
+    window.addEventListener('pos:foh-new-catering', onNew as EventListener);
+    return () => window.removeEventListener('pos:foh-new-catering', onNew as EventListener);
+  }, [packages]);
+
+  const totals = useMemo(() => cateringTotals(orders), [orders]);
+  const pkgById = useMemo(() => new Map(packages.map((p) => [p.id, p])), [packages]);
+
+  const filteredOrders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return [...orders]
+      .filter((o) => {
+        if (statusFilter !== 'all' && o.status !== statusFilter) return false;
+        if (!q) return true;
+        return [o.customerName, o.phone, o.venue, o.eventDate, o.note, o.status].some((v) =>
+          (v || '').toLowerCase().includes(q),
+        );
+      })
+      .sort((a, b) => a.eventDate.localeCompare(b.eventDate) || b.createdAt - a.createdAt);
+  }, [orders, statusFilter, search]);
+
+  const filteredPackages = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return packages;
+    return packages.filter((p) => [p.label, p.note].some((v) => v.toLowerCase().includes(q)));
+  }, [packages, search]);
+
+  useEffect(() => {
+    return registerExportProvider('catering', () => ({
+      filename: 'foh-catering-events',
+      headers: ['Event Date', 'Time', 'Client', 'Phone', 'Venue', 'Covers', 'Quoted', 'Deposit', 'Balance Due', 'Status', 'POS Ticket'],
+      rows: filteredOrders.map((o) => [
+        o.eventDate,
+        o.eventTime,
+        o.customerName,
+        o.phone,
+        o.venue,
+        o.headcount,
+        o.quotedTotal ?? '',
+        o.depositPaid,
+        balanceDue(o) ?? '',
+        STATUS_LABEL[o.status],
+        o.orderNumber ? invoiceLabel(o.orderNumber) : '',
+      ]),
+    }));
+  }, [filteredOrders]);
+
+  const handleCreateOrder = () => {
+    setFormErr(null);
+    const selectedPkg = packages.find((p) => p.id === packageId);
+    const autoQuote =
+      quotedTotal.trim() !== ''
+        ? quotedTotal
+        : selectedPkg
+          ? String(Math.round((Number(headcount) || 0) * selectedPkg.perHead))
+          : null;
+    const res = addCateringOrder({
+      customerName,
+      phone,
+      eventDate,
+      eventTime,
+      venue,
+      headcount,
+      packageId: packageId || null,
+      quotedTotal: autoQuote,
+      depositPaid,
+      note,
+    });
+    if (!res.ok) {
+      setFormErr(res.error);
+      return;
+    }
+    push(`Created catering event for ${res.order.customerName}`, 'success');
+    setNewOpen(false);
+  };
+
+  const handleAddPackage = () => {
+    setPkgErr(null);
+    const res = addPackage({ label: pkgLabel, perHead: pkgPerHead, note: pkgNote });
+    if (!res.ok) {
+      setPkgErr(res.error);
+      return;
+    }
+    push(`Added catering package "${pkgLabel.trim()}"`, 'success');
+    setPkgOpen(false);
+    setPkgLabel('');
+    setPkgPerHead('');
+    setPkgNote('');
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Upcoming Events"
+          value={String(totals.upcomingEvents)}
+          delta=""
+          positive
+          hint={`${totals.upcomingCovers.toLocaleString()} total upcoming covers`}
+          icon={CalendarClock}
+        />
+        <StatCard
+          label="Quoted Pipeline"
+          value={rs(totals.quotedAgreed)}
+          delta=""
+          positive
+          hint={`${totals.openOrders} open event${totals.openOrders === 1 ? '' : 's'}`}
+          icon={ChefHat}
+        />
+        <StatCard
+          label="Deposits Collected"
+          value={rs(totals.depositsCollected)}
+          delta=""
+          positive
+          hint="Advance payments received"
+          icon={CircleDollarSign}
+        />
+        <StatCard
+          label="Balance Outstanding"
+          value={rs(totals.balanceOutstanding)}
+          delta=""
+          positive={totals.balanceOutstanding === 0}
+          hint={totals.unquotedOpen > 0 ? `${totals.unquotedOpen} open quote awaiting price` : 'Remaining due across events'}
+          icon={Users}
+        />
+      </div>
+
+      {/* Row 2: Clean Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={view === 'events' ? 'Search client, venue, date, or phone...' : 'Search catering packages...'}
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+
+        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{view === 'packages' ? `Packages (${packages.length})` : 'Event Orders'}</span>
+              <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform ${viewOpen ? 'rotate-180' : ''}`} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {(
+              [
+                { key: 'events', label: 'Event Orders' },
+                { key: 'packages', label: `Packages (${packages.length})` },
+              ] as const
+            ).map((v) => (
+              <button
+                key={v.key}
+                type="button"
+                onClick={() => {
+                  setView(v.key);
+                  setViewOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  view === v.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {v.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        {view === 'events' ? (
+          <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                  statusFilter !== 'all'
+                    ? 'border-gray-900 bg-gray-900 text-white hover:bg-neutral-800'
+                    : 'border-gray-200 bg-white text-gray-800 hover:border-gray-300'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>{statusFilter === 'all' ? 'Filters' : STATUS_LABEL[statusFilter]}</span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              sideOffset={6}
+              className="inv-no-scrollbar z-[120] w-auto min-w-[160px] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('all');
+                  setFiltersOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs hover:bg-gray-100 ${
+                  statusFilter === 'all' ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                All Statuses
+              </button>
+              {CATERING_STATUSES.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter(s);
+                    setFiltersOpen(false);
+                  }}
+                  className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs hover:bg-gray-100 ${
+                    statusFilter === s ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                  }`}
+                >
+                  {STATUS_LABEL[s]}
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setPkgErr(null);
+              setPkgOpen(true);
+            }}
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-black px-3 text-xs font-medium text-white shadow-sm hover:bg-neutral-800"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Package
+          </button>
+        )}
+      </div>
+
+      {/* Row 3: ERP Table */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        {view === 'packages' ? (
+          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+            <table
+              data-erp-table="true"
+              className={`w-full border-collapse text-[12px]${filteredPackages.length === 0 ? ' h-full' : ''}`}
+              style={{ tableLayout: 'fixed', minWidth: PKG_MIN_W }}
+            >
+              <ColGroup widths={PKG_COLS} />
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Package Name</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Rate / Head</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Menu Includes</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Events Used</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filteredPackages.length === 0 ? (
+                  <tr>
+                    <td colSpan={PKG_COLS.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No catering packages defined" />
+                    </td>
+                  </tr>
+                ) : (
+                  filteredPackages.map((p) => {
+                    const uses = orders.filter((o) => o.packageId === p.id).length;
+                    return (
+                      <tr key={p.id} className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 align-middle font-semibold text-gray-900">{p.label}</td>
+                        <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                          {rs(p.perHead)}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle truncate text-gray-600">{p.note || '—'}</td>
+                        <td className="px-3 py-2.5 text-right align-middle tabular-nums text-gray-700">{uses}</td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <>
+            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+              <table
+                data-erp-table="true"
+                className={`w-full border-collapse text-[12px]${filteredOrders.length === 0 ? ' h-full' : ''}`}
+                style={{ tableLayout: 'fixed', minWidth: ORDER_MIN_W }}
+              >
+                <ColGroup widths={ORDER_COLS} />
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Event Date</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Client &amp; Venue</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Covers</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Quoted</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Deposit</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Balance Due</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={ORDER_COLS.length} className="px-3 py-0 align-middle">
+                        <EmptyPanel row title="No catering orders found" />
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredOrders.map((o) => {
+                      const dLeft = daysToEvent(o);
+                      const bal = balanceDue(o);
+                      const pkg = o.packageId ? pkgById.get(o.packageId) : null;
+                      return (
+                        <tr
+                          key={o.id}
+                          onClick={() => {
+                            setInspectId(o.id);
+                            setAddDepositAmt('');
+                            setEditQuoteAmt(o.quotedTotal != null ? String(o.quotedTotal) : '');
+                            setLinkOrderNo(o.orderNumber ? String(o.orderNumber) : '');
+                          }}
+                          className="cursor-pointer transition-colors hover:bg-gray-50"
+                        >
+                          <td className="px-3 py-2.5 align-middle">
+                            <p className="font-semibold text-gray-900">{o.eventDate}</p>
+                            <p className="text-[10px] text-gray-400">
+                              {o.eventTime || 'TBD'}
+                              {dLeft >= 0 && o.status !== 'cancelled' && o.status !== 'settled' ? ` · in ${dLeft}d` : ''}
+                            </p>
+                          </td>
+                          <td className="px-3 py-2.5 align-middle">
+                            <p className="truncate font-semibold text-gray-900">{o.customerName}</p>
+                            <p className="truncate text-[10px] text-gray-400">
+                              {o.venue || o.phone || (pkg ? pkg.label : '—')}
+                            </p>
+                          </td>
+                          <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                            {o.headcount}p
+                          </td>
+                          <td className="px-3 py-2.5 align-middle font-medium tabular-nums text-gray-900">
+                            {o.quotedTotal != null ? rs(o.quotedTotal) : <span className="text-gray-400">Unquoted</span>}
+                          </td>
+                          <td className="px-3 py-2.5 align-middle tabular-nums text-emerald-700">
+                            {o.depositPaid > 0 ? rs(o.depositPaid) : '—'}
+                          </td>
+                          <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                            {bal !== null ? rs(bal) : '—'}
+                          </td>
+                          <td className="px-3 py-2.5 align-middle">
+                            <span className={`inline-flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${STATUS_TONE[o.status]}`}>
+                              {STATUS_LABEL[o.status]}
+                            </span>
+                          </td>
+                          <td
+                            className="px-3 py-2.5 text-right align-middle"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="inline-flex items-center justify-end gap-1">
+                              {o.phone && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const msg = `Hello ${o.customerName}, update on your catering event on ${o.eventDate} (${o.headcount} guests)${o.quotedTotal ? ` — Total: ${rs(o.quotedTotal)}, Deposit: ${rs(o.depositPaid)}` : ''}. Thank you!`;
+                                    const url = clickToChatLink(o.phone, msg);
+                                    if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                                  }}
+                                  title="WhatsApp client"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 text-gray-600 hover:bg-gray-100"
+                                >
+                                  <Send className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInspectId(o.id);
+                                  setAddDepositAmt('');
+                                  setEditQuoteAmt(o.quotedTotal != null ? String(o.quotedTotal) : '');
+                                  setLinkOrderNo(o.orderNumber ? String(o.orderNumber) : '');
+                                }}
+                                title="Manage event"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-gray-600 hover:bg-gray-100"
+                              >
+                                <img src="/link.png" alt="Manage" className="h-4 w-4 object-contain" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {filteredOrders.length > 0 && (
+              <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+                <table
+                  data-erp-table="true"
+                  className="w-full border-collapse text-[12px]"
+                  style={{ tableLayout: 'fixed', minWidth: ORDER_MIN_W }}
+                >
+                  <ColGroup widths={ORDER_COLS} />
+                  <tfoot className="font-semibold">
+                    <tr className="tabular-nums">
+                      <td className="text-gray-900">Total ({filteredOrders.length})</td>
+                      <td />
+                      <td className="text-gray-900">{filteredOrders.reduce((s, o) => s + o.headcount, 0)}p</td>
+                      <td className="text-gray-900">
+                        {rs(filteredOrders.reduce((s, o) => s + (o.quotedTotal ?? 0), 0))}
+                      </td>
+                      <td className="text-emerald-700">
+                        {rs(filteredOrders.reduce((s, o) => s + o.depositPaid, 0))}
+                      </td>
+                      <td className="text-gray-900">
+                        {rs(filteredOrders.reduce((s, o) => s + (balanceDue(o) ?? 0), 0))}
+                      </td>
+                      <td />
+                      <td />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Event Manage & Deposit Modal */}
+      {inspectOrder && (
+        <Modal
+          open
+          onClose={() => setInspectId(null)}
+          title={`${inspectOrder.customerName} — ${inspectOrder.eventDate}`}
+          subtitle={`${inspectOrder.headcount} covers · ${inspectOrder.venue || 'Venue TBD'} · ${STATUS_LABEL[inspectOrder.status]}`}
+          maxWidth="560px"
+          footer={<Button onClick={() => setInspectId(null)}>Close</Button>}
+        >
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <StatCard compact label="Quoted" value={inspectOrder.quotedTotal != null ? rs(inspectOrder.quotedTotal) : '—'} delta="" positive />
+              <StatCard compact label="Deposit Paid" value={rs(inspectOrder.depositPaid)} delta="" positive />
+              <StatCard compact label="Balance Due" value={balanceDue(inspectOrder) !== null ? rs(balanceDue(inspectOrder)!) : '—'} delta="" positive={(balanceDue(inspectOrder) ?? 0) === 0} />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+              <div>
+                <FieldLabel>Pipeline Status</FieldLabel>
+                <Select
+                  value={inspectOrder.status}
+                  onChange={(e) => {
+                    setCateringStatus(inspectOrder.id, e.target.value as CateringStatus);
+                    push(`Updated status to ${STATUS_LABEL[e.target.value as CateringStatus]}`, 'success');
+                  }}
+                >
+                  {CATERING_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {STATUS_LABEL[s]}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Record Deposit (+Rs)</FieldLabel>
+                <div className="flex gap-1.5">
+                  <Input
+                    type="number"
+                    min="1"
+                    value={addDepositAmt}
+                    onChange={(e) => setAddDepositAmt(e.target.value)}
+                    placeholder="Amount"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const amt = Number(addDepositAmt);
+                      if (!Number.isFinite(amt) || amt <= 0) return;
+                      recordDeposit(inspectOrder.id, amt);
+                      setAddDepositAmt('');
+                      push(`Recorded ${rs(amt)} deposit`, 'success');
+                    }}
+                    className="shrink-0 rounded-md bg-black px-3 text-xs font-medium text-white hover:bg-neutral-800"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+              <div>
+                <FieldLabel>Update Quoted Total (Rs)</FieldLabel>
+                <div className="flex gap-1.5">
+                  <Input
+                    type="number"
+                    min="0"
+                    value={editQuoteAmt}
+                    onChange={(e) => setEditQuoteAmt(e.target.value)}
+                    placeholder="Quote"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuotedTotal(inspectOrder.id, editQuoteAmt.trim() === '' ? null : Number(editQuoteAmt));
+                      push('Updated quoted total', 'success');
+                    }}
+                    className="shrink-0 rounded-md border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 hover:bg-gray-100"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+              <div>
+                <FieldLabel>Link POS Order #</FieldLabel>
+                <div className="flex gap-1.5">
+                  <Input
+                    type="number"
+                    min="1"
+                    value={linkOrderNo}
+                    onChange={(e) => setLinkOrderNo(e.target.value)}
+                    placeholder="e.g. 42"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!linkOrderNo.trim()) return;
+                      linkCateringOrder(inspectOrder.id, Number(linkOrderNo));
+                      push(`Linked to ${invoiceLabel(Number(linkOrderNo))}`, 'success');
+                    }}
+                    className="shrink-0 rounded-md border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 hover:bg-gray-100"
+                  >
+                    Link
+                  </button>
+                </div>
+              </div>
+            </div>
+            {inspectOrder.note && (
+              <p className="rounded-lg border border-gray-200 bg-white px-3.5 py-2.5 text-xs text-gray-600">
+                <strong className="text-gray-900">Event Note:</strong> {inspectOrder.note}
+              </p>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {/* New Catering Event Modal */}
+      {newOpen && (
+        <Modal
+          open={newOpen}
+          onClose={() => setNewOpen(false)}
+          title="New Catering Event"
+          subtitle="Create a banquet or off-site catering quote with per-head package pricing"
+          maxWidth="540px"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setNewOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleCreateOrder}>Save Catering Event</Button>
+            </>
+          }
+        >
+          <div className="space-y-3.5">
+            {formErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {formErr}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Client / Company *</FieldLabel>
+                <Input value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="e.g. Apex Corp" />
+              </div>
+              <div>
+                <FieldLabel>Phone</FieldLabel>
+                <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0300-1234567" />
+              </div>
+              <div>
+                <FieldLabel>Event Date *</FieldLabel>
+                <DateField value={eventDate} onChange={setEventDate} />
+              </div>
+              <div>
+                <FieldLabel>Event Time</FieldLabel>
+                <Input type="time" value={eventTime} onChange={(e) => setEventTime(e.target.value)} />
+              </div>
+              <div>
+                <FieldLabel>Venue</FieldLabel>
+                <Input value={venue} onChange={(e) => setVenue(e.target.value)} placeholder="Banquet Hall / Address" />
+              </div>
+              <div>
+                <FieldLabel>Headcount (Covers) *</FieldLabel>
+                <Input type="number" min="1" value={headcount} onChange={(e) => setHeadcount(e.target.value)} />
+              </div>
+              <div>
+                <FieldLabel>Package</FieldLabel>
+                <Select value={packageId} onChange={(e) => setPackageId(e.target.value)}>
+                  <option value="">Custom Menu</option>
+                  {packages.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label} ({rs(p.perHead)}/head)
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Quoted Total (Rs)</FieldLabel>
+                <Input
+                  type="number"
+                  min="0"
+                  value={quotedTotal}
+                  onChange={(e) => setQuotedTotalDraft(e.target.value)}
+                  placeholder="Auto from package if blank"
+                />
+              </div>
+              <div className="col-span-2">
+                <FieldLabel>Advance Deposit Paid (Rs)</FieldLabel>
+                <Input type="number" min="0" value={depositPaid} onChange={(e) => setDepositPaid(e.target.value)} />
+              </div>
+              <div className="col-span-2">
+                <FieldLabel>Menu / Setup Notes</FieldLabel>
+                <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Live BBQ station, chafing dishes, setup 1hr early..." />
+              </div>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Add Package Modal */}
+      {pkgOpen && (
+        <Modal
+          open={pkgOpen}
+          onClose={() => setPkgOpen(false)}
+          title="Add Catering Package"
+          subtitle="Define a reusable per-head menu rate for quick event quoting"
+          maxWidth="440px"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setPkgOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleAddPackage}>Save Package</Button>
+            </>
+          }
+        >
+          <div className="space-y-3.5">
+            {pkgErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {pkgErr}
+              </div>
+            )}
+            <div>
+              <FieldLabel>Package Name *</FieldLabel>
+              <Input value={pkgLabel} onChange={(e) => setPkgLabel(e.target.value)} placeholder="e.g. Executive BBQ Buffet" />
+            </div>
+            <div>
+              <FieldLabel>Rate per Head (Rs) *</FieldLabel>
+              <Input type="number" min="1" value={pkgPerHead} onChange={(e) => setPkgPerHead(e.target.value)} placeholder="1850" />
+            </div>
+            <div>
+              <FieldLabel>Included Items / Note</FieldLabel>
+              <Textarea rows={2} value={pkgNote} onChange={(e) => setPkgNote(e.target.value)} placeholder="2 starters, 3 mains, naan, dessert, soft drinks" />
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
 }

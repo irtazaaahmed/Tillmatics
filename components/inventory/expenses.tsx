@@ -1,86 +1,68 @@
 'use client';
 
-/**
- * Inventory ▸ Expenses — one nav leaf, three sections held in this page's own state.
- *
- *   Overview       the period in four figures, the same period as area/line charts,
- *                  the distribution donut and the compact this-vs-previous table
- *   Ledger & Cash  every traceable cost line with its module, the filters, and the
- *                  cash position: what left the till, what is still owed, what an
- *                  accountant can take away
- *   Audit & Daily  the daily P&L ladder (net sales − COGS − loss − payroll − other −
- *                  tax), the day-by-day table and the audit trail of who changed what
- *
- * The page owns no financial data except the manual lines. Everything else is read back
- * out of the modules that already record it — `pos:orders` for revenue, tax and refunds,
- * `state.transactions` for RECIPE_CONSUMPTION / SALE_CONSUMPTION (COGS) and WASTAGE /
- * STOCK_ADJUSTMENT_OUT / STOCK_COUNT_VARIANCE (loss), the one `Payroll run — …` expense
- * each finalize posts, and `state.expenses` for the manual lines. Purchases stay
- * `inProfit: false`: cash and stock move, profit does not, because the same goods are
- * charged as COGS on the day they are consumed.
- *
- * The arithmetic itself lives in `lib/expense-model.ts`, where a check can cover it.
- */
+// Finance ▸ Expenses — Advanced Cost Control, Ledger, Analytics & Daily P&L.
+//
+// Reads live data from:
+//   • `state.expenses`      — manual operating expenses + finalized payroll runs
+//   • `state.transactions`  — COGS (recipe/sale consumption), Inventory loss (wastage/adjustments), Procurement receipts
+//   • `pos:orders`          — daily net sales, discounts, refunds & tax
+//   • `audit-store`         — financial activity trail
+// All financial math is shared with `lib/expense-model.ts`.
 
-import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Area,
+  Bar,
   CartesianGrid,
   Cell,
   ComposedChart,
-  Legend,
   Line,
-  LineChart,
   Pie,
   PieChart,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import {
-  Activity,
   AlertTriangle,
-  ArrowDownRight,
-  ArrowUpRight,
-  Boxes,
-  CalendarDays,
-  Download,
+  CheckCircle2,
+  ChevronDown,
   FileSpreadsheet,
   HandCoins,
-  Landmark,
-  Pencil,
   Receipt,
-  ScrollText,
   Search,
-  Trash2,
-  TrendingDown,
-  Users,
+  ShieldAlert,
+  SlidersHorizontal,
+  TrendingUp,
   Wallet,
-  X,
 } from 'lucide-react';
+import { registerExportProvider } from '@/lib/csv-export';
+import { AXIS_TICK, ChartTooltip, TOOLTIP_CURSOR } from '@/components/reports/chart-ui';
+import { StatCard } from '@/components/reports/report-ui';
+import { DateField } from '@/components/ui/date-field';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
-  FINANCE_TABLE_CELL,
-  FINANCE_TABLE_ROW,
-  FinanceEmptyState,
-  FinanceScroll,
-  FinanceTable,
-  FinanceToolbar,
-} from '@/components/finance/finance-ui';
-import { ChartTooltip } from '@/components/reports/chart-ui';
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  useToast,
+} from '@/components/inventory/inventory-ui';
 import { logActivity, useActivity } from '@/lib/audit-store';
 import { canApprove, useSession } from '@/lib/session-store';
+import { verifyPin } from '@/lib/pin-security';
 import { PAYROLL_EXPENSE_PREFIX, getStaffSnapshot } from '@/lib/staff-store';
 import { fullName } from '@/components/staff/staff-data';
 import { businessDateOf, formatMoney, usePosOrders } from '@/lib/pos-store';
 import { creditOf, discountOf, grossOf } from '@/lib/finance-rollup';
-import { downloadCsv } from '@/lib/csv-export';
 import {
+  computeSupplierBalance,
   deleteExpense,
   saveExpense,
   useExpenseCategories,
   useExpenses,
+  useSupplierPayments,
   useSuppliers,
   useTransactions,
   type Expense,
@@ -89,22 +71,15 @@ import {
   type InventoryTransaction,
 } from '@/lib/inventory-store';
 import {
-  BLURB,
   CONSUMPTION,
-  DONUT_INK,
   LOSS,
-  PERIODS,
   PURCHASES,
-  SOURCES,
-  TABLE_COLS,
   applyLine,
-  bucketLabel,
-  bucketRows,
   closeDay,
   dayShort,
   daysBetween,
-  donutRows,
   emptyDays,
+  isoOf,
   marginOf,
   monthBounds,
   pctChange,
@@ -112,226 +87,175 @@ import {
   prevStretch,
   profitLadder,
   round,
-  sumLines,
   sumRows,
-  isoOf,
   type DayRow,
   type MoneyLine,
   type Period,
-  type TabKey,
 } from '@/lib/expense-model';
 
-/* ------------------------------ design tokens ------------------------------ */
+/* --------------------------------- Helpers -------------------------------- */
 
-/**
- * The module is monochrome, so one ink ladder drives both the DOM (through the classes
- * below) and the SVG (through these literals). `useDark` mirrors what the Settings theme
- * switch and the operating system both do to `<html>`, so a chart never paints black on black.
- */
-function useDark(): boolean {
-  const [dark, setDark] = useState(false);
-  useEffect(() => {
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const read = () => setDark(document.documentElement.classList.contains('dark') || (!document.documentElement.classList.contains('light') && mq.matches));
-    read();
-    const observer = new MutationObserver(read);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-    mq.addEventListener('change', read);
-    return () => {
-      observer.disconnect();
-      mq.removeEventListener('change', read);
-    };
-  }, []);
-  return dark;
-}
+type View = 'ledger' | 'analytics' | 'daily' | 'activity';
 
-const inkOf = (dark: boolean) => ({
-  ink: dark ? '#ffffff' : '#000000',
-  mid: dark ? '#a3a3a3' : '#737373',
-  soft: dark ? '#d4d4d4' : '#404040',
-  grid: dark ? '#262626' : '#eeeeee',
-  axis: dark ? '#a3a3a3' : '#737373',
-  band: dark ? '#404040' : '#e5e7eb',
-});
-
-/** One place for the recurring surfaces, so a dial turns the whole module. */
-const PANEL = 'rounded-xl border border-border bg-card shadow-sm';
-const CAPTION = 'text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground';
-const CELL = `${FINANCE_TABLE_CELL} text-[12px]`;
-const INPUT =
-  'min-h-11 rounded-lg border border-border bg-background px-3 text-[13px] text-foreground outline-none transition-colors placeholder:text-muted-foreground hover:border-ring/60 focus:border-ring focus:ring-2 focus:ring-ring/15';
-const BTN =
-  'cursor-pointer rounded-lg border border-border bg-card px-4 text-[12px] font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background';
-const SOLID = 'bg-foreground text-background transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background';
-
-const TABS: { key: TabKey; label: string; icon: ComponentType<{ className?: string }> }[] = [
-  { key: 'overview', label: 'Overview', icon: Activity },
-  { key: 'ledger', label: 'Ledger & Cash', icon: ScrollText },
-  { key: 'audit', label: 'Audit & Daily P&L', icon: FileSpreadsheet },
+const VIEW_OPTIONS: { key: View; label: string }[] = [
+  { key: 'ledger', label: 'Expense Ledger' },
+  { key: 'analytics', label: 'Analytics & P&L' },
+  { key: 'daily', label: 'Daily P&L' },
+  { key: 'activity', label: 'Activity Trail' },
 ];
 
-/* -------------------------------- primitives ------------------------------- */
+const SOURCE_OPTIONS = ['All', 'Expenses', 'Inventory', 'Procurement', 'Wastage', 'Payroll'] as const;
 
-function Card({
-  title,
-  action,
-  note,
-  className = '',
-  children,
-}: {
-  title?: string;
-  action?: ReactNode;
-  note?: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className={`${PANEL} flex min-h-0 flex-col ${className}`}>
-      {(title || action) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-          {title && <h3 className="text-[13px] font-semibold text-foreground">{title}</h3>}
-          {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
-        </div>
-      )}
-      <div className="min-h-0 flex-1 p-4">{children}</div>
-      {note && <p className="border-t border-border px-4 py-3 text-[11px] leading-relaxed text-muted-foreground">{note}</p>}
-    </section>
-  );
-}
+const ANALYTICS_PERIODS: { key: Period; label: string }[] = [
+  { key: 'daily', label: 'Daily (MTD)' },
+  { key: 'weekly', label: 'Weekly (MTD)' },
+  { key: 'monthly', label: 'Last 12 Months' },
+  { key: 'yearly', label: 'Multi-Year' },
+];
 
-/** The KPI card. The trend chip goes solid when the figure moved the wrong way. */
-function Kpi({
-  label,
-  value,
-  delta,
-  better,
-  hint,
-  icon: Icon,
-}: {
-  label: string;
-  value: string;
-  delta: string;
-  better: boolean;
-  hint: string;
-  icon: ComponentType<{ className?: string }>;
-}) {
-  const down = delta.startsWith('-');
-  return (
-    <div className={`${PANEL} flex min-h-[132px] flex-col justify-between gap-3 p-4`}>
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">{label}</p>
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-          <Icon className="h-4 w-4" />
-        </span>
-      </div>
-      <p className="text-[22px] font-bold leading-none tracking-tight tabular-nums text-foreground">{value}</p>
-      <div className="flex items-end justify-between gap-2">
-        <span className={`inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-1 text-[10px] font-semibold tabular-nums ${better ? 'border border-border bg-muted text-muted-foreground' : SOLID}`}>
-          {delta && (down ? <ArrowDownRight className="h-3 w-3" /> : <ArrowUpRight className="h-3 w-3" />)}
-          {delta || 'no prior'}
-        </span>
-        <p className="min-w-0 truncate text-right text-[11px] leading-relaxed text-muted-foreground">{hint}</p>
-      </div>
-    </div>
-  );
-}
+const DAY_FILTER_OPTIONS = [
+  { key: 'all', label: 'All Days' },
+  { key: 'active', label: 'Active Days' },
+  { key: 'loss', label: 'Loss Days' },
+] as const;
 
-/** Cash that moved reads solid; anything still owed or non-cash reads outlined. */
-function Chip({ text, solid }: { text: string; solid: boolean }) {
-  return (
-    <span className={`inline-flex min-w-[70px] justify-center rounded-md px-2 py-1 text-[11px] font-semibold uppercase tracking-wide ${solid ? SOLID : 'border border-border bg-card text-foreground'}`}>
-      {text}
-    </span>
-  );
-}
+const SEVERITY_OPTIONS = [
+  { key: 'all', label: 'Any Severity' },
+  { key: 'critical', label: 'Critical' },
+  { key: 'warning', label: 'Warning' },
+  { key: 'success', label: 'Success' },
+  { key: 'info', label: 'Info' },
+] as const;
 
-/** The share bar under a P&L line: filled against net sales, no colour needed. */
-function Share({ part, whole, ink }: { part: number; whole: number; ink: ReturnType<typeof inkOf> }) {
-  const pct = whole > 0 ? Math.min(100, (Math.abs(part) / whole) * 100) : 0;
-  return (
-    <div className="h-1 w-full overflow-hidden rounded-full" style={{ background: ink.band }}>
-      <div className="h-full rounded-full" style={{ width: `${pct}%`, background: ink.ink }} />
-    </div>
-  );
-}
+const SETTLE_TONE: Record<string, string> = {
+  Paid: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  'Cash out': 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  Unpaid: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  Consumed: 'bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/10',
+  Adjusted: 'bg-orange-50 text-orange-700 ring-1 ring-inset ring-orange-600/15',
+};
 
-function Empty({
-  filtered,
-  title,
-  filteredTitle,
-  body,
-  filteredBody,
-  icon: Icon,
-}: {
-  filtered: boolean;
-  title: string;
-  filteredTitle: string;
-  body: string;
-  filteredBody: string;
-  icon: ComponentType<{ className?: string }>;
-}) {
-  return (
-    <FinanceEmptyState
-      icon={Icon}
-      title={filtered ? filteredTitle : title}
-      description={filtered ? filteredBody : body}
-    />
-  );
-}
+const SOURCE_DOT: Record<string, string> = {
+  Expenses: 'bg-black',
+  Inventory: 'bg-gray-500',
+  Procurement: 'bg-blue-600',
+  Wastage: 'bg-red-500',
+  Payroll: 'bg-violet-600',
+};
 
-function SearchBox({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
-  return (
-    <div className="relative min-w-[200px] flex-1">
-      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-      <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className={`${INPUT} w-full pl-9`} />
-      {value && (
-        <button type="button" aria-label={`Clear ${placeholder}`} onClick={() => onChange('')} className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded-md p-1.5 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <X className="h-3.5 w-3.5" />
-        </button>
-      )}
-    </div>
-  );
-}
+const SEVERITY_TONE: Record<string, string> = {
+  critical: 'bg-red-100 text-red-700',
+  warning: 'bg-amber-100 text-amber-700',
+  success: 'bg-emerald-100 text-emerald-700',
+  info: 'bg-gray-100 text-gray-700',
+};
 
-function FilterSelect({ value, onChange, label, options }: { value: string; onChange: (v: string) => void; label: string; options: { value: string; label: string }[] }) {
+const LEDGER_COL_WIDTHS = [104, 240, 108, 112, 104, 126, 124];
+const LEDGER_TABLE_MIN_W = LEDGER_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+const DAILY_COL_WIDTHS = [125, 105, 92, 84, 105, 92, 92, 100, 84, 108];
+const DAILY_TABLE_MIN_W = DAILY_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+const ACT_COL_WIDTHS = [170, 290, 100, 135, 130];
+const ACT_TABLE_MIN_W = ACT_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function ColGroup({ widths }: { widths: number[] }) {
   return (
-    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className={`${INPUT} cursor-pointer`}>
-      {options.map((o) => (
-        <option key={o.value} value={o.value}>
-          {o.label}
-        </option>
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: w }} />
       ))}
-    </select>
+    </colgroup>
   );
 }
 
-/* ------------------------------- the screen -------------------------------- */
+const METHODS = ['Cash', 'Card', 'Bank Transfer', 'Check'] as const;
+const STATUSES: ExpenseStatus[] = ['Paid', 'Pending', 'Overdue'];
+
+function fmtDay(iso: string): string {
+  if (!iso) return '—';
+  const ms = Date.parse(`${iso.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(ms)) return iso;
+  return new Date(ms).toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function buildDayRows(
+  days: string[],
+  liveOrders: ReturnType<typeof usePosOrders>,
+  lines: MoneyLine[],
+): DayRow[] {
+  const map = emptyDays(days);
+  for (const o of liveOrders) {
+    const day = businessDateOf(o.createdAt);
+    const row = map.get(day);
+    if (!row) continue;
+    row.tickets += 1;
+    row.netSales = round(row.netSales + grossOf(o) - discountOf(o) - creditOf(o));
+    const taxAmt = typeof o.tax === 'number' ? o.tax : (o.tax?.amount ?? 0);
+    row.tax = round(row.tax + taxAmt);
+  }
+  for (const l of lines) {
+    const row = map.get(l.date);
+    if (row) applyLine(row, l);
+  }
+  return days.map((d) => closeDay(map.get(d)!));
+}
+
+/* ---------------------------------- Root ---------------------------------- */
 
 export default function Expenses() {
-  /** The sidebar addresses this screen as one leaf; the three sections are the page's own state. */
-  const [tab, setTab] = useState<TabKey>('overview');
-  const dark = useDark();
-  const ink = useMemo(() => inkOf(dark), [dark]);
-  const tick = useMemo(() => ({ fill: ink.axis, fontSize: 11, fontWeight: 500 }), [ink]);
-
   const session = useSession();
   const orders = usePosOrders();
   const expenses = useExpenses();
   const transactions = useTransactions();
+  const categories = useExpenseCategories();
+  const suppliers = useSuppliers();
+  const payments = useSupplierPayments();
   const activity = useActivity();
-  /** Reading is any admin session; writing and deleting need a manager or owner. */
+  const { push } = useToast();
+
   const mayWrite = !!session && canApprove(session.role);
 
+  const [view, setView] = useState<View>('ledger');
+  const [viewOpen, setViewOpen] = useState(false);
+
+  // Filters
+  const [search, setSearch] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<string>('All');
+  const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [catFilter, setCatFilter] = useState<string>('All');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [period, setPeriod] = useState<Period>('weekly');
+  const [periodOpen, setPeriodOpen] = useState(false);
+  const [dayFilter, setDayFilter] = useState<'all' | 'active' | 'loss'>('all');
+  const [dayFilterOpen, setDayFilterOpen] = useState(false);
+  const [sevFilter, setSevFilter] = useState<string>('all');
+  const [sevOpen, setSevOpen] = useState(false);
+
+  // Modals
+  const [editTarget, setEditTarget] = useState<Expense | 'new' | null>(null);
+  const [inspectLine, setInspectLine] = useState<MoneyLine | null>(null);
+  const [inspectDay, setInspectDay] = useState<DayRow | null>(null);
+  const [deleteId, setDeleteId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const onNew = () => setEditTarget('new');
+    window.addEventListener('pos:new-expense', onNew as EventListener);
+    return () => window.removeEventListener('pos:new-expense', onNew as EventListener);
+  }, []);
+
   const now = new Date();
-  const today = isoOf(now);
   const thisMonth = monthBounds(now);
-
-  /* --------------------------- windows and day rows -------------------------- */
-
-  /** The calendar month in progress: what the Daily P&L prints, day by day. */
   const monthDays = useMemo(() => daysBetween(thisMonth.from, thisMonth.to), [thisMonth.from, thisMonth.to]);
-  const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
+  const liveOrders = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
 
+  // Unified cost lines across Inventory, Procurement, Wastage, Payroll, and Manual Expenses
   const lines = useMemo<MoneyLine[]>(() => {
     const out: MoneyLine[] = [];
     const txnDay = (t: InventoryTransaction) => (t.timestamp || '').slice(0, 10);
@@ -340,15 +264,48 @@ export default function Expenses() {
       const cost = Math.abs(t.totalCost || 0);
       if (!day || !cost) continue;
       if (CONSUMPTION.has(t.type)) {
-        out.push({ id: `txn-${t.id}`, date: day, description: `${t.itemName} — ${t.reason || 'consumed'}`, category: 'Cost of goods sold', source: 'Inventory', amount: round(cost), settle: 'Consumed', inProfit: true, tillCash: false, ref: t.referenceId ?? t.sourceKey ?? `txn:${t.id}` });
+        out.push({
+          id: `txn-${t.id}`,
+          date: day,
+          description: `${t.itemName} — ${t.reason || 'consumed'}`,
+          category: 'Cost of goods sold',
+          source: 'Inventory',
+          amount: round(cost),
+          settle: 'Consumed',
+          inProfit: true,
+          tillCash: false,
+          ref: t.referenceId ?? t.sourceKey ?? `txn:${t.id}`,
+        });
       } else if (LOSS.has(t.type)) {
-        out.push({ id: `txn-${t.id}`, date: day, description: `${t.itemName} — ${t.reason || t.type.toLowerCase().replace(/_/g, ' ')}`, category: 'Inventory loss', source: t.type === 'WASTAGE' ? 'Wastage' : 'Inventory', amount: round(cost), settle: 'Adjusted', inProfit: true, tillCash: false, ref: t.referenceId ?? `txn:${t.id}` });
+        out.push({
+          id: `txn-${t.id}`,
+          date: day,
+          description: `${t.itemName} — ${t.reason || t.type.toLowerCase().replace(/_/g, ' ')}`,
+          category: 'Inventory loss',
+          source: t.type === 'WASTAGE' ? 'Wastage' : 'Inventory',
+          amount: round(cost),
+          settle: 'Adjusted',
+          inProfit: true,
+          tillCash: false,
+          ref: t.referenceId ?? t.sourceKey ?? `txn:${t.id}`,
+        });
       } else if (t.type === 'PURCHASE_RECEIPT') {
-        out.push({ id: `txn-${t.id}`, date: day, description: `Goods received — ${t.itemName}`, category: PURCHASES, source: 'Procurement', amount: round(cost), settle: 'Cash out', inProfit: false, tillCash: false, ref: t.referenceId ?? `txn:${t.id}` });
+        out.push({
+          id: `txn-${t.id}`,
+          date: day,
+          description: `Goods received — ${t.itemName}`,
+          category: PURCHASES,
+          source: 'Procurement',
+          amount: round(cost),
+          settle: 'Cash out',
+          inProfit: false,
+          tillCash: false,
+          ref: t.referenceId ?? t.sourceKey ?? `txn:${t.id}`,
+        });
       }
     }
     for (const e of expenses) {
-      const isPayroll = e.description.startsWith(PAYROLL_EXPENSE_PREFIX);
+      const isPayroll = e.category === 'Payroll' || e.description.startsWith(PAYROLL_EXPENSE_PREFIX);
       out.push({
         id: `exp-${e.id}`,
         date: e.date,
@@ -358,1026 +315,1850 @@ export default function Expenses() {
         amount: round(e.amount),
         settle: e.status === 'Paid' ? 'Paid' : 'Unpaid',
         inProfit: true,
-        // Only a manual line tendered cash empties the drawer; a run is posted on transfer.
-        tillCash: !isPayroll && e.paymentMethod === 'Cash',
-        ref: `expense:${e.id}`,
+        tillCash: e.status === 'Paid' && e.paymentMethod === 'Cash',
+        ref: e.vendor || e.approvedBy || `exp:${e.id}`,
       });
     }
-    for (const o of live) {
-      const back = (o.refundAmount || 0) + (o.reversalAmount || 0);
-      if (back <= 0) continue;
-      out.push({ id: `ref-${o.orderNumber}`, date: businessDateOf(o.createdAt), description: `Refund / reversal on order #${o.orderNumber}`, category: 'Refunds', source: 'Cashier', amount: round(back), settle: 'Paid', inProfit: false, tillCash: false, ref: `order:${o.orderNumber}` });
-    }
-    return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-  }, [transactions, expenses, live]);
+    return out.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : a.id < b.id ? 1 : -1));
+  }, [transactions, expenses]);
 
-  /** Fold one stretch of days into the per-day rows every figure on this page reads. */
-  const fold = useMemo(
-    () => (dayList: string[]) => {
-      const map = emptyDays(dayList);
-      for (const o of live) {
-        const row = map.get(businessDateOf(o.createdAt));
-        if (!row) continue;
-        row.gross += grossOf(o);
-        row.discounts += discountOf(o);
-        row.refunds += (o.refundAmount || 0) + (o.reversalAmount || 0);
-        row.cash += o.cash || 0;
-        row.card += o.card || 0;
-        row.online += o.online || 0;
-        row.onAccount += creditOf(o);
-        row.tax += o.tax?.amount || 0;
-        row.tickets += 1;
-      }
-      for (const l of lines) {
-        const row = map.get(l.date);
-        if (row) applyLine(row, l);
-      }
-      return [...map.values()].map(closeDay);
-    },
-    [live, lines],
+  // Month-to-date Daily P&L
+  const monthRows = useMemo(
+    () => buildDayRows(monthDays, liveOrders, lines).reverse(),
+    [monthDays, liveOrders, lines],
   );
-
-  const monthRows = useMemo(() => fold(monthDays), [fold, monthDays]);
   const monthTotals = useMemo(() => sumRows(monthRows), [monthRows]);
-  const monthPrevDays = useMemo(() => prevStretch(monthDays), [monthDays]);
-  const monthPrevTotals = useMemo(() => sumRows(fold(monthPrevDays)), [fold, monthPrevDays]);
 
-  /* --------------------------------- period --------------------------------- */
+  // Analytics period & prior-period comparison
+  const analyticsData = useMemo(() => {
+    const span = periodSpan(period, thisMonth.from, isoOf(now));
+    const curDays = daysBetween(span.from, span.to);
+    const prevDays = prevStretch(curDays);
 
-  /** The pill toggle drives the whole Overview tab: totals, charts, table and its CSV. */
-  const [period, setPeriod] = useState<Period>('daily');
-  const span = useMemo(() => periodSpan(period, thisMonth.from, today), [period, thisMonth.from, today]);
-  const periodDays = useMemo(() => daysBetween(span.from, span.to), [span.from, span.to]);
-  const periodIn = useMemo(() => new Set(periodDays), [periodDays]);
-  const periodRows = useMemo(() => fold(periodDays), [fold, periodDays]);
-  const periodTotals = useMemo(() => sumRows(periodRows), [periodRows]);
-  const periodPrevDays = useMemo(() => prevStretch(periodDays), [periodDays]);
-  const periodPrevIn = useMemo(() => new Set(periodPrevDays), [periodPrevDays]);
-  const periodPrevTotals = useMemo(() => sumRows(fold(periodPrevDays)), [fold, periodPrevDays]);
-  const buckets = useMemo(() => bucketRows(periodRows, period), [periodRows, period]);
+    const curRows = buildDayRows(curDays, liveOrders, lines);
+    const prevRows = buildDayRows(prevDays, liveOrders, lines);
+    const curTotals = sumRows(curRows);
+    const prevTotals = sumRows(prevRows);
 
-  /** Revenue − Net is Expenses by construction, so the three series always reconcile. */
-  const series = useMemo(
-    () =>
-      buckets.map((r) => ({
-        label: bucketLabel(r.day, period),
-        Revenue: Math.round(r.netSales),
-        Expenses: Math.round(r.netSales - r.net),
-        'Net Profit': Math.round(r.net),
-        Margin: r.netSales ? +((r.net / r.netSales) * 100).toFixed(1) : 0,
-      })),
-    [buckets, period],
-  );
-
-  const distribution = useMemo(() => donutRows(lines, periodIn), [lines, periodIn]);
-  const distributionTotal = useMemo(() => round(distribution.reduce((a, r) => a + r.value, 0)), [distribution]);
-
-  /* --------------------------------- figures -------------------------------- */
-
-  const totalExpenses = round(periodTotals.cogs + periodTotals.loss + periodTotals.totalOpex + periodTotals.tax);
-  const prevTotalExpenses = round(periodPrevTotals.cogs + periodPrevTotals.loss + periodPrevTotals.totalOpex + periodPrevTotals.tax);
-  const costBase = round(periodTotals.cogs + periodTotals.loss);
-  const tillOut = useMemo(() => sumLines(lines, periodIn, (l) => l.tillCash), [lines, periodIn]);
-  const prevTillOut = useMemo(() => sumLines(lines, periodPrevIn, (l) => l.tillCash), [lines, periodPrevIn]);
-  const margin = marginOf(periodTotals);
-  const prevMargin = marginOf(periodPrevTotals);
-
-  /** Per-day shape the Audit tab needs: best, worst, quiet, volatile. */
-  const dayStats = useMemo(() => {
-    const withData = monthRows.filter((r) => r.gross || r.cogs || r.loss || r.other || r.payroll);
-    const byNetSales = [...monthRows].sort((a, b) => b.netSales - a.netSales);
-    const byNet = [...monthRows].sort((a, b) => a.net - b.net);
-    return {
-      activeDays: withData.length,
-      lossDays: monthRows.filter((r) => r.net < 0).length,
-      salesDays: monthRows.filter((r) => r.tickets > 0).length,
-      best: byNetSales[0]?.netSales ? byNetSales[0] : undefined,
-      worst: byNet[0],
-      costShare: monthTotals.netSales ? ((monthTotals.cogs + monthTotals.loss) / monthTotals.netSales) * 100 : 0,
-    };
-  }, [monthRows, monthTotals]);
-
-  /** Net sales split by channel, for the summary export. */
-  const byChannel = useMemo(() => {
-    const acc: Record<string, number> = { 'dine-in': 0, takeaway: 0, delivery: 0 };
-    for (const o of live) {
-      if (!periodIn.has(businessDateOf(o.createdAt))) continue;
-      acc[o.orderType] = round((acc[o.orderType] ?? 0) + grossOf(o) - discountOf(o));
+    const curLines = lines.filter((l) => l.inProfit && l.date >= span.from && l.date <= span.to);
+    const byCat = new Map<string, { total: number; count: number }>();
+    for (const l of curLines) {
+      const prev = byCat.get(l.category) ?? { total: 0, count: 0 };
+      prev.total = round(prev.total + l.amount);
+      prev.count += 1;
+      byCat.set(l.category, prev);
     }
-    return acc;
-  }, [live, periodIn]);
+    const categoriesBreakdown = Array.from(byCat.entries())
+      .map(([name, v]) => ({ name, total: v.total, count: v.count }))
+      .sort((a, b) => b.total - a.total);
 
-  /* ------------------------------ the ledger ------------------------------- */
+    const chart = curRows.map((r) => ({
+      day: dayShort(r.day),
+      sales: r.netSales,
+      costs: round(r.cogs + r.loss + r.totalOpex),
+      net: r.net,
+    }));
 
-  const [query, setQuery] = useState('');
-  const [fCategory, setFCategory] = useState('all');
-  const [fSource, setFSource] = useState('all');
-  const [fSettle, setFSettle] = useState('all');
-  const [fromDate, setFromDate] = useState(thisMonth.from);
-  const [toDate, setToDate] = useState(thisMonth.to);
-  const [minAmount, setMinAmount] = useState('');
-  const [sortKey, setSortKey] = useState<'date' | 'amount'>('date');
-  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
-  const [edit, setEdit] = useState<Expense | 'new' | null>(null);
-  const [confirmId, setConfirmId] = useState<number | null>(null);
-  const [pin, setPin] = useState('');
-  const [dayQuery, setDayQuery] = useState('');
-  const [dayFilter, setDayFilter] = useState('all');
-  const [actQuery, setActQuery] = useState('');
-  const [actFilter, setActFilter] = useState('all');
+    const curCost = curTotals.cogs + curTotals.loss + curTotals.totalOpex;
+    const prevCost = prevTotals.cogs + prevTotals.loss + prevTotals.totalOpex;
 
-  /** The managed picklist, plus any name already on a line, so history never
-   *  loses its own label — including a category retired in Finance ▸ Categories. */
-  const categoryDefs = useExpenseCategories();
-  const categories = useMemo(() => {
-    const set = new Set<string>(categoryDefs.filter((c) => c.active).map((c) => c.name));
-    for (const l of lines) set.add(l.category);
-    return [...set].sort();
-  }, [lines, categoryDefs]);
+    return {
+      curTotals,
+      prevTotals,
+      opexDelta: pctChange(curCost, prevCost),
+      opexImproved: prevCost === 0 || curCost <= prevCost,
+      netDelta: pctChange(curTotals.net, prevTotals.net),
+      categoriesBreakdown,
+      ladder: [
+        ...profitLadder(curTotals),
+        { label: 'Net profit', sign: '=' as const, value: curTotals.net },
+      ],
+      chart,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [period, thisMonth.from, liveOrders, lines]);
 
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const min = Number(minAmount) || 0;
-    const rows = lines.filter(
-      (l) =>
-        (!fromDate || l.date >= fromDate) &&
-        (!toDate || l.date <= toDate) &&
-        l.amount >= min &&
-        (fCategory === 'all' || l.category === fCategory) &&
-        (fSource === 'all' || l.source === fSource) &&
-        (fSettle === 'all' || l.settle === fSettle) &&
-        (!q || l.description.toLowerCase().includes(q) || l.ref.toLowerCase().includes(q)),
-    );
-    rows.sort((a, b) => {
-      const v = sortKey === 'amount' ? a.amount - b.amount : a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
-      return sortDir === 'desc' ? -v : v;
+  const ledgerCategoryOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of lines) if (l.category) set.add(l.category);
+    return ['All', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [lines]);
+
+  // Filtered ledger rows
+  const filteredLines = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return lines.filter((l) => {
+      if (sourceFilter !== 'All' && l.source !== sourceFilter) return false;
+      if (statusFilter !== 'All' && l.settle !== statusFilter) return false;
+      if (catFilter !== 'All' && l.category !== catFilter) return false;
+      if (from && l.date < from) return false;
+      if (to && l.date > to) return false;
+      if (!q) return true;
+      return [l.description, l.category, l.source, l.ref, l.settle].some((v) =>
+        (v || '').toLowerCase().includes(q),
+      );
     });
-    return rows;
-  }, [lines, fromDate, toDate, minAmount, query, fCategory, fSource, fSettle, sortKey, sortDir]);
+  }, [lines, sourceFilter, statusFilter, catFilter, from, to, search]);
 
-  const ledgerCounted = round(shown.filter((l) => l.inProfit).reduce((s, l) => s + l.amount, 0));
-  const ledgerExcluded = round(shown.filter((l) => !l.inProfit).reduce((s, l) => s + l.amount, 0));
-  const ledgerTillOut = round(shown.filter((l) => l.tillCash).reduce((s, l) => s + l.amount, 0));
-  const ledgerPurchases = round(shown.filter((l) => l.category === PURCHASES).reduce((s, l) => s + l.amount, 0));
-  const owed = round(shown.filter((l) => l.settle === 'Unpaid').reduce((s, l) => s + l.amount, 0));
-
-  /** The tender sums follow the ledger's own From/To, not the calendar month, so the cash
-   *  card and the table above it always describe the same range. */
-  const ledgerRange = useMemo(() => (fromDate && toDate ? daysBetween(fromDate, toDate) : []), [fromDate, toDate]);
-  const ledgerTotals = useMemo(() => sumRows(fold(ledgerRange)), [fold, ledgerRange]);
-
-  const resetLedger = () => {
-    setQuery('');
-    setFCategory('all');
-    setFSource('all');
-    setFSettle('all');
-    setMinAmount('');
-    setFromDate(thisMonth.from);
-    setToDate(thisMonth.to);
-  };
-
-  /** Accounts payable by vendor, largest first — what the ledger's unpaid lines owe. */
-  const payable = useMemo(() => {
-    const map = new Map<string, { vendor: string; amount: number; lines: number; oldest: string }>();
-    for (const l of shown) {
-      if (l.settle !== 'Unpaid') continue;
-      const vendor = (l.id.startsWith('exp-') && expenses.find((e) => e.id === Number(l.id.slice(4)))?.vendor) || l.source;
-      const row = map.get(vendor) ?? { vendor, amount: 0, lines: 0, oldest: l.date };
-      row.amount = round(row.amount + l.amount);
-      row.lines += 1;
-      if (l.date < row.oldest) row.oldest = l.date;
-      map.set(vendor, row);
+  const ledgerSummary = useMemo(() => {
+    let total = 0;
+    let unpaid = 0;
+    const unpaidManual: Expense[] = [];
+    for (const l of filteredLines) {
+      total += l.amount;
+      if (l.settle === 'Unpaid') {
+        unpaid += l.amount;
+        if (l.id.startsWith('exp-')) {
+          const e = expenses.find((x) => x.id === Number(l.id.slice(4)));
+          if (e && e.status !== 'Paid') unpaidManual.push(e);
+        }
+      }
     }
-    return [...map.values()].sort((a, b) => b.amount - a.amount);
-  }, [shown, expenses]);
+    return { total, unpaid, paid: total - unpaid, unpaidManual };
+  }, [filteredLines, expenses]);
 
-  // Anything off the month default is a filter, so Reset and the empty copy stay honest.
-  const ledgerFiltered =
-    query.trim() !== '' ||
-    fCategory !== 'all' ||
-    fSource !== 'all' ||
-    fSettle !== 'all' ||
-    minAmount !== '' ||
-    fromDate !== thisMonth.from ||
-    toDate !== thisMonth.to;
-
-  // The banner owns the "Add expense" button, on the sub-tab whose table lists the manual
-  // lines it creates. It fires `pos:add-expense`; the write gate stays here, beside the store.
-  useEffect(() => {
-    const onAdd = () => {
-      if (mayWrite) setEdit('new');
-    };
-    window.addEventListener('pos:add-expense', onAdd as EventListener);
-    return () => window.removeEventListener('pos:add-expense', onAdd as EventListener);
-  }, [mayWrite]);
-
-  /* ------------------------------- band rows -------------------------------- */
-
-  /** The period's figures against the stretch before it — the Overview table, and its CSV. */
-  const summaryRows: { label: string; now: number; before: number }[] = [
-    { label: 'Net sales', now: periodTotals.netSales, before: periodPrevTotals.netSales },
-    { label: 'COGS', now: periodTotals.cogs, before: periodPrevTotals.cogs },
-    { label: 'Inventory loss', now: periodTotals.loss, before: periodPrevTotals.loss },
-    { label: 'Gross profit', now: periodTotals.grossProfit, before: periodPrevTotals.grossProfit },
-    { label: 'Payroll', now: periodTotals.payroll, before: periodPrevTotals.payroll },
-    { label: 'Other expenses', now: periodTotals.other, before: periodPrevTotals.other },
-    { label: 'Tax', now: periodTotals.tax, before: periodPrevTotals.tax },
-    { label: 'Net profit', now: periodTotals.net, before: periodPrevTotals.net },
-  ];
-
-  const dayShown = [...monthRows].reverse().filter((r) => {
-    const q = dayQuery.trim().toLowerCase();
-    return (dayFilter === 'all' || (dayFilter === 'sales' ? r.tickets > 0 : r.net < 0)) && (!q || `${dayShort(r.day)} ${r.day}`.toLowerCase().includes(q));
-  });
-
-  /** Financial events, counted and searchable — the same trail the Audit Log tab holds. */
-  const actStats = useMemo(() => {
-    const scoped = activity.filter((a) => /expense|payroll|refund/i.test(`${a.action} ${a.detail}`));
-    const q = actQuery.trim().toLowerCase();
-    const rows = scoped.filter((a) => (!q || `${a.action} ${a.detail} ${a.severity ?? ''}`.toLowerCase().includes(q)) && (actFilter === 'all' || a.severity === actFilter));
-    return {
-      total: scoped.length,
-      writes: scoped.filter((a) => /added|updated|deleted/i.test(a.action)).length,
-      flagged: scoped.filter((a) => a.severity === 'warning' || a.severity === 'critical').length,
-      rows,
-      filtered: q.length > 0 || actFilter !== 'all',
-    };
-  }, [activity, actQuery, actFilter]);
-
-  /** Category totals follow the ledger's own filters, so the CSV matches the table. */
-  const byCategory = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const l of shown) {
-      if (!l.inProfit) continue;
-      map.set(l.category, round((map.get(l.category) ?? 0) + l.amount));
+  const handleBulkMarkPaid = () => {
+    if (!mayWrite) {
+      push('Manager or Owner access required to settle expenses', 'error');
+      return;
     }
-    return [...map.entries()].sort((a, b) => b[1] - a[1]);
-  }, [shown]);
-
-  const staffName = (id: string) => {
-    const member = getStaffSnapshot().find((s) => s.id === id);
-    return member ? fullName(member) : 'System';
-  };
-
-  /* --------------------------------- reports -------------------------------- */
-
-  const txnInRange = (t: InventoryTransaction) => {
-    const day = t.timestamp.slice(0, 10);
-    return day >= fromDate && (!toDate || day <= toDate);
-  };
-
-  const reports: { label: string; run: () => void }[] = [
-    {
-      label: 'Daily P&L',
-      run: () =>
-        downloadCsv(
-          'daily-profit-loss',
-          ['Date', 'Net sales', 'COGS', 'Inventory loss', 'Gross profit', 'Payroll', 'Other expenses', 'Total operating', 'Tax', 'Net profit'],
-          monthRows.map((r) => [r.day, r.netSales, r.cogs, r.loss, r.grossProfit, r.payroll, r.other, r.totalOpex, r.tax, r.net]),
-        ),
-    },
-    {
-      label: 'Financial summary',
-      run: () =>
-        downloadCsv('financial-summary', ['Metric', `${span.from} to ${span.to}`, 'Previous window'], [
-          ...summaryRows.map((r) => [r.label, r.now, r.before]),
-          ['Margin %', margin.toFixed(1), prevMargin.toFixed(1)],
-          ['Cash out of the till', tillOut, ''],
-          ['Dine-in net sales', byChannel['dine-in'] ?? 0, ''],
-          ['Takeaway net sales', byChannel.takeaway ?? 0, ''],
-          ['Delivery net sales', byChannel.delivery ?? 0, ''],
-        ]),
-    },
-    {
-      label: 'Expense ledger',
-      run: () =>
-        downloadCsv(
-          'expense-ledger',
-          ['Date', 'Description', 'Category', 'Source module', 'Amount', 'Payment status', 'Reference', 'Counts in profit', 'Left the till'],
-          shown.map((l) => [l.date, l.description, l.category, l.source, l.amount, l.settle, l.ref, l.inProfit ? 'yes' : 'no', l.tillCash ? 'yes' : 'no']),
-        ),
-    },
-    { label: 'Category totals', run: () => downloadCsv('expense-by-category', ['Category', 'Amount'], byCategory) },
-    {
-      label: 'Consumption (COGS)',
-      run: () =>
-        downloadCsv(
-          'inventory-consumption',
-          ['Date', 'Item', 'Qty', 'Unit', 'Unit cost', 'Cost', 'Order ref'],
-          transactions.filter((t) => CONSUMPTION.has(t.type) && txnInRange(t)).map((t) => [t.timestamp.slice(0, 10), t.itemName, t.quantity, t.unit, t.unitCost, t.totalCost, t.referenceId ?? '']),
-        ),
-    },
-    {
-      label: 'Payroll expense',
-      run: () =>
-        downloadCsv(
-          'payroll-expense',
-          ['Date', 'Description', 'Amount', 'Status', 'Approved by'],
-          expenses.filter((e) => e.description.startsWith(PAYROLL_EXPENSE_PREFIX) && e.date >= fromDate && (!toDate || e.date <= toDate)).map((e) => [e.date, e.description, e.amount, e.status, e.approvedBy]),
-        ),
-    },
-    {
-      label: 'Manual expenses',
-      run: () =>
-        downloadCsv(
-          'manual-expenses',
-          ['Date', 'Category', 'Description', 'Vendor', 'Amount', 'Method', 'Status', 'Approved by'],
-          expenses.filter((e) => !e.description.startsWith(PAYROLL_EXPENSE_PREFIX) && e.date >= fromDate && (!toDate || e.date <= toDate)).map((e) => [e.date, e.category, e.description, e.vendor, e.amount, e.paymentMethod, e.status, e.approvedBy]),
-        ),
-    },
-    {
-      label: 'Accounts payable',
-      run: () => downloadCsv('accounts-payable', ['Vendor', 'Owed', 'Open lines', 'Oldest'], payable.map((p) => [p.vendor, p.amount, p.lines, p.oldest])),
-    },
-  ];
-
-  const runReport = (label: string) => reports.find((r) => r.label === label)?.run();
-
-  /** The one-click accountant view: the pack every close needs, in one click. */
-  const accountantPack = () => {
-    for (const label of ['Financial summary', 'Daily P&L', 'Expense ledger', 'Accounts payable']) runReport(label);
-  };
-
-  if (!session) {
-    return (
-      <div className={`${PANEL} flex min-h-[40vh] items-center justify-center p-6 text-center text-[13px] text-muted-foreground`}>
-        No signed-in session — the financial ledger is only readable from inside the admin panel.
-      </div>
+    if (ledgerSummary.unpaidManual.length === 0) return;
+    for (const exp of ledgerSummary.unpaidManual) {
+      saveExpense({
+        id: exp.id,
+        date: exp.date,
+        category: exp.category,
+        description: exp.description,
+        vendor: exp.vendor,
+        amount: exp.amount,
+        paymentMethod: exp.paymentMethod,
+        supplierId: exp.supplierId,
+        approvedBy: exp.approvedBy || session?.name || 'Manager',
+        status: 'Paid',
+      });
+    }
+    push(
+      `Marked ${ledgerSummary.unpaidManual.length} unpaid expense${ledgerSummary.unpaidManual.length === 1 ? '' : 's'} as Paid (${formatMoney(ledgerSummary.unpaid)})`,
+      'success',
     );
-  }
+  };
 
-  const windowLabel =
-    period === 'daily'
-      ? `${dayShort(span.from)} – ${dayShort(span.to)}`
-      : period === 'weekly'
-        ? `${buckets.length} weeks to ${dayShort(span.to)}`
-        : period === 'monthly'
-          ? `${buckets.length} months to ${dayShort(span.to)}`
-          : `${buckets.length} years to ${span.to.slice(0, 4)}`;
+  // Filtered Daily P&L rows
+  const filteredDays = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return monthRows.filter((r) => {
+      if (dayFilter === 'active' && r.tickets === 0 && r.totalOpex === 0) return false;
+      if (dayFilter === 'loss' && r.net >= 0) return false;
+      if (!q) return true;
+      return r.day.includes(q) || dayShort(r.day).toLowerCase().includes(q);
+    });
+  }, [monthRows, dayFilter, search]);
 
-  const sortHead = (key: 'date' | 'amount', label: string, align: 'left' | 'right' = 'left') => (
-    <button
-      type="button"
-      onClick={() => {
-        setSortKey(key);
-        setSortDir((d) => (sortKey === key && d === 'desc' ? 'asc' : 'desc'));
-      }}
-      className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-1 text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${align === 'right' ? 'ml-auto' : ''}`}
-    >
-      {label}
-      {sortKey === key ? (sortDir === 'desc' ? '↓' : '↑') : ''}
-    </button>
+  // Filtered Activity Trail rows
+  const staffMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const s of getStaffSnapshot()) m.set(s.id, fullName(s));
+    return m;
+  }, []);
+
+  const filteredActivity = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return activity
+      .filter((a) => a.module === 'finance' || /expense|payroll|refund/i.test(a.action))
+      .filter((a) => {
+        if (sevFilter !== 'all' && (a.severity ?? 'info') !== sevFilter) return false;
+        if (!q) return true;
+        return [a.action, a.detail, staffMap.get(a.actorId ?? '') ?? a.actorId].some((v) =>
+          (v || '').toLowerCase().includes(q),
+        );
+      });
+  }, [activity, sevFilter, search, staffMap]);
+
+  // Reactive KPI stats
+  const stats = useMemo(() => {
+    const totalOpex = round(filteredLines.filter((l) => l.inProfit).reduce((s, l) => s + l.amount, 0));
+    const paidOut = round(
+      filteredLines
+        .filter((l) => l.settle === 'Paid' || l.settle === 'Cash out')
+        .reduce((s, l) => s + l.amount, 0),
+    );
+    const unpaidRows = filteredLines.filter((l) => l.settle === 'Unpaid');
+    const unpaid = round(unpaidRows.reduce((s, l) => s + l.amount, 0));
+    return { totalOpex, paidOut, unpaid, unpaidCount: unpaidRows.length };
+  }, [filteredLines]);
+
+  // Context-aware CSV export
+  useEffect(
+    () =>
+      registerExportProvider('fin-expenses', () => {
+        if (view === 'daily') {
+          return {
+            filename: 'daily-pnl',
+            headers: ['Date', 'Tickets', 'Net Sales', 'COGS', 'Loss', 'Gross Profit', 'Payroll', 'Other', 'Total Opex', 'Tax', 'Net Profit'],
+            rows: filteredDays.map((r) => [
+              r.day,
+              r.tickets,
+              r.netSales,
+              r.cogs,
+              r.loss,
+              r.grossProfit,
+              r.payroll,
+              r.other,
+              r.totalOpex,
+              r.tax,
+              r.net,
+            ]),
+          };
+        }
+        if (view === 'activity') {
+          return {
+            filename: 'finance-activity-trail',
+            headers: ['Event', 'Detail', 'Severity', 'Staff', 'Timestamp'],
+            rows: filteredActivity.map((a) => [
+              a.action,
+              a.detail,
+              a.severity ?? 'info',
+              staffMap.get(a.actorId ?? '') ?? a.actorId ?? 'System',
+              new Date(a.ts).toISOString(),
+            ]),
+          };
+        }
+        return {
+          filename: 'expenses-ledger',
+          headers: ['Date', 'Description', 'Category', 'Source', 'Amount', 'Status', 'Reference'],
+          rows: filteredLines.map((l) => [
+            l.date,
+            l.description,
+            l.category,
+            l.source,
+            l.amount,
+            l.settle,
+            l.ref,
+          ]),
+        };
+      }),
+    [view, filteredLines, filteredDays, filteredActivity, staffMap],
   );
 
-  const donutPalette = DONUT_INK[dark ? 'dark' : 'light'];
+  const handleQuickMarkPaid = (exp: Expense) => {
+    if (!mayWrite || !session) {
+      push('Manager or Owner access required to settle expenses', 'error');
+      return;
+    }
+    saveExpense({
+      ...exp,
+      status: 'Paid',
+      approvedBy: session.name,
+    });
+    logActivity(
+      'Expense marked paid',
+      `${exp.category} · ${formatMoney(exp.amount)} · ${exp.description}`,
+      { module: 'finance', severity: 'success' },
+    );
+    push(`Marked "${exp.description}" as Paid`, 'success');
+  };
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* ── the switch ─────────────────────────────────────────────────────────── */}
-      <nav role="tablist" aria-label="Expenses sections" className={`${PANEL} flex flex-wrap gap-1 p-1.5`}>
-        {TABS.map((t) => {
-          const on = t.key === tab;
-          return (
+    <div className="flex h-full min-h-0 flex-col gap-5">
+      {/* KPI Summary */}
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard
+          label="Operating Costs"
+          value={formatMoney(stats.totalOpex)}
+          delta={analyticsData.opexDelta}
+          positive={analyticsData.opexImproved}
+          hint="COGS + Loss + Payroll + Other"
+          icon={Wallet}
+        />
+        <StatCard
+          label="Cash Paid Out"
+          value={formatMoney(stats.paidOut)}
+          delta=""
+          positive
+          hint="Settled & cash-out lines"
+          icon={HandCoins}
+        />
+        <StatCard
+          label="Unpaid / Overdue"
+          value={formatMoney(stats.unpaid)}
+          delta=""
+          positive={stats.unpaid === 0}
+          hint={`${stats.unpaidCount} unpaid bill${stats.unpaidCount === 1 ? '' : 's'}`}
+          icon={AlertTriangle}
+        />
+        <StatCard
+          label="Net Profit (MTD)"
+          value={formatMoney(monthTotals.net)}
+          delta=""
+          positive={monthTotals.net >= 0}
+          hint={`${marginOf(monthTotals)}% margin on ${formatMoney(monthTotals.netSales)}`}
+          icon={TrendingUp}
+        />
+      </div>
+
+      {/* Unified Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={
+              view === 'ledger'
+                ? 'Search description, category, source, status or ref...'
+                : view === 'daily'
+                  ? 'Search date...'
+                  : view === 'activity'
+                    ? 'Search financial event or staff...'
+                    : 'Search in Analytics...'
+            }
+            aria-label="Search expenses"
+            className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-[13px] text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+
+        {/* View Dropdown */}
+        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+          <PopoverTrigger asChild>
             <button
-              key={t.key}
               type="button"
-              role="tab"
-              id={`exp-tab-${t.key}`}
-              aria-selected={on}
-              aria-controls="expenses-panel"
-              onClick={() => setTab(t.key)}
-              className={`inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 text-[13px] font-bold transition-colors ${on ? SOLID : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}
+              aria-label="Select expense view"
+              className="relative w-auto min-w-[10.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
             >
-              <t.icon className="h-4 w-4" />
-              {t.label}
+              {VIEW_OPTIONS.find((v) => v.key === view)?.label ?? 'Expense Ledger'}
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
             </button>
-          );
-        })}
-      </nav>
+          </PopoverTrigger>
+          <PopoverContent
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            align="start"
+            side="bottom"
+            sideOffset={4}
+          >
+            {VIEW_OPTIONS.map((v) => (
+              <button
+                key={v.key}
+                type="button"
+                onClick={() => {
+                  setView(v.key);
+                  setViewOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  view === v.key ? 'font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {v.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
 
-      {/* ── the caption, read from BLURB for the active tab ───────────────────────── */}
-      <p className="-mt-2 px-1 text-[13px] leading-relaxed text-muted-foreground">{BLURB[tab]}</p>
-
-      {/* ── only the active panel mounts, so a chart never measures zero ──────────── */}
-      <div role="tabpanel" id="expenses-panel" aria-labelledby={`exp-tab-${tab}`} className="flex flex-col gap-4">
-        {tab === 'overview' && (
+        {/* Ledger filters */}
+        {view === 'ledger' && (
           <>
-            <FinanceToolbar className="flex-wrap items-center justify-between gap-3">
-              <p className={`${CAPTION} px-1`}>{windowLabel}</p>
-              <div role="group" aria-label="Chart period" className="inline-flex flex-wrap rounded-full border border-border bg-muted p-1">
-                {PERIODS.map((p) => (
-                  <button
-                    key={p.value}
-                    type="button"
-                    aria-pressed={period === p.value}
-                    onClick={() => setPeriod(p.value)}
-                    className={`min-h-10 cursor-pointer rounded-full px-4 text-[13px] font-semibold transition-colors ${period === p.value ? SOLID : 'text-muted-foreground hover:bg-card hover:text-foreground'}`}
+            {(() => {
+              const activeCount =
+                (sourceFilter !== 'All' ? 1 : 0) +
+                (statusFilter !== 'All' ? 1 : 0) +
+                (catFilter !== 'All' ? 1 : 0) +
+                (from ? 1 : 0) +
+                (to ? 1 : 0);
+              return (
+                <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="Filter expenses"
+                      className={`inline-flex h-[38px] shrink-0 items-center gap-2 rounded-lg border px-3 text-[13px] transition-colors ${
+                        activeCount > 0
+                          ? 'border-gray-900 bg-gray-900 text-white hover:bg-neutral-800'
+                          : 'border-gray-300 bg-white text-gray-900 hover:border-gray-400'
+                      }`}
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      <span>Filters</span>
+                      {activeCount > 0 && (
+                        <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white/20 px-1 text-[10px] font-semibold">
+                          {activeCount}
+                        </span>
+                      )}
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    className="z-[120] w-80 rounded-xl border border-gray-200 bg-white p-3.5 shadow-xl"
+                    align="end"
+                    side="bottom"
+                    sideOffset={6}
                   >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </FinanceToolbar>
-
-            <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              <Kpi
-                label="Total expenses"
-                value={formatMoney(totalExpenses)}
-                delta={pctChange(totalExpenses, prevTotalExpenses)}
-                better={totalExpenses <= prevTotalExpenses}
-                hint="COGS + loss + payroll + other + tax"
-                icon={TrendingDown}
-              />
-              <Kpi
-                label="Net vs COGS"
-                value={formatMoney(periodTotals.grossProfit)}
-                delta={pctChange(periodTotals.grossProfit, periodPrevTotals.grossProfit)}
-                better={periodTotals.grossProfit >= periodPrevTotals.grossProfit}
-                hint={`${formatMoney(costBase)} cost on ${formatMoney(periodTotals.netSales)} sales`}
-                icon={Boxes}
-              />
-              <Kpi label="Payroll" value={formatMoney(periodTotals.payroll)} delta={pctChange(periodTotals.payroll, periodPrevTotals.payroll)} better={periodTotals.payroll <= periodPrevTotals.payroll} hint="The one line each payroll run posts" icon={Users} />
-              <Kpi label="Cash out" value={formatMoney(tillOut)} delta={pctChange(tillOut, prevTillOut)} better={tillOut <= prevTillOut} hint="Manual lines tendered cash" icon={Wallet} />
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-              <Card title="Revenue, cost and profit" className="xl:col-span-2">
-                {series.length === 0 || series.every((r) => !r.Revenue && !r.Expenses) ? (
-                  <Empty filtered={false} title="Nothing sold or spent in this period" filteredTitle="Nothing sold or spent in this period" body="Settled tickets and posted costs draw these areas." filteredBody="Settled tickets and posted costs draw these areas." icon={Activity} />
-                ) : (
-                  <ResponsiveContainer width="100%" height={280}>
-                    <ComposedChart data={series}>
-                      <defs>
-                        <linearGradient id="expFillRevenue" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor={ink.ink} stopOpacity={0.18} />
-                          <stop offset="100%" stopColor={ink.ink} stopOpacity={0.02} />
-                        </linearGradient>
-                        <linearGradient id="expFillExpenses" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor={ink.mid} stopOpacity={0.2} />
-                          <stop offset="100%" stopColor={ink.mid} stopOpacity={0.02} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid stroke={ink.grid} vertical={false} />
-                      <XAxis dataKey="label" tick={tick} tickLine={false} axisLine={{ stroke: ink.grid }} interval="preserveStartEnd" minTickGap={16} />
-                      <YAxis tick={tick} tickLine={false} axisLine={false} width={72} tickFormatter={(v: number) => v.toLocaleString('en-US')} />
-                      <Tooltip cursor={{ stroke: ink.mid, strokeWidth: 1, strokeDasharray: '4 4' }} content={(p) => <ChartTooltip {...p} valueMap={{ Revenue: formatMoney, Expenses: formatMoney, 'Net Profit': formatMoney }} />} />
-                      <Legend wrapperStyle={{ fontSize: 11, color: ink.axis }} />
-                      <ReferenceLine y={0} stroke={ink.mid} strokeDasharray="4 4" />
-                      <Area type="monotone" dataKey="Revenue" stroke={ink.ink} strokeWidth={2} fill="url(#expFillRevenue)" dot={false} activeDot={{ r: 4 }} />
-                      <Area type="monotone" dataKey="Expenses" stroke={ink.mid} strokeWidth={2} fill="url(#expFillExpenses)" dot={false} activeDot={{ r: 4 }} />
-                      <Line type="monotone" dataKey="Net Profit" stroke={ink.soft} strokeWidth={2} strokeDasharray="6 3" dot={false} activeDot={{ r: 4 }} />
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                )}
-              </Card>
-
-              <Card title="Net profit & margin" note={`Period margin ${margin.toFixed(1)}% · previous ${prevMargin.toFixed(1)}%`}>
-                {series.some((r) => r['Net Profit'] || r.Margin) ? (
-                  <ResponsiveContainer width="100%" height={232}>
-                    <LineChart data={series}>
-                      <CartesianGrid stroke={ink.grid} vertical={false} />
-                      <XAxis dataKey="label" tick={{ ...tick, fontSize: 10 }} tickLine={false} axisLine={{ stroke: ink.grid }} interval="preserveStartEnd" minTickGap={16} />
-                      <YAxis yAxisId="money" tick={{ ...tick, fontSize: 10 }} tickLine={false} axisLine={false} width={54} />
-                      <YAxis yAxisId="pct" orientation="right" tick={{ ...tick, fontSize: 10 }} tickLine={false} axisLine={false} width={38} unit="%" />
-                      <Tooltip cursor={{ stroke: ink.mid, strokeWidth: 1, strokeDasharray: '4 4' }} content={(p) => <ChartTooltip {...p} valueMap={{ 'Net Profit': formatMoney, Margin: (v: number) => `${v.toFixed(1)}%` }} />} />
-                      <Legend wrapperStyle={{ fontSize: 11, color: ink.axis }} />
-                      <ReferenceLine yAxisId="money" y={0} stroke={ink.mid} strokeDasharray="4 4" />
-                      <Line yAxisId="money" type="monotone" dataKey="Net Profit" stroke={ink.ink} strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
-                      <Line yAxisId="pct" type="monotone" dataKey="Margin" stroke={ink.mid} strokeWidth={2} strokeDasharray="5 4" dot={false} activeDot={{ r: 4 }} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <Empty filtered={false} title="No profit to plot yet" filteredTitle="No profit to plot yet" body="The line needs a bucket with sales or costs on it." filteredBody="The line needs a bucket with sales or costs on it." icon={Activity} />
-                )}
-              </Card>
-
-              <Card title="Where the cost went">
-                {distribution.length === 0 ? (
-                  <Empty filtered={false} title="Nothing spent in this period" filteredTitle="Nothing spent in this period" body="Consumption, payroll and manual lines all land here." filteredBody="Consumption, payroll and manual lines all land here." icon={TrendingDown} />
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    <div className="relative">
-                      <ResponsiveContainer width="100%" height={200}>
-                        <PieChart>
-                          <Tooltip content={(p) => <ChartTooltip {...p} valueMap={{ value: formatMoney }} />} />
-                          <Pie data={distribution} dataKey="value" nameKey="name" innerRadius="62%" outerRadius="88%" paddingAngle={1} stroke={dark ? '#171717' : '#ffffff'} strokeWidth={2}>
-                            {distribution.map((d, i) => (
-                              <Cell key={d.name} fill={donutPalette[i % donutPalette.length]} />
+                    <div className="mb-3 flex items-center justify-between">
+                      <span className="text-xs font-semibold text-gray-900">Filter Ledger</span>
+                      {activeCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSourceFilter('All');
+                            setStatusFilter('All');
+                            setCatFilter('All');
+                            setFrom('');
+                            setTo('');
+                          }}
+                          className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
+                        >
+                          Clear all
+                        </button>
+                      )}
+                    </div>
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-medium text-gray-500">Source</label>
+                          <select
+                            value={sourceFilter}
+                            onChange={(e) => setSourceFilter(e.target.value)}
+                            className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                          >
+                            {SOURCE_OPTIONS.map((s) => (
+                              <option key={s} value={s}>
+                                {s === 'All' ? 'All Sources' : s}
+                              </option>
                             ))}
-                          </Pie>
-                        </PieChart>
-                      </ResponsiveContainer>
-                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                        <span className={CAPTION}>Total</span>
-                        <span className="text-[15px] font-semibold tabular-nums text-foreground">{formatMoney(distributionTotal)}</span>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-medium text-gray-500">Status</label>
+                          <select
+                            value={statusFilter}
+                            onChange={(e) => setStatusFilter(e.target.value)}
+                            className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                          >
+                            {(['All', 'Paid', 'Unpaid', 'Cash out', 'Consumed', 'Adjusted'] as const).map((s) => (
+                              <option key={s} value={s}>
+                                {s === 'All' ? 'All Status' : s}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-gray-500">Category</label>
+                        <select
+                          value={catFilter}
+                          onChange={(e) => setCatFilter(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                        >
+                          {ledgerCategoryOptions.map((c) => (
+                            <option key={c} value={c}>
+                              {c === 'All' ? 'All Categories' : c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-medium text-gray-500">Start Date</label>
+                          <DateField value={from} onChange={setFrom} placeholder="Start date" ariaLabel="Start date" className="h-9 w-full border-gray-200 text-xs" />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-medium text-gray-500">End Date</label>
+                          <DateField value={to} onChange={setTo} placeholder="End date" ariaLabel="End date" className="h-9 w-full border-gray-200 text-xs" />
+                        </div>
                       </div>
                     </div>
-                    <ul className="flex flex-col gap-1.5 text-[12px]">
-                      {distribution.map((d, i) => (
-                        <li key={d.name} className="flex items-center gap-2">
-                          <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: donutPalette[i % donutPalette.length] }} />
-                          <span className="min-w-0 flex-1 truncate text-muted-foreground">{d.name}</span>
-                          <span className="w-12 text-right tabular-nums text-muted-foreground">{((d.value / distributionTotal) * 100).toFixed(1)}%</span>
-                          <span className="w-28 text-right font-semibold tabular-nums text-foreground">{formatMoney(d.value)}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </Card>
+                  </PopoverContent>
+                </Popover>
+              );
+            })()}
 
-              <Card title="This period against the one before" className="xl:col-span-2">
-                <FinanceTable
-                  caption="Financial summary for this period compared with the previous period"
-                  ariaLabel="Financial summary table"
-                  className="max-h-[60vh] rounded-xl border border-border"
-                  columns={[
-                    { label: 'Metric', width: TABLE_COLS.summary[0], align: 'left' },
-                    { label: 'This period', width: TABLE_COLS.summary[1], align: 'right' },
-                    { label: 'Previous', width: TABLE_COLS.summary[2], align: 'right' },
-                  ]}
-                >
-                  <tbody>
-                    {summaryRows.map((r) => (
-                      <tr key={r.label} className={FINANCE_TABLE_ROW}>
-                        <td className={`${CELL} text-left font-semibold text-foreground`}>{r.label}</td>
-                        <td className={`${CELL} text-right tabular-nums text-foreground`}>{formatMoney(r.now)}</td>
-                        <td className={`${CELL} text-right tabular-nums text-muted-foreground`}>
-                          {formatMoney(r.before)}
-                          {r.before ? <span className="ml-2 text-[11px] text-muted-foreground">{pctChange(r.now, r.before)}</span> : null}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </FinanceTable>
-              </Card>
-            </div>
+            {ledgerSummary.unpaidManual.length > 0 && mayWrite && (
+              <button
+                type="button"
+                onClick={handleBulkMarkPaid}
+                className="inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-black px-3 text-xs font-medium text-white shadow-sm transition-colors hover:bg-neutral-800"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Pay {ledgerSummary.unpaidManual.length} Unpaid
+              </button>
+            )}
           </>
         )}
 
-        {tab === 'ledger' && (
-          <>
-            <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              <Kpi label="Lines shown" value={String(shown.length)} delta="" better={shown.length > 0} hint={`of ${lines.length} traced cost lines`} icon={Receipt} />
-              <Kpi label="Counted in profit" value={formatMoney(ledgerCounted)} delta="" better={ledgerCounted <= totalExpenses} hint="What these filters leave" icon={TrendingDown} />
-              <Kpi label="Not in profit" value={formatMoney(ledgerExcluded)} delta="" better hint="Purchases and refunds" icon={Boxes} />
-              <Kpi label="Still owed" value={formatMoney(owed)} delta="" better={owed === 0} hint={`${payable.length} vendor${payable.length === 1 ? '' : 's'}`} icon={HandCoins} />
-            </div>
-
-            <Card
-              title="Master ledger"
-              action={
-                <button type="button" onClick={() => runReport('Expense ledger')} className={`${BTN} inline-flex min-h-10 items-center gap-1.5 px-3`}>
-                  <Download className="h-3.5 w-3.5" /> Export what is filtered
-                </button>
-              }
-            >
-              <div className="flex flex-wrap items-center gap-3">
-                <SearchBox value={query} onChange={setQuery} placeholder="Search description or reference…" />
-                <FilterSelect value={fCategory} onChange={setFCategory} label="Filter by category" options={[{ value: 'all', label: 'All categories' }, ...categories.map((c) => ({ value: c, label: c }))]} />
-                <FilterSelect value={fSource} onChange={setFSource} label="Filter by source module" options={[{ value: 'all', label: 'All modules' }, ...SOURCES.map((s) => ({ value: s, label: s }))]} />
-                <FilterSelect value={fSettle} onChange={setFSettle} label="Filter by payment status" options={[{ value: 'all', label: 'Any status' }, ...['Paid', 'Unpaid', 'Consumed', 'Adjusted', 'Cash out'].map((s) => ({ value: s, label: s }))]} />
-                <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  From
-                  <input type="date" aria-label="Ledger from date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className={INPUT} />
-                </label>
-                <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  To
-                  <input type="date" aria-label="Ledger to date" value={toDate} onChange={(e) => setToDate(e.target.value)} className={INPUT} />
-                </label>
-                <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  Min Rs
-                  <input type="number" min={0} inputMode="numeric" aria-label="Minimum amount" value={minAmount} onChange={(e) => setMinAmount(e.target.value)} placeholder="0" className={`${INPUT} w-28 tabular-nums`} />
-                </label>
-                {ledgerFiltered && (
-                  <button type="button" onClick={resetLedger} className={`${BTN} inline-flex min-h-11 items-center gap-1.5`}>
-                    <X className="h-3.5 w-3.5" /> Reset filters
-                  </button>
-                )}
-              </div>
-
-              <FinanceTable
-                caption="Filtered expense ledger with payment status, reference and available actions"
-                ariaLabel="Expense ledger table"
-                headerAriaHidden={false}
-                empty={shown.length === 0}
-                className="mt-3 max-h-[60vh] rounded-xl border border-border"
-                columns={[
-                  { label: sortHead('date', 'Date'), srLabel: 'Date', width: TABLE_COLS.ledger[0], align: 'left' },
-                  { label: 'Expense description', width: TABLE_COLS.ledger[1], align: 'left' },
-                  { label: 'Category', width: TABLE_COLS.ledger[2], align: 'left' },
-                  { label: 'Source module', width: TABLE_COLS.ledger[3], align: 'left' },
-                  { label: sortHead('amount', 'Amount', 'right'), srLabel: 'Amount', width: TABLE_COLS.ledger[4], align: 'right' },
-                  { label: 'Payment', width: TABLE_COLS.ledger[5], align: 'center' },
-                  { label: 'Reference', width: TABLE_COLS.ledger[6], align: 'left' },
-                  { label: 'Actions', width: TABLE_COLS.ledger[7], align: 'right' },
-                ]}
+        {/* Analytics period filter */}
+        {view === 'analytics' && (
+          <Popover open={periodOpen} onOpenChange={setPeriodOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label="Select analytics period"
+                className="relative w-auto min-w-[9.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
               >
-                <tbody>
-                  {shown.map((l) => {
-                    const manual = l.id.startsWith('exp-');
+                {ANALYTICS_PERIODS.find((p) => p.key === period)?.label ?? 'Last 30 Days'}
+                <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+              align="end"
+              side="bottom"
+              sideOffset={4}
+            >
+              {ANALYTICS_PERIODS.map((p) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => {
+                    setPeriod(p.key);
+                    setPeriodOpen(false);
+                  }}
+                  className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                    period === p.key ? 'font-semibold text-gray-900' : 'text-gray-700'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+        )}
+
+        {/* Daily P&L filter */}
+        {view === 'daily' && (
+          <Popover open={dayFilterOpen} onOpenChange={setDayFilterOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label="Filter days"
+                className="relative w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+              >
+                {DAY_FILTER_OPTIONS.find((o) => o.key === dayFilter)?.label ?? 'All Days'}
+                <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+              align="end"
+              side="bottom"
+              sideOffset={4}
+            >
+              {DAY_FILTER_OPTIONS.map((o) => (
+                <button
+                  key={o.key}
+                  type="button"
+                  onClick={() => {
+                    setDayFilter(o.key);
+                    setDayFilterOpen(false);
+                  }}
+                  className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                    dayFilter === o.key ? 'font-semibold text-gray-900' : 'text-gray-700'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+        )}
+
+        {/* Activity severity filter */}
+        {view === 'activity' && (
+          <Popover open={sevOpen} onOpenChange={setSevOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label="Filter severity"
+                className="relative w-auto min-w-[9.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+              >
+                {SEVERITY_OPTIONS.find((o) => o.key === sevFilter)?.label ?? 'Any Severity'}
+                <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+              align="end"
+              side="bottom"
+              sideOffset={4}
+            >
+              {SEVERITY_OPTIONS.map((o) => (
+                <button
+                  key={o.key}
+                  type="button"
+                  onClick={() => {
+                    setSevFilter(o.key);
+                    setSevOpen(false);
+                  }}
+                  className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                    sevFilter === o.key ? 'font-semibold text-gray-900' : 'text-gray-700'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+        )}
+      </div>
+
+      {/* Active View */}
+      {view === 'ledger' ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+            <table
+              data-erp-table="true"
+              className={`w-full border-collapse text-[12px]${filteredLines.length === 0 ? ' h-full' : ''}`}
+              style={{ tableLayout: 'fixed', minWidth: LEDGER_TABLE_MIN_W }}
+            >
+              <ColGroup widths={LEDGER_COL_WIDTHS} />
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-[12px] text-white/90 shadow-sm">
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Date</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Description / Category</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Source</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Amount</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Status</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Reference</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filteredLines.length === 0 ? (
+                  <tr>
+                    <td colSpan={LEDGER_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No expense lines found" />
+                    </td>
+                  </tr>
+                ) : (
+                  filteredLines.map((l) => {
+                    const isManual = l.id.startsWith('exp-') && l.source === 'Expenses';
+                    const expObj = isManual ? expenses.find((e) => e.id === Number(l.id.slice(4))) : undefined;
                     return (
-                      <tr key={l.id} className={FINANCE_TABLE_ROW}>
-                        <td className={`${CELL} text-left tabular-nums text-muted-foreground`}>{l.date}</td>
-                        <td className={`${CELL} text-left text-foreground`}>{l.description}</td>
-                        <td className={`${CELL} text-left text-muted-foreground`}>{l.category}</td>
-                        <td className={`${CELL} text-left text-muted-foreground`}>{l.source}</td>
-                        <td className={`${CELL} text-right font-semibold tabular-nums ${l.inProfit ? 'text-foreground' : 'text-muted-foreground'}`}>{formatMoney(l.amount)}</td>
-                        <td className={`${CELL} text-center`}>
-                          <Chip text={l.settle} solid={l.settle === 'Paid' || l.settle === 'Cash out'} />
+                      <tr key={l.id} className="text-center transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 text-left align-middle tabular-nums text-gray-600">
+                          {fmtDay(l.date)}
                         </td>
-                        <td className={`${CELL} text-left font-mono text-[11px] text-muted-foreground`}>{l.ref}</td>
-                        <td className={`${CELL} text-right`}>
-                          {manual ? (
-                            <div className="flex items-center justify-end gap-1">
-                              <button type="button" title="Edit" aria-label="Edit this expense" onClick={() => mayWrite && setEdit(expenses.find((e) => e.id === Number(l.id.slice(4))) ?? 'new')} className="cursor-pointer rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                                <Pencil className="h-4 w-4" />
-                              </button>
-                              <button type="button" title="Delete" aria-label="Delete this expense" onClick={() => { if (mayWrite) { setConfirmId(Number(l.id.slice(4))); setPin(''); } }} className="cursor-pointer rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="block text-right text-[11px] text-muted-foreground">auto</span>
+                        <td className="px-3 py-2.5 text-left align-middle">
+                          <p className="truncate font-semibold text-gray-900" title={l.description}>
+                            {l.description}
+                          </p>
+                          <p className="mt-0.5 truncate text-[11px] leading-tight text-gray-400">
+                            {l.category}
+                            {expObj ? ` · ${expObj.paymentMethod}` : ''}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <span className="inline-flex items-center justify-center rounded-sm bg-gray-100 px-2.5 py-1 text-[11px] font-medium text-gray-700 ring-1 ring-inset ring-gray-500/15">
+                            {l.source}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle tabular-nums">
+                          <p className="font-semibold text-gray-900">{formatMoney(l.amount)}</p>
+                          {!l.inProfit && (
+                            <p className="text-[10px] leading-tight text-gray-400">Stock asset</p>
                           )}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <span
+                            className={`inline-flex w-[86px] items-center justify-center rounded-sm px-2 py-1 text-[11px] font-medium ${
+                              SETTLE_TONE[l.settle] ?? 'bg-gray-100 text-gray-700'
+                            }`}
+                          >
+                            {l.settle}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-left align-middle">
+                          <span className="block truncate font-mono text-[11px] text-gray-500" title={l.ref}>
+                            {l.ref}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2.5 align-middle">
+                          <div className="flex items-center justify-center gap-0.5">
+                            {expObj && expObj.status !== 'Paid' && (
+                              <button
+                                type="button"
+                                title="Mark as Paid"
+                                aria-label="Mark expense as paid"
+                                onClick={() => handleQuickMarkPaid(expObj)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-emerald-700 transition-colors hover:bg-emerald-50"
+                              >
+                                <CheckCircle2 className="h-4 w-4" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="Inspect expense details"
+                              aria-label="Inspect expense details"
+                              onClick={() => setInspectLine(l)}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-700 transition-colors hover:bg-gray-100"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src="/link.png" alt="" aria-hidden="true" className="h-4 w-4 object-contain" />
+                            </button>
+                            {expObj && (
+                              <>
+                                <button
+                                  type="button"
+                                  title="Edit expense"
+                                  aria-label="Edit expense"
+                                  onClick={() => {
+                                    if (!mayWrite) {
+                                      push('Manager or Owner access required to edit expenses', 'error');
+                                      return;
+                                    }
+                                    setEditTarget(expObj);
+                                  }}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-900 transition-colors hover:bg-gray-100"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Delete expense"
+                                  aria-label="Delete expense"
+                                  onClick={() => {
+                                    if (!mayWrite) {
+                                      push('Manager or Owner access required to delete expenses', 'error');
+                                      return;
+                                    }
+                                    setDeleteId(expObj.id);
+                                  }}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-900 transition-colors hover:bg-red-50"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
+                                    alt=""
+                                    aria-hidden="true"
+                                    className="h-[15px] w-[15px]"
+                                  />
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
-                  })}
-                  {shown.length === 0 && (
-                    <tr>
-                      <td colSpan={8} className="px-3 py-0 align-middle">
-                        <Empty filtered={ledgerFiltered} title="No costs recorded in this range" filteredTitle="No lines match these filters" body="Sales consumption, payroll and manual lines all appear here automatically." filteredBody="Clear the search, widen the dates or choose All." icon={Receipt} />
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </FinanceTable>
-            </Card>
-
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
-              <Card title="What left the till" note="Purchases move cash and stock, never profit. The same goods are charged again as COGS on the day they are consumed, and the ledger's sourceKey guard is what stops either being written twice.">
-                <ul className="flex flex-col gap-2 text-[12px]">
-                  <li className="flex items-baseline justify-between gap-2">
-                    <span className="text-muted-foreground">Cash expenses paid</span>
-                    <span className="text-[16px] font-bold tabular-nums text-foreground">{formatMoney(ledgerTillOut)}</span>
-                  </li>
-                  <li className="flex items-baseline justify-between gap-2 border-t border-border pt-2">
-                    <span className="text-muted-foreground">Goods received (asset out)</span>
-                    <span className="font-semibold tabular-nums text-foreground">{formatMoney(ledgerPurchases)}</span>
-                  </li>
-                  <li className="flex items-baseline justify-between gap-2">
-                    <span className="text-muted-foreground">Collected at the till</span>
-                    <span className="font-semibold tabular-nums text-foreground">{formatMoney(ledgerTotals.cash)}</span>
-                  </li>
-                  <li className="flex items-baseline justify-between gap-2">
-                    <span className="text-muted-foreground">Card + online</span>
-                    <span className="font-semibold tabular-nums text-foreground">{formatMoney(round(ledgerTotals.card + ledgerTotals.online))}</span>
-                  </li>
-                  <li className="flex items-baseline justify-between gap-2 border-t border-border pt-2">
-                    <span className="text-muted-foreground">On account (collected later)</span>
-                    <span className="font-semibold tabular-nums text-muted-foreground">{formatMoney(ledgerTotals.onAccount)}</span>
-                  </li>
-                </ul>
-              </Card>
-
-              <Card title="What's still owed (accounts payable)" note="Every expense line not marked Paid, whatever the payment method. Cash out of the drawer is only part of it.">
-                {payable.length === 0 ? (
-                  <Empty filtered={false} title="Nothing outstanding" filteredTitle="Nothing outstanding" body="Every expense line in this range is settled." filteredBody="Every expense line in this range is settled." icon={HandCoins} />
-                ) : (
-                  <div className="flex flex-col gap-2.5">
-                    <p className="text-[22px] font-bold leading-none tabular-nums text-foreground">{formatMoney(owed)}</p>
-                    <ul className="flex flex-col gap-2 text-[12px]">
-                      {payable.slice(0, 6).map((p) => (
-                        <li key={p.vendor} className="flex flex-col gap-1">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="min-w-0 flex-1 truncate text-foreground">{p.vendor}</span>
-                            <span className="font-semibold tabular-nums text-foreground">{formatMoney(p.amount)}</span>
-                          </div>
-                          <Share part={p.amount} whole={owed} ink={ink} />
-                          <p className="text-[11px] text-muted-foreground">
-                            {p.lines} open line{p.lines === 1 ? '' : 's'} · oldest {p.oldest}
-                          </p>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                  })
                 )}
-              </Card>
-
-              <Card title="Accountant export" note="Each button downloads one CSV, which opens straight in Excel. PDF is the browser's print-to-file of this page.">
-                <div className="flex flex-col gap-3">
-                  <button type="button" onClick={accountantPack} className={`inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-lg text-[13px] font-bold ${SOLID}`}>
-                    <Landmark className="h-4 w-4" /> Accountant pack (4 files)
-                  </button>
-                  <div className="flex flex-wrap gap-2">
-                    {reports.map((r) => (
-                      <button key={r.label} type="button" onClick={r.run} className={`${BTN} inline-flex min-h-10 items-center gap-1.5 px-3`}>
-                        <FileSpreadsheet className="h-3.5 w-3.5" /> {r.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </Card>
-            </div>
-          </>
-        )}
-
-        {tab === 'audit' && (
-          <>
-            <Card title="Daily P&L for the month in progress" note={`${monthDays.length} days counted · ${dayStats.activeDays} with sales or costs · the stretch before closed at ${formatMoney(monthPrevTotals.net)}`}>
-              <div className="flex flex-col gap-2.5">
-                {profitLadder(monthTotals).map((row) => (
-                  <div key={row.label} className="grid grid-cols-[14px_minmax(110px,1fr)_minmax(0,2fr)_110px] items-center gap-3 text-[13px]">
-                    <span className="text-center font-bold text-muted-foreground">{row.sign}</span>
-                    <span className="text-foreground">{row.label}</span>
-                    <Share part={row.value} whole={monthTotals.netSales} ink={ink} />
-                    <span className="text-right font-semibold tabular-nums text-foreground">{formatMoney(row.value)}</span>
-                  </div>
-                ))}
-                <div className="mt-1 grid grid-cols-[14px_minmax(110px,1fr)_minmax(0,2fr)_110px] items-center gap-3 border-t border-border pt-3 text-[15px]">
-                  <span className="text-center font-bold text-foreground">=</span>
-                  <span className="font-bold text-foreground">{monthTotals.net < 0 ? 'Net loss' : 'Net profit'}</span>
-                  <span className="text-[12px] text-muted-foreground">margin {marginOf(monthTotals).toFixed(1)}% of net sales</span>
-                  <span className={`text-right font-bold tabular-nums text-foreground ${monthTotals.net < 0 ? 'underline decoration-1 underline-offset-2' : ''}`}>{formatMoney(monthTotals.net)}</span>
-                </div>
-                <div className="mt-1 flex flex-wrap gap-2">
-                  <Chip text={`Gross ${formatMoney(monthTotals.grossProfit)}`} solid />
-                  <Chip text={`Operating ${formatMoney(monthTotals.netOperating)}`} solid={false} />
-                  <Chip text={`Margin ${marginOf(monthTotals).toFixed(1)}%`} solid={marginOf(monthTotals) >= 0} />
-                </div>
-              </div>
-            </Card>
-
-            <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              <Kpi label="Days counted" value={String(monthDays.length)} delta="" better={dayStats.salesDays > 0} hint={`${dayStats.salesDays} with sales · ${monthTotals.tickets} tickets`} icon={CalendarDays} />
-              <Kpi label="Best day" value={dayStats.best ? formatMoney(dayStats.best.netSales) : '—'} delta="" better={!!dayStats.best} hint={dayStats.best ? `${dayShort(dayStats.best.day)} · ${dayStats.best.tickets} tickets` : 'No sales yet'} icon={ArrowUpRight} />
-              <Kpi label="Days at a loss" value={String(dayStats.lossDays)} delta="" better={dayStats.lossDays === 0} hint={dayStats.worst && dayStats.worst.net < 0 ? `worst ${formatMoney(dayStats.worst.net)} on ${dayShort(dayStats.worst.day)}` : 'Every day covered its costs'} icon={TrendingDown} />
-              <Kpi label="Cost share of sales" value={`${dayStats.costShare.toFixed(1)}%`} delta="" better={dayStats.costShare <= 60} hint="COGS + loss ÷ net sales" icon={Boxes} />
-            </div>
-
-            <Card title="Profit and loss, day by day">
-              <div className="flex flex-wrap items-center gap-3">
-                <SearchBox value={dayQuery} onChange={setDayQuery} placeholder="Search a day…" />
-                <FilterSelect value={dayFilter} onChange={setDayFilter} label="Filter days by result" options={[{ value: 'all', label: 'All days' }, { value: 'sales', label: 'Days with sales' }, { value: 'loss', label: 'Days at a loss' }]} />
-              </div>
-              <FinanceTable
-                caption="Daily profit and loss for each day in the current month"
-                ariaLabel="Daily profit and loss table"
-                empty={dayShown.length === 0}
-                className="mt-3 max-h-[60vh] rounded-xl border border-border"
-                columns={[
-                  { label: 'Date', width: TABLE_COLS.daily[0], align: 'left' },
-                  { label: 'Net sales', width: TABLE_COLS.daily[1], align: 'right' },
-                  { label: 'COGS', width: TABLE_COLS.daily[2], align: 'right' },
-                  { label: 'Loss', width: TABLE_COLS.daily[3], align: 'right' },
-                  { label: 'Gross profit', width: TABLE_COLS.daily[4], align: 'right' },
-                  { label: 'Payroll', width: TABLE_COLS.daily[5], align: 'right' },
-                  { label: 'Other', width: TABLE_COLS.daily[6], align: 'right' },
-                  { label: 'Total opex', width: TABLE_COLS.daily[7], align: 'right' },
-                  { label: 'Tax', width: TABLE_COLS.daily[8], align: 'right' },
-                  { label: 'Net', width: TABLE_COLS.daily[9], align: 'right' },
-                ]}
+              </tbody>
+            </table>
+          </div>
+          {filteredLines.length > 0 && (
+            <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+              <table
+                data-erp-table="true"
+                className="w-full border-collapse text-[12px]"
+                style={{ tableLayout: 'fixed', minWidth: LEDGER_TABLE_MIN_W }}
               >
-                <tbody>
-                  {dayShown.map((r: DayRow) => (
-                    <tr key={r.day} className={`${FINANCE_TABLE_ROW} text-right tabular-nums`}>
-                      <td className={`${CELL} text-left text-foreground`}>
-                        {dayShort(r.day)}
-                        <span className="ml-2 text-[11px] text-muted-foreground">{r.tickets} tix</span>
-                      </td>
-                      <td className={`${CELL} text-right text-foreground`}>{formatMoney(r.netSales)}</td>
-                      <td className={`${CELL} text-right text-muted-foreground`}>{r.cogs ? formatMoney(r.cogs) : '—'}</td>
-                      <td className={`${CELL} text-right text-muted-foreground`}>{r.loss ? formatMoney(r.loss) : '—'}</td>
-                      <td className={`${CELL} text-right ${r.grossProfit < 0 ? 'font-bold underline decoration-1 underline-offset-2' : ''}`}>{formatMoney(r.grossProfit)}</td>
-                      <td className={`${CELL} text-right text-muted-foreground`}>{r.payroll ? formatMoney(r.payroll) : '—'}</td>
-                      <td className={`${CELL} text-right text-muted-foreground`}>{r.other ? formatMoney(r.other) : '—'}</td>
-                      <td className={`${CELL} text-right`}>{formatMoney(r.totalOpex)}</td>
-                      <td className={`${CELL} text-right text-muted-foreground`}>{r.tax ? formatMoney(r.tax) : '—'}</td>
-                      <td className={`${CELL} text-right font-bold ${r.net < 0 ? 'underline decoration-1 underline-offset-2' : ''}`}>{formatMoney(r.net)}</td>
-                    </tr>
-                  ))}
-                  {dayShown.length === 0 && (
-                    <tr>
-                      <td colSpan={10} className="px-3 py-0 align-middle">
-                        <Empty filtered={dayQuery.trim() !== '' || dayFilter !== 'all'} title="Nothing was sold or spent on these days" filteredTitle="No days match these filters" body="Punch a ticket on the till or post a cost and its day appears here." filteredBody="Clear the search or choose All days." icon={FileSpreadsheet} />
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </FinanceTable>
-            </Card>
-
-            <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              <Kpi label="Financial events" value={String(actStats.total)} delta="" better={actStats.total > 0} hint="Expense, payroll and refund writes" icon={Activity} />
-              <Kpi label="Adds · edits · deletes" value={String(actStats.writes)} delta="" better={actStats.writes > 0} hint="Ledger changes in the trail" icon={Pencil} />
-              <Kpi label="Flagged" value={String(actStats.flagged)} delta="" better={actStats.flagged === 0} hint="Warning or critical severity" icon={AlertTriangle} />
-              <Kpi label="Listed" value={String(actStats.rows.length)} delta="" better={actStats.rows.length > 0} hint={actStats.filtered ? 'After the search and filter' : 'The whole financial trail'} icon={Receipt} />
+                <ColGroup widths={LEDGER_COL_WIDTHS} />
+                <tfoot className="font-semibold">
+                  <tr className="tabular-nums text-gray-900">
+                    <td>Total ({filteredLines.length})</td>
+                    <td className="text-gray-500">
+                      Paid: {formatMoney(ledgerSummary.paid)}
+                      {ledgerSummary.unpaid > 0 ? ` · Unpaid: ${formatMoney(ledgerSummary.unpaid)}` : ''}
+                    </td>
+                    <td />
+                    <td className="font-bold text-gray-900">{formatMoney(ledgerSummary.total)}</td>
+                    <td />
+                    <td />
+                    <td />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : view === 'analytics' ? (
+        <div className="grid min-h-0 flex-1 grid-rows-2 gap-4">
+          {/* Row 1: Revenue vs Costs Chart + Profit Ladder (equal height with Row 2) */}
+          <div className="grid min-h-0 grid-cols-1 gap-4 lg:grid-cols-12">
+            {/* Revenue vs Costs Trend Chart */}
+            <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm lg:col-span-6">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-4 py-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-900">
+                    Revenue vs Operating Costs
+                    {analyticsData.chart.length > 1 && (
+                      <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
+                        ({analyticsData.chart[0].day} - {analyticsData.chart[analyticsData.chart.length - 1].day})
+                      </span>
+                    )}
+                  </h3>
+                  <p className="text-[11px] font-light text-gray-500">
+                    Daily net sales compared against total COGS, loss, payroll, and operating expenses
+                  </p>
+                </div>
+                <div className="flex items-center gap-4 text-[11px] font-semibold text-gray-500">
+                  <span className="flex items-center gap-1.5">
+                    <span className="h-3 w-2 rounded-full bg-black" />
+                    Net Sales
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="relative flex h-3 w-5 items-center">
+                      <span className="h-[2px] w-full rounded-full bg-red-600" />
+                      <span className="absolute left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full border-2 border-red-600 bg-white" />
+                    </span>
+                    Total Costs
+                  </span>
+                </div>
+              </div>
+              <div className="min-h-0 flex-1 w-full px-2 pb-2 pt-1 text-black sm:px-4">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                  <ComposedChart
+                    data={analyticsData.chart}
+                    margin={{ top: 12, right: 8, left: 8, bottom: 0 }}
+                    barCategoryGap="16%"
+                  >
+                    <CartesianGrid
+                      yAxisId="left"
+                      strokeDasharray="3 5"
+                      stroke="currentColor"
+                      className="text-gray-100"
+                      vertical={false}
+                      syncWithTicks
+                    />
+                    <XAxis
+                      dataKey="day"
+                      tick={{ ...AXIS_TICK, fontWeight: 400 }}
+                      axisLine={false}
+                      tickLine={false}
+                      dy={8}
+                      interval="equidistantPreserveStart"
+                      minTickGap={0}
+                    />
+                    <YAxis yAxisId="left" hide width={0} domain={[0, 'auto']} padding={{ top: 6, bottom: 8 }} />
+                    <YAxis yAxisId="costs" hide width={0} domain={[0, 'auto']} padding={{ top: 6, bottom: 8 }} />
+                    <Tooltip
+                      cursor={TOOLTIP_CURSOR}
+                      content={(p) => (
+                        <ChartTooltip
+                          {...p}
+                          nameMap={{ sales: 'Net Sales', costs: 'Total Costs' }}
+                          valueMap={{ sales: formatMoney, costs: formatMoney }}
+                        />
+                      )}
+                    />
+                    <Bar
+                      yAxisId="left"
+                      dataKey="sales"
+                      fill="currentColor"
+                      radius={[3.2256, 3.2256, 0, 0]}
+                      maxBarSize={32}
+                      activeBar={{ fill: 'currentColor' }}
+                    />
+                    <Line
+                      yAxisId="costs"
+                      type="monotone"
+                      dataKey="costs"
+                      stroke="#dc2626"
+                      strokeWidth={2.5}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      dot={{ r: 3.5, fill: '#ffffff', stroke: '#dc2626', strokeWidth: 2 }}
+                      activeDot={{ r: 5, fill: '#ffffff', stroke: '#dc2626', strokeWidth: 2 }}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
             </div>
 
-            <Card title="Activity trail">
-              <div className="flex flex-wrap items-center gap-3">
-                <SearchBox value={actQuery} onChange={setActQuery} placeholder="Search an event or its detail…" />
-                <FilterSelect value={actFilter} onChange={setActFilter} label="Filter events by severity" options={[{ value: 'all', label: 'Any severity' }, { value: 'critical', label: 'Critical' }, { value: 'warning', label: 'Warning' }, { value: 'success', label: 'Success' }, { value: 'info', label: 'Info' }]} />
+            {/* P&L Profit Ladder */}
+            <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm lg:col-span-6">
+              <div className="shrink-0 border-b border-gray-200 px-4 py-3">
+                <h3 className="text-sm font-semibold text-gray-900">Profit &amp; Loss Ladder</h3>
+                <p className="text-[11px] font-light text-gray-500">
+                  {analyticsData.netDelta
+                    ? `${analyticsData.netDelta} net profit vs prior period`
+                    : 'Step-by-step margin breakdown for selected period'}
+                </p>
               </div>
-              <FinanceTable
-                caption="Financial activity trail with event detail, severity, staff and timestamp"
-                ariaLabel="Financial activity table"
-                empty={actStats.rows.length === 0}
-                className="mt-3 max-h-[60vh] rounded-xl border border-border"
-                columns={[
-                  { label: 'Event', width: TABLE_COLS.activity[0], align: 'left' },
-                  { label: 'Detail', width: TABLE_COLS.activity[1], align: 'left' },
-                  { label: 'Severity', width: TABLE_COLS.activity[2], align: 'center' },
-                  { label: 'Staff', width: TABLE_COLS.activity[3], align: 'left' },
-                  { label: 'When', width: TABLE_COLS.activity[4], align: 'right' },
-                ]}
-              >
-                <tbody>
-                  {actStats.rows.map((a) => (
-                    <tr key={a.id} className={FINANCE_TABLE_ROW}>
-                      <td className={`${CELL} text-left font-semibold text-foreground`}>{a.action}</td>
-                      <td className={`${CELL} text-left text-muted-foreground`}>{a.detail}</td>
-                      <td className={`${CELL} text-center`}>
-                        <Chip text={a.severity ?? 'info'} solid={a.severity === 'critical' || a.severity === 'warning'} />
-                      </td>
-                      <td className={`${CELL} text-left text-muted-foreground`}>{staffName(a.actorId)}</td>
-                      <td className={`${CELL} text-right tabular-nums text-muted-foreground`}>{new Date(a.ts).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
-                    </tr>
-                  ))}
-                  {actStats.rows.length === 0 && (
-                    <tr>
-                      <td colSpan={5} className="px-3 py-0 align-middle">
-                        <Empty filtered={actStats.filtered} title="No financial events recorded yet" filteredTitle="No events match these filters" body="Expense, payroll and refund writes appear here." filteredBody="Clear the search or choose Any severity." icon={Activity} />
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </FinanceTable>
-            </Card>
-          </>
-        )}
-      </div>
+              <div className="flex min-h-0 flex-1 flex-col p-3">
+                <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto rounded-lg border border-gray-200 bg-white">
+                  {(() => {
+                    const steps = analyticsData.ladder.filter((s) => s.sign !== '=');
+                    const salesBase = analyticsData.curTotals.netSales;
+                    const margin = marginOf(analyticsData.curTotals);
+                    const isLoss = analyticsData.curTotals.net < 0;
 
-      {edit && <ExpenseModal expense={edit === 'new' ? null : edit} onClose={() => setEdit(null)} canWrite={mayWrite} categories={categories} />}
-      {confirmId !== null && <DeletePin id={confirmId} pin={pin} setPin={setPin} onDone={() => { setConfirmId(null); setPin(''); }} onCancel={() => { setConfirmId(null); setPin(''); }} />}
+                    return (
+                      <table role="grid" className="h-full w-full table-fixed border-collapse text-[12px]">
+                        <thead className="sticky top-0 z-10">
+                          <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[11px] text-white/90 shadow-sm">
+                            <th className="w-1/3 whitespace-nowrap px-4 py-2.5 text-left font-normal">
+                              Line Item
+                            </th>
+                            <th className="w-1/3 whitespace-nowrap px-4 py-2.5 text-left font-normal">
+                              % of Sales
+                            </th>
+                            <th className="w-1/3 whitespace-nowrap px-4 py-2.5 text-left font-normal">
+                              Amount
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200">
+                          {steps.map((step) => {
+                            const isSales = step.sign === '+';
+                            const hasVal = step.value !== 0;
+                            const pct =
+                              salesBase > 0
+                                ? Math.min(100, Math.round((Math.abs(step.value) / salesBase) * 100))
+                                : 0;
+
+                            return (
+                              <tr key={step.label} className="transition-colors hover:bg-gray-50/70">
+                                <td
+                                  className={`border-r border-gray-200 px-4 py-1.5 text-left ${
+                                    isSales ? 'font-medium text-gray-900' : 'text-gray-600'
+                                  }`}
+                                >
+                                  {step.label}
+                                </td>
+                                <td className="border-r border-gray-200 px-4 py-1.5 text-left tabular-nums text-gray-500">
+                                  {isSales ? (salesBase > 0 ? '100%' : '0%') : `${pct}%`}
+                                </td>
+                                <td
+                                  className={`px-4 py-1.5 text-left tabular-nums ${
+                                    isSales
+                                      ? 'font-semibold text-gray-900'
+                                      : hasVal
+                                      ? 'font-medium text-gray-900'
+                                      : 'text-gray-500'
+                                  }`}
+                                >
+                                  {formatMoney(step.value)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        <tfoot className="sticky bottom-0 z-10 border-t border-gray-200 bg-gray-50 font-semibold">
+                          <tr>
+                            <td className="border-r border-gray-200 px-4 py-2 text-left text-gray-900">Net Profit</td>
+                            <td
+                              className={`border-r border-gray-200 px-4 py-2 text-left tabular-nums ${
+                                isLoss ? 'text-red-600' : 'text-emerald-600'
+                              }`}
+                            >
+                              {margin}%
+                            </td>
+                            <td
+                              className={`px-4 py-2 text-left tabular-nums ${
+                                isLoss ? 'text-red-600' : 'text-gray-900'
+                              }`}
+                            >
+                              {formatMoney(analyticsData.curTotals.net)}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    );
+                  })()}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Row 2: Category Cost Distribution (exact same height as Row 1) */}
+          <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+            <div className="shrink-0 border-b border-gray-200 px-4 py-3">
+              <h3 className="text-sm font-semibold text-gray-900">Cost Distribution by Category</h3>
+              <p className="text-[11px] font-light text-gray-500">
+                Ranked operating cost centers for the selected period
+              </p>
+            </div>
+            {analyticsData.categoriesBreakdown.length === 0 ? (
+              <div className="flex min-h-0 flex-1 items-center justify-center">
+                <EmptyPanel icon={Wallet} title="No operating costs in this period" />
+              </div>
+            ) : (
+              (() => {
+                const palette = [
+                  '#111827',
+                  '#dc2626',
+                  '#374151',
+                  '#6b7280',
+                  '#9ca3af',
+                  '#d1d5db',
+                  '#4b5563',
+                  '#1f2937',
+                ];
+                const totalAll = analyticsData.categoriesBreakdown.reduce((s, c) => s + c.total, 0);
+                const maxCat = Math.max(1, analyticsData.categoriesBreakdown[0]?.total ?? 1);
+                return (
+                  <div className="flex min-h-0 flex-1 flex-col items-center gap-8 px-8 py-3 md:flex-row">
+                    {/* Left: Donut Chart */}
+                    <div className="relative h-[250px] w-[250px] shrink-0">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                        <PieChart>
+                          <Pie
+                            data={analyticsData.categoriesBreakdown}
+                            dataKey="total"
+                            nameKey="name"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius="62%"
+                            outerRadius="92%"
+                            paddingAngle={3}
+                            cornerRadius={4}
+                            strokeWidth={0}
+                          >
+                            {analyticsData.categoriesBreakdown.map((c, idx) => (
+                              <Cell key={c.name} fill={palette[idx % palette.length]} />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            contentStyle={{
+                              backgroundColor: '#111827',
+                              border: 'none',
+                              borderRadius: 'var(--radius-sm)',
+                              color: '#ffffff',
+                              fontSize: '12px',
+                              padding: '8px 12px',
+                            }}
+                            formatter={(val) => formatMoney(Number(val ?? 0))}
+                          />
+                        </PieChart>
+                      </ResponsiveContainer>
+                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+                        <span className="text-[11px] font-medium uppercase tracking-wider text-gray-400">
+                          Total
+                        </span>
+                        <span className="text-[17px] font-semibold tabular-nums text-gray-900">
+                          {formatMoney(totalAll)}
+                        </span>
+                        <span className="text-[11px] text-gray-400">
+                          {analyticsData.categoriesBreakdown.length} categories
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Right: Ranked Horizontal Bars */}
+                    <div className="inv-no-scrollbar flex max-h-full min-h-0 w-full flex-1 flex-col overflow-y-auto">
+                      <div className="my-auto divide-y divide-gray-100">
+                        {analyticsData.categoriesBreakdown.map((c, idx) => {
+                          const pct = totalAll > 0 ? Math.round((c.total / totalAll) * 100) : 0;
+                          const color = palette[idx % palette.length];
+                          return (
+                            <div
+                              key={c.name}
+                              className="grid grid-cols-[190px_1fr_56px_100px] items-center gap-6 py-2 text-[12px]"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className="h-2.5 w-2.5 shrink-0 rounded-sm"
+                                  style={{ backgroundColor: color }}
+                                />
+                                <span className="truncate font-medium text-gray-900">{c.name}</span>
+                              </div>
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-gray-100">
+                                <div
+                                  className="h-full rounded-full transition-all duration-300"
+                                  style={{
+                                    width: `${Math.max(4, Math.round((c.total / maxCat) * 100))}%`,
+                                    backgroundColor: color,
+                                  }}
+                                />
+                              </div>
+                              <span className="text-right text-[11px] tabular-nums text-gray-500">
+                                {pct}%
+                              </span>
+                              <span className="text-right font-semibold tabular-nums text-gray-900">
+                                {formatMoney(c.total)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()
+            )}
+          </div>
+        </div>
+      ) : view === 'daily' ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+            <table
+              data-erp-table="true"
+              className={`w-full border-collapse text-[12px]${filteredDays.length === 0 ? ' h-full' : ''}`}
+              style={{ tableLayout: 'fixed', minWidth: DAILY_TABLE_MIN_W }}
+            >
+              <ColGroup widths={DAILY_COL_WIDTHS} />
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-[12px] text-white/90 shadow-sm">
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Day</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Net Sales</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">COGS</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Loss</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Gross Profit</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Payroll</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Other</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Total Opex</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Tax</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Net Profit</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filteredDays.length === 0 ? (
+                  <tr>
+                    <td colSpan={DAILY_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No days match your filters" />
+                    </td>
+                  </tr>
+                ) : (
+                  filteredDays.map((r: DayRow) => (
+                    <tr
+                      key={r.day}
+                      onClick={() => setInspectDay(r)}
+                      title="Click to inspect daily P&L lines"
+                      className="cursor-pointer text-right tabular-nums transition-colors hover:bg-gray-50"
+                    >
+                      <td className="px-3 py-2.5 text-left align-middle">
+                        <span className="font-medium text-gray-900">{dayShort(r.day)}</span>
+                        <span className="ml-2 text-[11px] text-gray-400">{r.tickets} tix</span>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle text-gray-900">{formatMoney(r.netSales)}</td>
+                      <td className="px-3 py-2.5 align-middle text-gray-500">{r.cogs ? formatMoney(r.cogs) : '—'}</td>
+                      <td className="px-3 py-2.5 align-middle text-gray-500">{r.loss ? formatMoney(r.loss) : '—'}</td>
+                      <td className={`px-3 py-2.5 align-middle font-medium ${r.grossProfit < 0 ? 'text-red-600' : 'text-gray-900'}`}>
+                        {formatMoney(r.grossProfit)}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle text-gray-500">{r.payroll ? formatMoney(r.payroll) : '—'}</td>
+                      <td className="px-3 py-2.5 align-middle text-gray-500">{r.other ? formatMoney(r.other) : '—'}</td>
+                      <td className="px-3 py-2.5 align-middle text-gray-900">{formatMoney(r.totalOpex)}</td>
+                      <td className="px-3 py-2.5 align-middle text-gray-500">{r.tax ? formatMoney(r.tax) : '—'}</td>
+                      <td className={`px-3 py-2.5 align-middle font-semibold ${r.net < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                        {formatMoney(r.net)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+          {filteredDays.length > 0 && (
+            <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+              <table
+                data-erp-table="true"
+                className="w-full border-collapse text-[12px]"
+                style={{ tableLayout: 'fixed', minWidth: DAILY_TABLE_MIN_W }}
+              >
+                <ColGroup widths={DAILY_COL_WIDTHS} />
+                <tfoot className="font-semibold">
+                  <tr className="tabular-nums text-gray-900">
+                    <td>Month Total ({monthTotals.tickets} tix)</td>
+                    <td>{formatMoney(monthTotals.netSales)}</td>
+                    <td className="text-gray-600">{formatMoney(monthTotals.cogs)}</td>
+                    <td className="text-gray-600">{formatMoney(monthTotals.loss)}</td>
+                    <td>{formatMoney(monthTotals.grossProfit)}</td>
+                    <td className="text-gray-600">{formatMoney(monthTotals.payroll)}</td>
+                    <td className="text-gray-600">{formatMoney(monthTotals.other)}</td>
+                    <td>{formatMoney(monthTotals.totalOpex)}</td>
+                    <td className="text-gray-600">{formatMoney(monthTotals.tax)}</td>
+                    <td className={`font-bold ${monthTotals.net < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                      {formatMoney(monthTotals.net)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+            <table
+              data-erp-table="true"
+              className={`w-full border-collapse text-[12px]${filteredActivity.length === 0 ? ' h-full' : ''}`}
+              style={{ tableLayout: 'fixed', minWidth: ACT_TABLE_MIN_W }}
+            >
+              <ColGroup widths={ACT_COL_WIDTHS} />
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-[12px] text-white/90 shadow-sm">
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Event</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Detail</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Severity</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Staff</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">When</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filteredActivity.length === 0 ? (
+                  <tr>
+                    <td colSpan={ACT_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No financial events recorded" />
+                    </td>
+                  </tr>
+                ) : (
+                  filteredActivity.map((a) => {
+                    const sev = a.severity ?? 'info';
+                    return (
+                      <tr key={a.id} className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 text-left align-middle font-semibold text-gray-900">
+                          {a.action}
+                        </td>
+                        <td className="px-3 py-2.5 text-left align-middle text-gray-600">
+                          <span className="block truncate" title={a.detail}>
+                            {a.detail}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-center align-middle">
+                          <span
+                            className={`inline-flex w-[76px] items-center justify-center rounded-sm px-2 py-1 text-[11px] font-medium capitalize ${
+                              SEVERITY_TONE[sev] ?? 'bg-gray-100 text-gray-700'
+                            }`}
+                          >
+                            {sev}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-left align-middle text-gray-700">
+                          {staffMap.get(a.actorId ?? '') ?? a.actorId ?? 'System'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle tabular-nums text-gray-500">
+                          {new Date(a.ts).toLocaleString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Daily P&L Day Drill-Down Modal */}
+      {inspectDay && (
+        <Modal
+          open
+          onClose={() => setInspectDay(null)}
+          title={`Daily P&L — ${dayShort(inspectDay.day)}`}
+          subtitle={`${inspectDay.day} · ${inspectDay.tickets} order${inspectDay.tickets === 1 ? '' : 's'}`}
+          icon={<FileSpreadsheet className="h-5 w-5" />}
+          bodyClassName="flex flex-col overflow-hidden"
+          footer={
+            <button
+              type="button"
+              onClick={() => setInspectDay(null)}
+              className="rounded-md bg-black px-4 py-2 text-xs font-medium text-white hover:bg-neutral-800"
+            >
+              Close
+            </button>
+          }
+        >
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden">
+            <div className="grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4">
+              <StatCard compact label="Net Sales" value={formatMoney(inspectDay.netSales)} delta="" positive />
+              <StatCard compact label="Gross Profit" value={formatMoney(inspectDay.grossProfit)} delta="" positive={inspectDay.grossProfit >= 0} />
+              <StatCard compact label="Total Opex" value={formatMoney(inspectDay.totalOpex)} delta="" positive />
+              <StatCard
+                compact
+                label="Net Profit"
+                value={formatMoney(inspectDay.net)}
+                delta=""
+                positive={inspectDay.net >= 0}
+                valueClassName={inspectDay.net < 0 ? 'text-red-600' : 'text-emerald-700'}
+              />
+            </div>
+            <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto rounded-lg border border-gray-200 bg-white">
+              {(() => {
+                const dayLines = lines.filter((l) => l.date === inspectDay.day);
+                if (dayLines.length === 0) {
+                  return (
+                    <div className="flex flex-1 items-center justify-center p-8 text-xs text-gray-400">
+                      No cost or expense entries logged on {dayShort(inspectDay.day)}.
+                    </div>
+                  );
+                }
+                return (
+                  <table role="grid" className="w-full border-collapse text-xs">
+                    <thead className="sticky top-0 z-10">
+                      <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm">
+                        <th className="px-3 py-2 font-medium">Source</th>
+                        <th className="px-3 py-2 font-medium">Category</th>
+                        <th className="px-3 py-2 font-medium">Description</th>
+                        <th className="px-3 py-2 font-medium">Status</th>
+                        <th className="px-3 py-2 text-right font-medium">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {dayLines.map((l) => (
+                        <tr key={l.id} className="hover:bg-gray-50">
+                          <td className="px-3 py-2 font-medium text-gray-800">{l.source}</td>
+                          <td className="px-3 py-2 text-gray-600">{l.category}</td>
+                          <td className="px-3 py-2 text-gray-700">{l.description}</td>
+                          <td className="px-3 py-2">
+                            <span className={`rounded-sm px-2 py-0.5 text-[10px] font-medium ${SETTLE_TONE[l.settle] ?? 'bg-gray-100 text-gray-700'}`}>
+                              {l.settle}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-right font-semibold tabular-nums text-gray-900">
+                            {formatMoney(l.amount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                );
+              })()}
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Expense Inspector Modal */}
+      {inspectLine && (
+        <ExpenseInspectorModal
+          line={inspectLine}
+          expense={
+            inspectLine.id.startsWith('exp-')
+              ? expenses.find((e) => e.id === Number(inspectLine.id.slice(4))) ?? null
+              : null
+          }
+          suppliers={suppliers}
+          expenses={expenses}
+          payments={payments}
+          onClose={() => setInspectLine(null)}
+          onMarkPaid={(exp) => {
+            handleQuickMarkPaid(exp);
+            setInspectLine(null);
+          }}
+          onEdit={(exp) => {
+            setInspectLine(null);
+            setEditTarget(exp);
+          }}
+        />
+      )}
+
+      {/* Add / Edit Expense Modal */}
+      {editTarget && (
+        <ExpenseFormModal
+          expense={editTarget === 'new' ? null : editTarget}
+          categories={categories.map((c) => c.name)}
+          canWrite={mayWrite}
+          onClose={() => setEditTarget(null)}
+          onSaved={(msg) => {
+            push(msg, 'success');
+            setEditTarget(null);
+          }}
+        />
+      )}
+
+      {/* Manager PIN Delete Modal */}
+      {deleteId !== null && (
+        <DeletePinModal
+          id={deleteId}
+          onClose={() => setDeleteId(null)}
+          onDeleted={() => {
+            push('Expense deleted from ledger', 'error');
+            setDeleteId(null);
+          }}
+        />
+      )}
     </div>
   );
 }
 
-/* ------------------------------- manual entry ------------------------------- */
+/* ---------------------------- Inspector Modal ----------------------------- */
 
-const METHODS = ['Cash', 'Card', 'Bank Transfer', 'Check'] as const;
-const STATUSES: ExpenseStatus[] = ['Paid', 'Pending', 'Overdue'];
-const FIELD = 'min-h-11 rounded-lg border border-border bg-background px-3 text-[13px] text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-ring/15';
-const LABEL = 'text-[11px] font-semibold text-muted-foreground';
+function ExpenseInspectorModal({
+  line,
+  expense,
+  suppliers,
+  expenses,
+  payments,
+  onClose,
+  onMarkPaid,
+  onEdit,
+}: {
+  line: MoneyLine;
+  expense: Expense | null;
+  suppliers: ReturnType<typeof useSuppliers>;
+  expenses: Expense[];
+  payments: ReturnType<typeof useSupplierPayments>;
+  onClose: () => void;
+  onMarkPaid: (exp: Expense) => void;
+  onEdit: (exp: Expense) => void;
+}) {
+  const linkedSupplier =
+    expense?.supplierId != null ? suppliers.find((s) => s.id === expense.supplierId) ?? null : null;
+  const supBalance = linkedSupplier
+    ? computeSupplierBalance(suppliers, expenses, payments, linkedSupplier.id)
+    : null;
 
-function Required({ children }: { children: ReactNode }) {
   return (
-    <span className={LABEL}>
-      {children}
-      <span className="text-destructive"> *</span>
-    </span>
+    <Modal
+      open
+      onClose={onClose}
+      title={line.description}
+      subtitle={`${line.category} · ${fmtDay(line.date)} · ${line.source}`}
+      icon={<Receipt className="h-5 w-5" />}
+      maxWidth="max-w-xl"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+          {expense && (
+            <Button variant="secondary" onClick={() => onEdit(expense)}>
+              Edit
+            </Button>
+          )}
+          {expense && expense.status !== 'Paid' && (
+            <Button onClick={() => onMarkPaid(expense)}>
+              <CheckCircle2 className="h-4 w-4" />
+              Mark Paid
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Amount</p>
+            <p className="mt-1 text-base font-semibold tabular-nums text-gray-900">
+              {formatMoney(line.amount)}
+            </p>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Status</p>
+            <span
+              className={`mt-1.5 inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-medium ${
+                SETTLE_TONE[line.settle] ?? 'bg-gray-100 text-gray-700'
+              }`}
+            >
+              {line.settle}
+            </span>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">P&amp;L Treatment</p>
+            <p className="mt-1 text-[12px] font-semibold text-gray-900">
+              {line.inProfit ? 'Operating Cost' : 'Stock Asset / Cash Out'}
+            </p>
+          </div>
+        </div>
+
+        <div className="divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white text-[12px]">
+          <div className="flex justify-between px-3.5 py-2.5">
+            <span className="text-gray-500">Source Module</span>
+            <span className="font-medium text-gray-900">{line.source}</span>
+          </div>
+          <div className="flex justify-between px-3.5 py-2.5">
+            <span className="text-gray-500">Reference</span>
+            <span className="font-mono text-gray-900">{line.ref}</span>
+          </div>
+          {expense && (
+            <>
+              <div className="flex justify-between px-3.5 py-2.5">
+                <span className="text-gray-500">Payment Method</span>
+                <span className="font-medium text-gray-900">{expense.paymentMethod}</span>
+              </div>
+              <div className="flex justify-between px-3.5 py-2.5">
+                <span className="text-gray-500">Vendor</span>
+                <span className="font-medium text-gray-900">{expense.vendor || '—'}</span>
+              </div>
+              <div className="flex justify-between px-3.5 py-2.5">
+                <span className="text-gray-500">Approved By</span>
+                <span className="font-medium text-gray-900">{expense.approvedBy || '—'}</span>
+              </div>
+            </>
+          )}
+          {linkedSupplier && supBalance && (
+            <div className="flex justify-between px-3.5 py-2.5">
+              <span className="text-gray-500">Linked Supplier</span>
+              <span className="font-medium text-gray-900">
+                {linkedSupplier.name}{' '}
+                <span className="text-[11px] text-gray-500">
+                  (Due {formatMoney(supBalance.outstanding)})
+                </span>
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }
 
-function ExpenseModal({ expense, onClose, canWrite, categories }: { expense: Expense | null; onClose: () => void; canWrite: boolean; categories: string[] }) {
+/* ----------------------------- Form Modal --------------------------------- */
+
+function ExpenseFormModal({
+  expense,
+  categories,
+  canWrite,
+  onClose,
+  onSaved,
+}: {
+  expense: Expense | null;
+  categories: string[];
+  canWrite: boolean;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
   const suppliers = useSuppliers();
   const session = useSession();
-  const [form, setForm] = useState({
-    date: expense?.date ?? isoOf(new Date()),
-    category: (expense?.category ?? 'Electricity Bills') as ExpenseCategory,
-    custom: '',
-    description: expense?.description ?? '',
-    vendor: expense?.vendor ?? '',
-    amount: expense?.amount ?? 0,
-    paymentMethod: expense?.paymentMethod ?? ('Cash' as Expense['paymentMethod']),
-    supplierId: expense?.supplierId ?? null,
-    status: expense?.status ?? ('Paid' as ExpenseStatus),
-  });
-  const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((p) => ({ ...p, [k]: v }));
-  const category = (form.custom.trim() || form.category) as ExpenseCategory;
-  const valid = canWrite && form.description.trim().length > 0 && form.amount > 0 && !!session;
 
-  const save = () => {
-    if (!valid || !session) return;
+  const [date, setDate] = useState(expense?.date ?? isoOf(new Date()));
+  const [amount, setAmount] = useState(expense?.amount ? String(expense.amount) : '');
+  const [category, setCategory] = useState<string>(expense?.category ?? categories[0] ?? 'Electricity Bills');
+  const [catOpen, setCatOpen] = useState(false);
+  const [customCat, setCustomCat] = useState('');
+  const [description, setDescription] = useState(expense?.description ?? '');
+  const [vendor, setVendor] = useState(expense?.vendor ?? '');
+  const [paymentMethod, setPaymentMethod] = useState<Expense['paymentMethod']>(
+    expense?.paymentMethod ?? 'Cash',
+  );
+  const [methodOpen, setMethodOpen] = useState(false);
+  const [supplierId, setSupplierId] = useState<number | null>(expense?.supplierId ?? null);
+  const [supOpen, setSupOpen] = useState(false);
+  const [status, setStatus] = useState<ExpenseStatus>(expense?.status ?? 'Paid');
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSave = () => {
+    setError('');
+    if (!canWrite || !session) {
+      setError('Manager or Owner access is required to record expenses.');
+      return;
+    }
+    const parsedAmt = Number(amount);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      setError('Enter a valid amount greater than zero.');
+      return;
+    }
+    if (!description.trim()) {
+      setError('Description is required.');
+      return;
+    }
+    const finalCat = (customCat.trim() || category) as ExpenseCategory;
     saveExpense({
       id: expense?.id,
-      date: form.date,
-      category,
-      description: form.description.trim(),
-      vendor: form.vendor.trim(),
-      amount: form.amount,
-      paymentMethod: form.paymentMethod,
-      supplierId: form.supplierId,
-      status: form.status,
-      // Read from the live session — never typed.
+      date,
+      category: finalCat,
+      description: description.trim(),
+      vendor: vendor.trim(),
+      amount: parsedAmt,
+      paymentMethod,
+      supplierId,
+      status,
       approvedBy: session.name,
     });
-    logActivity(expense ? 'Expense updated' : 'Expense added', `${category} · ${formatMoney(form.amount)} · ${form.date}`, { module: 'finance', severity: 'info' });
-    onClose();
+    logActivity(
+      expense ? 'Expense updated' : 'Expense added',
+      `${finalCat} · ${formatMoney(parsedAmt)} · ${date}`,
+      { module: 'finance', severity: 'info' },
+    );
+    onSaved(expense ? 'Expense updated' : 'Expense added to ledger');
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
-      <div className="flex max-h-[calc(100dvh-2rem)] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-xl">
-        <div className="shrink-0 bg-[#000000] px-5 py-4">
-          <h3 className="text-[13px] font-bold text-white">{expense ? 'Edit expense' : 'Add manual expense'}</h3>
-          <p className="text-[11px] text-white/60">Only costs no module already records belong here.</p>
+    <Modal
+      open
+      onClose={onClose}
+      title={expense ? 'Edit Expense' : 'Add Expense'}
+      subtitle="Manual operating costs · linked unpaid expenses sync automatically to Suppliers"
+      icon={<Wallet className="h-5 w-5" />}
+      maxWidth="max-w-2xl"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={handleSave}>{expense ? 'Save Changes' : 'Add Expense'}</Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <FieldLabel>Date *</FieldLabel>
+            <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          </div>
+          <div>
+            <FieldLabel>Amount *</FieldLabel>
+            <Input
+              type="number"
+              min={0}
+              step="0.01"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="0"
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Category *</FieldLabel>
+            <Popover open={catOpen} onOpenChange={setCatOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+                >
+                  <span className="truncate">{category}</span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[160] max-h-56 w-[var(--radix-popover-trigger-width)] overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                {categories.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => {
+                      setCategory(c);
+                      setCatOpen(false);
+                    }}
+                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                      category === c ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          <div>
+            <FieldLabel>New Category (Optional)</FieldLabel>
+            <Input
+              value={customCat}
+              onChange={(e) => setCustomCat(e.target.value)}
+              placeholder="Overrides dropdown if entered"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <FieldLabel>Description *</FieldLabel>
+            <Input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="e.g. Generator fuel, electricity bill, shop maintenance"
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Vendor</FieldLabel>
+            <Input
+              value={vendor}
+              onChange={(e) => setVendor(e.target.value)}
+              placeholder="e.g. LESCO, PSO Fuel"
+            />
+          </div>
+
+          <div>
+            <FieldLabel>Payment Method</FieldLabel>
+            <Popover open={methodOpen} onOpenChange={setMethodOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+                >
+                  <span>{paymentMethod}</span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[160] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                {METHODS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod(m);
+                      setMethodOpen(false);
+                    }}
+                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                      paymentMethod === m ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          <div>
+            <FieldLabel>Supplier Link (Optional)</FieldLabel>
+            <Popover open={supOpen} onOpenChange={setSupOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+                >
+                  <span className={`truncate ${supplierId ? 'text-gray-900' : 'text-gray-400'}`}>
+                    {supplierId ? suppliers.find((s) => s.id === supplierId)?.name ?? 'No supplier' : 'No supplier'}
+                  </span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[160] max-h-56 w-[var(--radix-popover-trigger-width)] overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSupplierId(null);
+                    setSupOpen(false);
+                  }}
+                  className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                    supplierId === null ? 'font-semibold text-gray-900' : 'text-gray-600'
+                  }`}
+                >
+                  No supplier
+                </button>
+                {suppliers.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      setSupplierId(s.id);
+                      setSupOpen(false);
+                    }}
+                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                      supplierId === s.id ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
+                  >
+                    {s.name}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          <div>
+            <FieldLabel>Status</FieldLabel>
+            <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+                >
+                  <span>{status}</span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[160] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                {STATUSES.map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => {
+                      setStatus(st);
+                      setStatusOpen(false);
+                    }}
+                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                      status === st ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          </div>
         </div>
-        <FinanceScroll className="min-h-0 flex-1 p-5">
-          <div className="flex flex-col gap-3">
-          <div className="grid grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1">
-              <Required>Date</Required>
-              <input type="date" value={form.date} onChange={(e) => set('date', e.target.value)} className={FIELD} />
-            </label>
-            <label className="flex flex-col gap-1">
-              <Required>Amount</Required>
-              <input type="number" min={0} step="0.01" value={form.amount} onChange={(e) => set('amount', Number(e.target.value))} className={`${FIELD} tabular-nums`} />
-            </label>
-          </div>
-          <label className="flex flex-col gap-1">
-            <Required>Category</Required>
-            <select value={form.category} onChange={(e) => set('category', e.target.value as ExpenseCategory)} className={FIELD}>
-              {categories.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className={LABEL}>New category (optional)</span>
-            <input value={form.custom} onChange={(e) => set('custom', e.target.value)} placeholder="Overrides the list; becomes selectable once saved" className={FIELD} />
-          </label>
-          <label className="flex flex-col gap-1">
-            <Required>Description</Required>
-            <input value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="Generator fuel, July" className={FIELD} />
-          </label>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>Vendor</span>
-              <input value={form.vendor} onChange={(e) => set('vendor', e.target.value)} className={FIELD} />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>Payment method</span>
-              <select value={form.paymentMethod} onChange={(e) => set('paymentMethod', e.target.value as Expense['paymentMethod'])} className={FIELD}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select>
-            </label>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>Supplier (optional)</span>
-              <select value={form.supplierId ?? ''} onChange={(e) => set('supplierId', e.target.value ? Number(e.target.value) : null)} className={FIELD}>
-                <option value="">No supplier</option>
-                {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className={LABEL}>Status</span>
-              <select value={form.status} onChange={(e) => set('status', e.target.value as ExpenseStatus)} className={FIELD}>{STATUSES.map((s) => <option key={s}>{s}</option>)}</select>
-            </label>
-          </div>
-          <p className="rounded-lg bg-muted px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
-            A supplier link makes an unpaid line a debit on that supplier&apos;s account — the balance views already read it. Receipt files are not stored by this app, so the paper trail stays outside the till.
+
+        <div className="rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-[11px] text-gray-600">
+          Approved by <span className="font-semibold text-gray-900">{session?.name ?? 'No session'}</span> · written to the financial audit trail.
+        </div>
+
+        {error && (
+          <p role="alert" className="text-[12px] text-red-600">
+            {error}
           </p>
-          <div className="rounded-lg bg-muted px-3 py-2 text-[11px] text-muted-foreground">
-            Approved by <span className="font-semibold text-foreground">{session?.name ?? 'no session'}</span> · {session?.accessLevel ?? '—'} · written to the audit trail
-          </div>
-          </div>
-        </FinanceScroll>
-        <div className="flex shrink-0 justify-end gap-2 border-t border-border px-5 py-4">
-          <button type="button" onClick={onClose} className={`${BTN} min-h-11 px-4 text-[13px]`}>Cancel</button>
-          <button type="button" onClick={save} disabled={!valid} className={`min-h-11 rounded-lg px-4 text-[13px] font-semibold disabled:opacity-40 ${SOLID}`}>{expense ? 'Save changes' : 'Add expense'}</button>
-        </div>
+        )}
       </div>
-    </div>
+    </Modal>
   );
 }
 
-/** Deleting a recorded cost needs a live manager PIN, not a typed approver. */
-function DeletePin({ id, pin, setPin, onDone, onCancel }: { id: number; pin: string; setPin: (v: string) => void; onDone: () => void; onCancel: () => void }) {
-  const ok = getStaffSnapshot().some((s) => s.pin === pin && canApprove(s.role) && s.status === 'active');
+/* ----------------------------- Delete PIN Modal --------------------------- */
+
+function DeletePinModal({
+  id,
+  onClose,
+  onDeleted,
+}: {
+  id: number;
+  onClose: () => void;
+  onDeleted: () => void;
+}) {
+  const [pin, setPin] = useState('');
+  const ok = getStaffSnapshot().some(
+    (s) => verifyPin(pin, s.pin) && canApprove(s.role) && s.status === 'active',
+  );
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
-      <div className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-border bg-card p-5 shadow-xl">
-        <h3 className="text-[13px] font-bold text-foreground">Delete this expense?</h3>
-        <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">The line leaves the ledger and every profit figure that used it. A manager or owner PIN from the live staff list is required.</p>
-        <input type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="Manager PIN" className={`${FIELD} mt-3 w-full`} />
-        <div className="mt-4 flex justify-end gap-2">
-          <button type="button" onClick={onCancel} className={`${BTN} min-h-11 px-4 text-[13px]`}>Cancel</button>
-          <button
-            type="button"
+    <Modal
+      open
+      onClose={onClose}
+      title="Delete Expense"
+      subtitle="Manager or Owner PIN required to remove a ledger entry"
+      icon={<ShieldAlert className="h-5 w-5" />}
+      maxWidth="max-w-md"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
             disabled={!ok}
             onClick={() => {
               deleteExpense(id);
-              logActivity('Expense deleted', `Line ${id} removed from the ledger`, { module: 'finance', severity: 'warning' });
-              onDone();
+              logActivity('Expense deleted', `Line ${id} removed from the ledger`, {
+                module: 'finance',
+                severity: 'warning',
+              });
+              onDeleted();
             }}
-            className="min-h-11 rounded-lg bg-destructive px-4 text-[13px] font-semibold text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:opacity-40"
           >
-            Delete
-          </button>
+            Delete Expense
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-[12px] text-gray-600">
+          Removing this expense updates the ledger and monthly profit totals immediately. Enter an
+          active Manager or Owner PIN to authorize.
+        </p>
+        <div>
+          <FieldLabel>Manager PIN *</FieldLabel>
+          <Input
+            type="password"
+            inputMode="numeric"
+            value={pin}
+            onChange={(e) => setPin(e.target.value)}
+            placeholder="Enter PIN"
+          />
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

@@ -1,54 +1,50 @@
 'use client';
 
-// Finance ▸ Receivables — what customers still owe the till.
-//
-// The headline number is the customer's own stored `creditBalance`, never a
-// re-summation of movements: an invoice line carries what is still owed, while a
-// movement line carries the account balance AFTER it, and adding those two
-// together would double-count the same rupee. The drill-down is the ledger the
-// customer drawer already shows (`creditLedgerLines`) — one line per invoice the
-// credit was taken against, plus every recorded movement that names no bill.
+// Finance ▸ Receivables — Customer Accounts Receivable Register & Statement Drill-Down.
 
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Eye, HandCoins, ReceiptText, Scale, SearchX, Wallet } from 'lucide-react';
 import {
-  FINANCE_TABLE_CELL,
-  FINANCE_TABLE_ROW,
-  FinanceEmptyState,
-  FinanceMeter,
-  FinanceMetric,
-  FinancePanel,
-  FinanceTable,
-  FinanceToolbar,
-} from '@/components/finance/finance-ui';
-import { FilterSelect, SearchInput } from '@/components/operations/operations-ui';
-import {
-  ActionCell,
-  ActionHeaderLabel,
-  ActionIconBtn,
-  Badge,
-  money,
-} from '@/components/inventory/inventory-ui';
-import { registerExportProvider } from '@/lib/csv-export';
-import { dayShort } from '@/lib/expense-model';
-import { isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
-import { creditLedgerLines, useCreditTransactions, useCustomers, type LedgerLine } from '@/lib/crm-store';
-import { usePosOrders } from '@/lib/pos-store';
+  AlertTriangle,
+  ArrowUpRight,
+  ChevronDown,
+  Copy,
+  Download,
+  ReceiptText,
+  Scale,
+  Search,
+  Wallet,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Button, EmptyPanel, FieldLabel, Input, Modal, useToast } from '@/components/inventory/inventory-ui';
+import { dayShort, round } from '@/lib/expense-model';
+import { type RangeId } from '@/lib/dashboard-filters';
+import { addCreditTransaction, creditLedgerLines, useCreditTransactions, useCustomers, type LedgerLine } from '@/lib/crm-store';
+import { formatMoney, usePosOrders } from '@/lib/pos-store';
+import { useSession } from '@/lib/session-store';
+import { downloadCsv, registerExportProvider } from '@/lib/csv-export';
+import { logActivity } from '@/lib/audit-store';
 
-/** Column widths for the customer summary. */
-const COL_W = [224, 128, 136, 160, 96, 112, 120, 80];
+/* -------------------------------- Constants ------------------------------- */
 
-/** Column widths for the ledger drill-down. */
-const LINE_W = [112, 132, 128, 124, 124, 340, 132];
+type ScopeFilter = 'all' | 'owing' | 'over' | 'bills';
+type ReceivablesView = 'summary' | 'aging';
 
-const STATUS_BADGE: Record<string, string> = {
-  PAID: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
-  PARTIAL: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
-  UNPAID: 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300',
-  CANCELLED: 'bg-muted text-muted-foreground',
-};
+const SCOPE_OPTIONS: { key: ScopeFilter; label: string }[] = [
+  { key: 'all', label: 'All Customers' },
+  { key: 'owing', label: 'Balance Owing' },
+  { key: 'over', label: 'Over Credit Limit' },
+  { key: 'bills', label: 'With Open Bills' },
+];
 
-interface Row {
+interface ArAgingBuckets {
+  d0_30: number;
+  d31_60: number;
+  d61_90: number;
+  d90p: number;
+}
+
+interface ReceivableRow {
   customerId: number;
   name: string;
   phone: string;
@@ -57,21 +53,66 @@ interface Row {
   usedPct: number | null;
   openBills: number;
   oldestBill: string | null;
+  oldestBillBalance: number;
+  aging: ArAgingBuckets;
   lines: LedgerLine[];
 }
 
-/** `YYYY-MM-DD` from either date shape the ledger carries. */
+const COL_WIDTHS = [210, 125, 145, 95, 110, 130, 110, 68];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
+const AGING_COL_WIDTHS = [220, 125, 125, 125, 125, 135, 68];
+const AGING_TABLE_MIN_W = AGING_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function computeArAging(openLines: LedgerLine[]): ArAgingBuckets {
+  const buckets: ArAgingBuckets = { d0_30: 0, d31_60: 0, d61_90: 0, d90p: 0 };
+  const nowMs = Date.now();
+  for (const l of openLines) {
+    if (l.balance <= 0) continue;
+    const dStr = typeof l.date === 'number' ? new Date(l.date).toISOString().slice(0, 10) : l.date.slice(0, 10);
+    const ms = Date.parse(`${dStr}T00:00:00`);
+    const age = Number.isNaN(ms) ? 0 : Math.max(0, Math.floor((nowMs - ms) / 86_400_000));
+    if (age <= 30) buckets.d0_30 = round(buckets.d0_30 + l.balance);
+    else if (age <= 60) buckets.d31_60 = round(buckets.d31_60 + l.balance);
+    else if (age <= 90) buckets.d61_90 = round(buckets.d61_90 + l.balance);
+    else buckets.d90p = round(buckets.d90p + l.balance);
+  }
+  return buckets;
+}
+
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
+}
+
 const dayOf = (d: string | number) =>
   typeof d === 'number' ? new Date(d).toISOString().slice(0, 10) : d.slice(0, 10);
 
-export default function ReceivablesScreen({ range }: { range: RangeId }) {
+function goToTab(tab: string) {
+  window.dispatchEvent(new CustomEvent('pos:navigate', { detail: { tab } }));
+}
+
+/* ---------------------------------- Root ---------------------------------- */
+
+export default function ReceivablesScreen({ range: _range }: { range: RangeId }) {
   const customers = useCustomers();
   const orders = usePosOrders();
   const transactions = useCreditTransactions();
+  const session = useSession();
+  const { push } = useToast();
 
-  const [query, setQuery] = useState('');
-  const [scope, setScope] = useState('owing');
-  const [openId, setOpenId] = useState<number | null>(null);
+  const [search, setSearch] = useState('');
+  const [view, setView] = useState<ReceivablesView>('summary');
+  const [viewOpen, setViewOpen] = useState(false);
+  const [scope, setScope] = useState<ScopeFilter>('all');
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [inspectId, setInspectId] = useState<number | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payNote, setPayNote] = useState('');
 
   const linesByCustomer = useMemo(() => {
     const map = new Map<number, LedgerLine[]>();
@@ -83,30 +124,33 @@ export default function ReceivablesScreen({ range }: { range: RangeId }) {
     return map;
   }, [orders, customers, transactions]);
 
-  const rows = useMemo<Row[]>(
+  const rows = useMemo<ReceivableRow[]>(
     () =>
       customers.map((c) => {
         const lines = linesByCustomer.get(c.id) ?? [];
         const open = lines.filter((l) => l.invoice !== null && l.balance > 0);
-        const outstanding = +Math.max(0, c.creditBalance).toFixed(2);
-        const dates = open.map((l) => dayOf(l.date)).sort();
+        // CRM convention: negative creditBalance = debt owed by customer
+        const outstanding = c.creditBalance < 0 ? round(Math.abs(c.creditBalance)) : 0;
+        const openSorted = [...open].sort((a, b) => dayOf(a.date).localeCompare(dayOf(b.date)));
         return {
           customerId: c.id,
           name: c.name,
           phone: c.phone,
           outstanding,
           creditLimit: c.creditLimit,
-          usedPct: c.creditLimit > 0 ? +((outstanding / c.creditLimit) * 100).toFixed(0) : null,
+          usedPct: c.creditLimit > 0 ? Math.round((outstanding / c.creditLimit) * 100) : null,
           openBills: open.length,
-          oldestBill: dates[0] ?? null,
+          oldestBill: openSorted[0] ? dayOf(openSorted[0].date) : null,
+          oldestBillBalance: openSorted[0] ? round(openSorted[0].balance) : 0,
+          aging: computeArAging(open),
           lines,
         };
       }),
     [customers, linesByCustomer],
   );
 
-  const listed = useMemo(() => {
-    const q = query.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return rows
       .filter((r) => {
         if (scope === 'owing' && r.outstanding <= 0) return false;
@@ -116,266 +160,601 @@ export default function ReceivablesScreen({ range }: { range: RangeId }) {
         return [r.name, r.phone].some((v) => (v || '').toLowerCase().includes(q));
       })
       .sort((a, b) => b.outstanding - a.outstanding || a.name.localeCompare(b.name));
-  }, [rows, scope, query]);
+  }, [rows, scope, search]);
 
-  const totals = useMemo(() => {
-    const outstanding = rows.reduce((t, r) => t + r.outstanding, 0);
-    const owing = rows.filter((r) => r.outstanding > 0).length;
+  const kpis = useMemo(() => {
+    const totalOwing = round(rows.reduce((s, r) => s + r.outstanding, 0));
+    const owingCount = rows.filter((r) => r.outstanding > 0).length;
     const overLimit = rows.filter((r) => r.creditLimit > 0 && r.outstanding > r.creditLimit).length;
-    const collected = +transactions
-      .filter((t) => t.type === 'Payment Received' && isDayInListWindow(t.date, range))
-      .reduce((s, t) => s + t.amount, 0)
-      .toFixed(2);
-    return { outstanding, owing, overLimit, collected };
-  }, [rows, transactions, range]);
+    const openBills = rows.reduce((s, r) => s + r.openBills, 0);
+    return { totalOwing, owingCount, overLimit, openBills };
+  }, [rows]);
 
-  const isFiltered = query.trim() !== '' || scope !== 'owing';
+  const filteredTotals = useMemo(
+    () => ({
+      limit: round(filtered.reduce((s, r) => s + r.creditLimit, 0)),
+      openBills: filtered.reduce((s, r) => s + r.openBills, 0),
+      outstanding: round(filtered.reduce((s, r) => s + r.outstanding, 0)),
+      d0_30: round(filtered.reduce((s, r) => s + r.aging.d0_30, 0)),
+      d31_60: round(filtered.reduce((s, r) => s + r.aging.d31_60, 0)),
+      d61_90: round(filtered.reduce((s, r) => s + r.aging.d61_90, 0)),
+      d90p: round(filtered.reduce((s, r) => s + r.aging.d90p, 0)),
+    }),
+    [filtered],
+  );
 
-  useEffect(
-    () =>
-      registerExportProvider('receivables', () => ({
-        filename: 'receivables',
-        headers: ['Customer', 'Phone', 'Outstanding', 'Credit limit', 'Limit used %', 'Open bills', 'Oldest open bill'],
-        rows: listed.map((r) => [
+  useEffect(() => {
+    return registerExportProvider('receivables', () => {
+      if (view === 'aging') {
+        return {
+          filename: 'receivables-aging-schedule',
+          headers: ['Customer', 'Phone', '0-30 Days', '31-60 Days', '61-90 Days', '90+ Days', 'Total Outstanding'],
+          rows: filtered.map((r) => [
+            r.name,
+            r.phone,
+            r.aging.d0_30,
+            r.aging.d31_60,
+            r.aging.d61_90,
+            r.aging.d90p,
+            r.outstanding,
+          ]),
+        };
+      }
+      return {
+        filename: 'receivables-register',
+        headers: ['Customer', 'Phone', 'Credit Limit', 'Utilization %', 'Open Bills', 'Oldest Bill', 'Outstanding'],
+        rows: filtered.map((r) => [
           r.name,
           r.phone,
-          r.outstanding,
           r.creditLimit,
           r.usedPct ?? '',
           r.openBills,
           r.oldestBill ?? '',
+          r.outstanding,
         ]),
-      })),
-    [listed],
+      };
+    });
+  }, [filtered, view]);
+
+  const inspectRow = useMemo(
+    () => (inspectId !== null ? rows.find((r) => r.customerId === inspectId) ?? null : null),
+    [inspectId, rows],
   );
 
-  const open = openId === null ? null : rows.find((r) => r.customerId === openId) ?? null;
+  const handleCollectPayment = () => {
+    if (!inspectRow) return;
+    const amt = Number(payAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      push('Enter a positive payment amount.');
+      return;
+    }
+    const tx = addCreditTransaction({
+      customerId: inspectRow.customerId,
+      type: 'Payment Received',
+      amount: round(amt),
+      description: payNote.trim() || 'Payment received via Receivables',
+      staffName: session?.name ?? 'Manager',
+    });
+    if (!tx) {
+      push('Could not record payment.');
+      return;
+    }
+    logActivity(
+      'Receivable Collected',
+      `Collected ${formatMoney(amt)} from ${inspectRow.name}`,
+      { module: 'finance', severity: 'success' },
+    );
+    push(`Collected ${formatMoney(amt)} from ${inspectRow.name}`);
+    setPayAmount('');
+    setPayNote('');
+  };
 
-  const kpis = [
-    {
-      label: 'Total receivable',
-      value: money(totals.outstanding),
-      delta: '',
-      positive: totals.outstanding > 0,
-      hint: `${totals.owing} of ${rows.length} customers owing`,
-      icon: Scale,
-    },
-    {
-      label: 'Over credit limit',
-      value: String(totals.overLimit),
-      delta: '',
-      positive: totals.overLimit === 0,
-      hint: 'owed past the ceiling set on the customer',
-      icon: AlertTriangle,
-    },
-    {
-      label: 'Collected in period',
-      value: money(totals.collected),
-      delta: '',
-      positive: true,
-      hint: 'payments received against account bills',
-      icon: HandCoins,
-    },
-    {
-      label: 'Open invoices',
-      value: String(rows.reduce((t, r) => t + r.openBills, 0)),
-      delta: '',
-      positive: true,
-      hint: 'bills with a balance still owed',
-      icon: Eye,
-    },
-  ];
+  const handleExportCustomerStatement = () => {
+    if (!inspectRow) return;
+    downloadCsv(
+      `ar-statement-${inspectRow.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      ['Date', 'Invoice / Ref', 'Status', 'Amount', 'Balance'],
+      inspectRow.lines.map((l) => [dayOf(l.date), l.invoice ?? 'Payment', l.status, l.amount, l.balance]),
+    );
+    push(`Exported AR statement for ${inspectRow.name}`, 'success');
+  };
+
+  const handleCopyReminder = () => {
+    if (!inspectRow) return;
+    const msg = `Hello ${inspectRow.name}, this is a friendly reminder regarding your outstanding account balance of ${formatMoney(inspectRow.outstanding)} (${inspectRow.openBills} open invoice${inspectRow.openBills === 1 ? '' : 's'}). Please settle at your earliest convenience. Thank you!`;
+    navigator.clipboard?.writeText(msg).then(
+      () => push('Payment reminder copied to clipboard', 'success'),
+      () => push('Could not access clipboard', 'error'),
+    );
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4">
-      <div className="grid w-full shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {kpis.map((c) => (
-          <FinanceMetric key={c.label} {...c} />
-        ))}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Total Receivables"
+          value={formatMoney(kpis.totalOwing)}
+          delta=""
+          positive={kpis.totalOwing === 0}
+          hint={`${kpis.owingCount} customer${kpis.owingCount === 1 ? '' : 's'} with open balance`}
+          icon={Wallet}
+        />
+        <StatCard
+          label="Open Invoices"
+          value={String(kpis.openBills)}
+          delta=""
+          positive={kpis.openBills === 0}
+          hint="Unsettled customer credit bills"
+          icon={ReceiptText}
+        />
+        <StatCard
+          label="Over Credit Limit"
+          value={String(kpis.overLimit)}
+          delta=""
+          positive={kpis.overLimit === 0}
+          hint="Accounts exceeding agreed limit"
+          icon={AlertTriangle}
+        />
+        <StatCard
+          label="Credit Accounts"
+          value={String(rows.length)}
+          delta=""
+          positive
+          hint="Tracked in customer ledger"
+          icon={Scale}
+        />
       </div>
 
-      <FinanceToolbar>
-        <SearchInput
-          value={query}
-          onChange={setQuery}
-          placeholder="Search customer or phone…"
-          className="min-w-[200px] flex-1 [&_svg]:text-muted-foreground"
-          inputClassName="w-full rounded-lg border border-border bg-background py-2.5 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15"
-        />
-        <FilterSelect
-          label="Scope"
-          hideLabel
-          value={scope}
-          onChange={setScope}
-          selectClassName="w-52 shrink-0 [&>button]:border-border [&>button]:bg-background [&>button]:text-foreground [&>button]:focus:border-indigo-500 [&>button]:focus:ring-2 [&>button]:focus:ring-indigo-500/15 [&_svg]:text-muted-foreground [&>div]:border-border [&>div]:bg-card [&>div_button]:text-foreground [&>div_button]:hover:bg-muted"
-          options={[
-            { value: 'owing', label: 'Owing only' },
-            { value: 'bills', label: 'With open invoices' },
-            { value: 'over', label: 'Over credit limit' },
-            { value: 'all', label: 'All customers' },
-          ]}
-        />
-      </FinanceToolbar>
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search customer name or phone..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
-        <FinancePanel
-          title="Customer balances"
-          action={<span className="text-[10px] font-semibold tabular-nums text-muted-foreground">{listed.length} of {rows.length} shown</span>}
-          className="min-h-0 flex-1"
-          bodyClassName="overflow-hidden"
-        >
-          <FinanceTable
-            columns={[
-              { label: 'Customer', width: COL_W[0], align: 'left' },
-              { label: 'Outstanding', width: COL_W[1], align: 'right' },
-              { label: 'Credit limit', width: COL_W[2], align: 'right' },
-              { label: 'Limit used', width: COL_W[3], align: 'right' },
-              { label: 'Open bills', width: COL_W[4], align: 'right' },
-              { label: 'Oldest bill', width: COL_W[5], align: 'right' },
-              { label: 'Phone', width: COL_W[6], align: 'left' },
-              { label: <ActionHeaderLabel label="View" />, width: COL_W[7], align: 'right', srLabel: 'Actions' },
-            ]}
-            caption="Customer receivable balances and credit-limit usage"
-            ariaLabel="Customer receivable balances"
-            empty={listed.length === 0}
-            className="h-full"
-          >
-            <tbody>
-                {listed.length === 0 ? (
-                  <tr>
-                    <td colSpan={COL_W.length} className="align-middle">
-                      <FinanceEmptyState
-                        icon={isFiltered ? SearchX : Wallet}
-                        title={isFiltered ? 'No customer matches your filters' : 'No customer owes the till'}
-                        description={
-                          isFiltered
-                            ? 'Try another customer or phone number, or clear the filters to see settled accounts.'
-                            : 'A bill taken on account at the counter lands here the moment it is held against the customer.'
-                        }
-                        action={isFiltered ? <button type="button" onClick={() => { setQuery(''); setScope('owing'); }} className="rounded-lg bg-foreground px-4 py-2 text-xs font-semibold text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2">Clear filters</button> : undefined}
-                      />
-                    </td>
-                  </tr>
-                ) : (
-                  listed.map((r) => {
-                    const over = r.creditLimit > 0 && r.outstanding > r.creditLimit;
-                    return (
-                      <tr
-                        key={r.customerId}
-                        className={`${FINANCE_TABLE_ROW} ${openId === r.customerId ? 'bg-muted' : 'even:bg-muted/30'}`}
-                      >
-                        <td className={`${FINANCE_TABLE_CELL} text-left`}>
-                          <p className="truncate font-medium text-foreground" title={r.name}>
-                            {r.name}
-                          </p>
-                          <p className="truncate text-[10px] leading-tight tabular-nums text-muted-foreground">#{r.customerId}</p>
-                        </td>
-                        <td className={`${FINANCE_TABLE_CELL} text-right font-semibold tabular-nums ${over ? 'text-red-600 dark:text-red-400' : r.outstanding > 0 ? 'text-foreground' : 'text-muted-foreground'}`}>
-                          {money(r.outstanding)}
-                        </td>
-                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums ${r.creditLimit > 0 ? 'text-foreground' : 'text-muted-foreground'}`}>
-                          {r.creditLimit > 0 ? money(r.creditLimit) : 'no ceiling'}
-                        </td>
-                        <td className={`${FINANCE_TABLE_CELL} text-right`}>
-                          {r.usedPct === null ? (
-                            <span className="text-muted-foreground">—</span>
-                          ) : (
-                            <div className="flex items-center justify-end gap-2">
-                              <span className={`w-9 text-right text-[11px] font-semibold tabular-nums ${over ? 'text-red-600 dark:text-red-400' : 'text-foreground'}`}>
-                                {r.usedPct}%
-                              </span>
-                              <FinanceMeter value={r.usedPct} tone={over ? 'red' : 'indigo'} className="w-12" />
-                            </div>
-                          )}
-                        </td>
-                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums ${r.openBills ? 'text-foreground' : 'text-muted-foreground'}`}>
-                          {r.openBills || '—'}
-                        </td>
-                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-muted-foreground`}>
-                          {r.oldestBill ? dayShort(r.oldestBill) : '—'}
-                        </td>
-                        <td className={`${FINANCE_TABLE_CELL} text-left text-muted-foreground`}>{r.phone || '—'}</td>
-                        <td className="px-1 py-2.5 align-middle">
-                          <ActionCell alwaysVisible>
-                            <ActionIconBtn
-                              label={`${openId === r.customerId ? 'Hide' : 'Show'} the credit ledger for ${r.name}`}
-                              aria-expanded={openId === r.customerId}
-                              aria-controls={`receivables-ledger-${r.customerId}`}
-                              className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                              onClick={() => setOpenId(openId === r.customerId ? null : r.customerId)}
-                            >
-                              <Eye />
-                            </ActionIconBtn>
-                          </ActionCell>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-            </tbody>
-          </FinanceTable>
-        </FinancePanel>
-
-        {open && (
-          <FinancePanel id={`receivables-ledger-${open.customerId}`} title={`Credit ledger — ${open.name}`} className="max-h-[45%] shrink-0" bodyClassName="overflow-hidden">
-            <FinanceTable
-              columns={[
-                { label: 'Date', width: LINE_W[0], align: 'left' },
-                { label: 'Invoice', width: LINE_W[1], align: 'left' },
-                { label: 'Status', width: LINE_W[2], align: 'left' },
-                { label: 'Amount', width: LINE_W[3], align: 'right' },
-                { label: 'Balance', width: LINE_W[4], align: 'right' },
-                { label: 'Description', width: LINE_W[5], align: 'left' },
-                { label: 'Kind', width: LINE_W[6], align: 'left' },
-              ]}
-              caption={`Credit ledger for ${open.name}`}
-              ariaLabel={`Credit ledger for ${open.name}`}
-              empty={open.lines.length === 0}
-              className="max-h-[360px]"
+        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
             >
-              <tbody>
-                  {open.lines.length === 0 ? (
+              <span>{view === 'aging' ? 'AR Aging Schedule' : 'Customer Summary'}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-gray-400 transition-transform ${viewOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {(
+              [
+                { key: 'summary', label: 'Customer Summary' },
+                { key: 'aging', label: 'AR Aging Schedule' },
+              ] as const
+            ).map((v) => (
+              <button
+                key={v.key}
+                type="button"
+                onClick={() => {
+                  setView(v.key);
+                  setViewOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  view === v.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {v.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        <Popover open={scopeOpen} onOpenChange={setScopeOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{SCOPE_OPTIONS.find((s) => s.key === scope)?.label}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-gray-400 transition-transform ${scopeOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {SCOPE_OPTIONS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => {
+                  setScope(s.key);
+                  setScopeOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  scope === s.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        {view === 'aging' ? (
+          <>
+            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+              <table
+                data-erp-table="true"
+                className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+                style={{ tableLayout: 'fixed', minWidth: AGING_TABLE_MIN_W }}
+              >
+                <ColGroup widths={AGING_COL_WIDTHS} />
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Customer</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">0–30 Days</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">31–60 Days</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">61–90 Days</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">90+ Days</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Outstanding</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filtered.length === 0 ? (
                     <tr>
-                      <td colSpan={LINE_W.length} className="align-middle">
-                        <FinanceEmptyState
-                          icon={ReceiptText}
-                          title="No credit activity on this account"
-                          description="Nothing was ever billed out to this customer on account."
-                        />
+                      <td colSpan={AGING_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                        <EmptyPanel row title="No customer receivables match your filters" />
                       </td>
                     </tr>
                   ) : (
-                    open.lines.map((l) => (
-                      <tr key={l.key} className={`${FINANCE_TABLE_ROW} even:bg-muted/30`}>
-                        <td className={`${FINANCE_TABLE_CELL} whitespace-nowrap text-left tabular-nums text-foreground`}>
-                          {dayShort(dayOf(l.date))}
+                    filtered.map((r) => (
+                      <tr key={r.customerId} className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 align-middle">
+                          <p className="truncate font-semibold text-gray-900">{r.name}</p>
+                          <p className="mt-0.5 text-[10px] leading-tight text-gray-400">{r.phone || '—'}</p>
                         </td>
-                        <td className={`${FINANCE_TABLE_CELL} text-left text-[11px] tabular-nums text-muted-foreground`}>
-                          {l.invoice ?? '—'}
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                          {r.aging.d0_30 > 0 ? formatMoney(r.aging.d0_30) : '—'}
                         </td>
-                        <td className={FINANCE_TABLE_CELL}>
-                          <Badge className={STATUS_BADGE[l.status] ?? 'bg-muted text-muted-foreground'}>{l.status}</Badge>
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-amber-700">
+                          {r.aging.d31_60 > 0 ? formatMoney(r.aging.d31_60) : '—'}
                         </td>
-                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums text-foreground`}>{money(l.amount)}</td>
-                        <td className={`${FINANCE_TABLE_CELL} text-right tabular-nums ${l.balance > 0 ? 'text-foreground' : 'text-muted-foreground'}`}>
-                          {money(l.balance)}
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-red-600">
+                          {r.aging.d61_90 > 0 ? formatMoney(r.aging.d61_90) : '—'}
                         </td>
-                        <td className={`${FINANCE_TABLE_CELL} text-left`}>
-                          <span className="block truncate text-foreground" title={l.description ?? ''}>
-                            {l.description ?? '—'}
-                          </span>
+                        <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-red-600">
+                          {r.aging.d90p > 0 ? formatMoney(r.aging.d90p) : '—'}
                         </td>
-                        <td className={`${FINANCE_TABLE_CELL} text-left text-[11px] text-muted-foreground`}>
-                          {l.invoice ? 'Invoice' : 'Movement'}
+                        <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                          {formatMoney(r.outstanding)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInspectId(r.customerId);
+                              setPayAmount(r.outstanding > 0 ? String(r.outstanding) : '');
+                              setPayNote('');
+                            }}
+                            title="View customer ledger"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
+                          >
+                            <img src="/link.png" alt="Inspect" className="h-4 w-4 object-contain" />
+                          </button>
                         </td>
                       </tr>
                     ))
                   )}
-              </tbody>
-            </FinanceTable>
-          </FinancePanel>
+                </tbody>
+              </table>
+            </div>
+            {filtered.length > 0 && (
+              <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+                <table
+                  data-erp-table="true"
+                  className="w-full border-collapse text-[12px]"
+                  style={{ tableLayout: 'fixed', minWidth: AGING_TABLE_MIN_W }}
+                >
+                  <ColGroup widths={AGING_COL_WIDTHS} />
+                  <tfoot className="font-semibold">
+                    <tr className="tabular-nums">
+                      <td className="text-gray-900">Total ({filtered.length})</td>
+                      <td className="text-gray-700">{formatMoney(filteredTotals.d0_30)}</td>
+                      <td className="text-amber-700">{formatMoney(filteredTotals.d31_60)}</td>
+                      <td className="text-red-600">{formatMoney(filteredTotals.d61_90)}</td>
+                      <td className="text-red-600">{formatMoney(filteredTotals.d90p)}</td>
+                      <td className="text-gray-900">{formatMoney(filteredTotals.outstanding)}</td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </>
+        ) : (
+        <>
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Customer</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Credit Limit</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Utilization</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Open Bills</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Oldest Bill</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Outstanding</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No customer receivables match your filters" />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((r) => {
+                  const isOver = r.creditLimit > 0 && r.outstanding > r.creditLimit;
+                  const statusLabel = isOver ? 'Over Limit' : r.outstanding > 0 ? 'Owing' : 'Clear';
+                  const statusTone = isOver
+                    ? 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/15'
+                    : r.outstanding > 0
+                    ? 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20'
+                    : 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15';
+                  return (
+                    <tr key={r.customerId} className="transition-colors hover:bg-gray-50">
+                      <td className="px-3 py-2.5 align-middle">
+                        <p className="truncate font-semibold text-gray-900" title={r.name}>
+                          {r.name}
+                        </p>
+                        <p className="mt-0.5 text-[10px] leading-tight text-gray-400">{r.phone || '—'}</p>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                        {r.creditLimit > 0 ? formatMoney(r.creditLimit) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        {r.usedPct !== null ? (
+                          <div className="flex items-center gap-2">
+                            <div className="h-1.5 w-16 overflow-hidden rounded-full bg-gray-100">
+                              <div
+                                className={`h-full rounded-full ${isOver ? 'bg-red-600' : 'bg-black'}`}
+                                style={{ width: `${Math.min(100, Math.max(r.usedPct > 0 ? 4 : 0, r.usedPct))}%` }}
+                              />
+                            </div>
+                            <span className="text-[11px] tabular-nums text-gray-500">{r.usedPct}%</span>
+                          </div>
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                        {r.openBills || '—'}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-600">
+                        {r.oldestBill ? dayShort(r.oldestBill) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                        {formatMoney(r.outstanding)}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span
+                          className={`inline-flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${statusTone}`}
+                        >
+                          {statusLabel}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-middle">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspectId(r.customerId);
+                            setPayAmount(r.outstanding > 0 ? String(r.outstanding) : '');
+                            setPayNote('');
+                          }}
+                          aria-label={`Inspect ledger for ${r.name}`}
+                          title="View customer ledger"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
+                        >
+                          <img src="/link.png" alt="Inspect" className="h-4 w-4 object-contain" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {filtered.length > 0 && (
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="text-gray-900">Total ({filtered.length})</td>
+                  <td className="text-gray-700">{formatMoney(filteredTotals.limit)}</td>
+                  <td />
+                  <td className="text-gray-700">{filteredTotals.openBills || '—'}</td>
+                  <td />
+                  <td className="text-gray-900">{formatMoney(filteredTotals.outstanding)}</td>
+                  <td />
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+        </>
         )}
       </div>
+
+      {/* Customer Receivables Statement Modal */}
+      {inspectRow && (
+        <Modal
+          open={!!inspectRow}
+          onClose={() => setInspectId(null)}
+          title={`Customer Statement · ${inspectRow.name}`}
+          subtitle={`${inspectRow.phone || 'No phone'} · ${inspectRow.lines.length} ledger lines`}
+          maxWidth="max-w-3xl"
+          footer={
+            <>
+              {inspectRow.outstanding > 0 && (
+                <Button variant="secondary" onClick={handleCopyReminder}>
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy Reminder
+                </Button>
+              )}
+              <Button variant="secondary" onClick={handleExportCustomerStatement}>
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </Button>
+              <Button variant="secondary" onClick={() => setInspectId(null)}>
+                Close
+              </Button>
+              <Button
+                onClick={() => {
+                  setInspectId(null);
+                  goToTab('credit-ledger');
+                }}
+              >
+                <ArrowUpRight className="h-3.5 w-3.5" />
+                Open Credit Ledger
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Outstanding</p>
+                <p className="mt-1 text-base font-bold tabular-nums text-gray-900">
+                  {formatMoney(inspectRow.outstanding)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Credit Limit</p>
+                <p className="mt-1 text-base font-bold tabular-nums text-gray-900">
+                  {inspectRow.creditLimit > 0 ? formatMoney(inspectRow.creditLimit) : 'Unlimited'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Open Bills</p>
+                <p className="mt-1 text-base font-bold tabular-nums text-gray-900">{inspectRow.openBills}</p>
+              </div>
+            </div>
+
+            {inspectRow.outstanding > 0 && (
+              <div className="space-y-2 rounded-lg border border-gray-200 bg-gray-50/60 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Quick Collect Presets</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPayAmount(String(inspectRow.outstanding))}
+                      className="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-100"
+                    >
+                      Full Balance ({formatMoney(inspectRow.outstanding)})
+                    </button>
+                    {inspectRow.oldestBillBalance > 0 && inspectRow.oldestBillBalance < inspectRow.outstanding && (
+                      <button
+                        type="button"
+                        onClick={() => setPayAmount(String(inspectRow.oldestBillBalance))}
+                        className="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-100"
+                      >
+                        Oldest Bill ({formatMoney(inspectRow.oldestBillBalance)})
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-end gap-2.5">
+                <div className="w-36">
+                  <FieldLabel>Collect Amount</FieldLabel>
+                  <Input
+                    type="number"
+                    min="1"
+                    value={payAmount}
+                    onChange={(e) => setPayAmount(e.target.value)}
+                    placeholder="0"
+                  />
+                </div>
+                <div className="min-w-[160px] flex-1">
+                  <FieldLabel>Reference / Note</FieldLabel>
+                  <Input
+                    value={payNote}
+                    onChange={(e) => setPayNote(e.target.value)}
+                    placeholder="e.g. Cash settlement"
+                  />
+                </div>
+                <Button onClick={handleCollectPayment}>Record Payment</Button>
+                </div>
+              </div>
+            )}
+
+            {inspectRow.lines.length === 0 ? (
+              <div className="rounded-lg border border-gray-200 py-8 text-center text-xs text-gray-400">
+                No credit transactions recorded for this customer.
+              </div>
+            ) : (
+              <div className="inv-no-scrollbar max-h-72 overflow-auto rounded-lg border border-gray-200">
+                <table role="grid" className="w-full border-collapse text-[12px]">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[11px] text-white/90">
+                      <th className="px-3 py-2.5 text-left font-normal">Date</th>
+                      <th className="px-3 py-2.5 text-left font-normal">Invoice / Ref</th>
+                      <th className="px-3 py-2.5 text-left font-normal">Status</th>
+                      <th className="px-3 py-2.5 text-left font-normal">Amount</th>
+                      <th className="px-3 py-2.5 text-right font-normal">Balance</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {inspectRow.lines.map((l) => (
+                      <tr key={l.key} className="hover:bg-gray-50/70">
+                        <td className="whitespace-nowrap px-3 py-2 text-gray-700">{dayShort(dayOf(l.date))}</td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-gray-700">{l.invoice ?? 'Payment'}</td>
+                        <td className="px-3 py-2 text-gray-600">{l.status}</td>
+                        <td className="px-3 py-2 tabular-nums text-gray-900">{formatMoney(l.amount)}</td>
+                        <td className="px-3 py-2 text-right font-semibold tabular-nums text-gray-900">
+                          {formatMoney(l.balance)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

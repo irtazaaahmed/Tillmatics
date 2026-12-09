@@ -1,5 +1,7 @@
 'use client';
 
+import ThemeToggle from '@/components/admin/theme-toggle';
+
 import React, { useState, useRef, useEffect } from 'react';
 import Image from 'next/image';
 import dynamic from 'next/dynamic';
@@ -12,6 +14,7 @@ import type { RoleKey, StaffMember } from '@/components/staff/staff-data';
 import { getStaffSnapshot } from '@/lib/staff-store';
 import { signIn, signOut } from '@/lib/session-store';
 import { clearTillDraft } from '@/types/unifiedOrderState';
+import { verifyPin } from '@/lib/pin-security';
 
 type TerminalRole = 'cashier' | 'manager' | 'admin';
 
@@ -32,7 +35,7 @@ const ROLE_FOR_TERMINAL: Record<TerminalRole, RoleKey> = {
 function findStaffFor(role: TerminalRole, pin: string): StaffMember | undefined {
   const wanted = ROLE_FOR_TERMINAL[role];
   return getStaffSnapshot().find(
-    (s) => s.role === wanted && s.status !== 'inactive' && (s.pin ?? '') === pin,
+    (s) => s.role === wanted && s.status !== 'inactive' && verifyPin(pin, s.pin),
   );
 }
 
@@ -251,7 +254,10 @@ export default function POSLogin() {
 
   return (
     <main className="flex items-center justify-center min-h-svh bg-gray-50 py-6 dark:bg-background">
-      <div className="flex flex-col items-center gap-7">
+      <div className="absolute right-4 top-4">
+        <ThemeToggle />
+      </div>
+      <div className="flex flex-col items-center gap-[1.875rem]">
         {/* Storefront Awning */}
         <Image
           src="/awning.png"
@@ -259,34 +265,34 @@ export default function POSLogin() {
           width={799}
           height={209}
           priority
-          className="w-[600px] max-w-[85vw] h-auto -mt-4 drop-shadow-[0_14px_12px_rgba(0,0,0,0.3)]"
+          className="w-[630px] max-w-[85vw] h-auto -mt-4 drop-shadow-[0_14px_12px_rgba(0,0,0,0.3)]"
         />
 
         {/* Logo Section */}
         <div className="flex flex-col items-center gap-1 -mt-4">
-          <h1 className="text-2xl font-bold text-black mt-4">{brand.name}</h1>
-          <p className="text-base text-gray-500 mt-1">&quot;{brand.tagline}&quot;</p>
+          <h1 className="text-[1.6rem] font-bold text-black mt-4">{brand.name}</h1>
+          <p className="text-[1.0625rem] text-gray-500 mt-1">&quot;{brand.tagline}&quot;</p>
         </div>
 
         {/* Role Selection */}
-        <div className="flex gap-[22px]">
+        <div className="flex gap-[24px]">
             {/* Cashier */}
             <div className="flex flex-col items-center gap-3">
               <Image
                 src="/icons/role-cashier.png"
                 alt="Cashier"
-                width={48}
-                height={48}
+                width={51}
+                height={51}
               />
               <button
                 onClick={() => setSelectedRole('cashier')}
-                className={`flex items-center justify-center w-44 py-3 px-2 rounded-[8px] transition-all ${
+                className={`flex items-center justify-center w-[11.5rem] py-[0.8125rem] px-2 rounded-[8px] transition-all ${
                   selectedRole === 'cashier'
                     ? 'bg-black text-white'
                     : 'border border-gray-300 bg-white text-black hover:border-gray-400'
                 }`}
               >
-                <span className="text-base font-semibold">Cashier</span>
+                <span className="text-[1.0625rem] font-semibold">Cashier</span>
               </button>
             </div>
 
@@ -295,18 +301,18 @@ export default function POSLogin() {
               <Image
                 src="/icons/role-manager.png"
                 alt="Manager"
-                width={48}
-                height={48}
+                width={51}
+                height={51}
               />
               <button
                 onClick={() => setSelectedRole('manager')}
-                className={`flex items-center justify-center w-44 py-3 px-2 rounded-[8px] transition-all ${
+                className={`flex items-center justify-center w-[11.5rem] py-[0.8125rem] px-2 rounded-[8px] transition-all ${
                   selectedRole === 'manager'
                     ? 'bg-black text-white'
                     : 'border border-gray-300 bg-white text-black hover:border-gray-400'
                 }`}
               >
-                <span className="text-base font-semibold">Manager</span>
+                <span className="text-[1.0625rem] font-semibold">Manager</span>
               </button>
             </div>
 
@@ -315,25 +321,25 @@ export default function POSLogin() {
               <Image
                 src="/icons/role-admin.png"
                 alt="Admin"
-                width={48}
-                height={48}
+                width={51}
+                height={51}
               />
               <button
                 onClick={() => setSelectedRole('admin')}
-                className={`flex items-center justify-center w-44 py-3 px-2 rounded-[8px] transition-all ${
+                className={`flex items-center justify-center w-[11.5rem] py-[0.8125rem] px-2 rounded-[8px] transition-all ${
                   selectedRole === 'admin'
                     ? 'bg-black text-white'
                     : 'border border-gray-300 bg-white text-black hover:border-gray-400'
                 }`}
               >
-                <span className="text-base font-semibold">Admin</span>
+                <span className="text-[1.0625rem] font-semibold">Admin</span>
               </button>
             </div>
           </div>
 
         {/* PIN Input */}
-        <div className="flex flex-col items-center gap-3 w-full max-w-md">
-          <div className="flex gap-3">
+        <div className="flex flex-col items-center gap-3 w-full max-w-lg">
+          <div className="flex gap-[0.8125rem]">
             {[0, 1, 2, 3, 4, 5].map((index) => (
               <input
                 key={index}
@@ -346,7 +352,7 @@ export default function POSLogin() {
                 onChange={(e) => handlePinChange(index, e.target.value)}
                 onKeyDown={(e) => handleKeyDown(index, e)}
                 disabled={isLoading || isLocked || !isOnline}
-                className={`w-14 h-14 border rounded-[8px] text-center text-2xl font-black bg-white focus:outline-none focus:ring-1 transition-all ${
+                className={`w-[3.75rem] h-[3.75rem] border rounded-[8px] text-center text-[1.6875rem] font-black bg-white focus:outline-none focus:ring-1 transition-all ${
                   error
                     ? 'border-red-500 focus:border-red-600 focus:ring-red-300'
                     : 'border-gray-300 focus:border-gray-400 focus:ring-gray-300'
@@ -356,15 +362,15 @@ export default function POSLogin() {
           </div>
 
           {/* Error Message */}
-          {error && <p className="text-red-500 text-xs font-medium">{error}</p>}
+          {error && <p className="text-red-500 text-[0.8125rem] font-medium">{error}</p>}
         </div>
 
         {/* Login Button and Actions */}
-        <div className="flex flex-col gap-3 items-center w-full max-w-md">
+        <div className="flex flex-col gap-3 items-center w-full max-w-lg">
           <button
             onClick={handleLogin}
             disabled={!selectedRole || pin.length !== 6 || isLoading || isLocked || !isOnline}
-            className={`px-20 py-3 text-white text-base font-semibold rounded-[8px] transition-all ${
+            className={`px-[5.5rem] py-[0.8125rem] text-white text-[1.0625rem] font-semibold rounded-[8px] transition-all ${
               isLoading
                 ? 'bg-gray-600 cursor-wait'
                 : !isOnline || isLocked
@@ -381,14 +387,14 @@ export default function POSLogin() {
           {(errorType === 'no_internet' || errorType === 'timeout' || errorType === 'device_offline') && (
             <button
               onClick={handleRetry}
-              className="w-full px-6 py-2 border border-gray-300 text-gray-700 text-sm font-medium rounded-md hover:bg-gray-50 transition-colors"
+              className="w-full px-6 py-[0.5625rem] border border-gray-300 text-gray-700 text-[0.9375rem] font-medium rounded-md hover:bg-gray-50 transition-colors"
             >
               Clear & Retry
             </button>
           )}
 
           {/* Powered by */}
-          <p className="text-gray-600 text-sm mt-4 text-center">
+          <p className="text-gray-600 text-[0.9375rem] mt-4 text-center">
             Powered by <span className="text-black font-semibold">dev2desk</span>
           </p>
         </div>

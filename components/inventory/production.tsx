@@ -1,34 +1,22 @@
 'use client';
 
-// Production & Prep Inventory.
+// Production & Prep Inventory — rebuilt cleanly from scratch.
 //
-// Convert raw ingredients into prepared inventory (e.g. Raw Chicken ->
-// Marinated Chicken, Flour + Oil -> Pizza Dough). A production run picks a
-// preparation recipe, scales it to a target output quantity, previews the FIFO
-// ingredient requirement + cost, and — on confirm — consumes the raw inputs
-// FIFO (PRODUCTION_OUT) and creates a new output batch on the prepared item
-// (PRODUCTION_IN) through the shared store. Impossible runs (more than is on
-// hand) are blocked with a clear warning. Every run is fully traceable: the
-// exact lots consumed, the input cost, the yield %, the cost per output unit,
-// and the source production batch are all recorded. Reads/writes only the
-// shared store.
+// Converts raw ingredients into prepared inventory (e.g. Raw Chicken -> Marinated Chicken)
+// via FIFO drawdown (PRODUCTION_OUT) and creates a costed output batch (PRODUCTION_IN).
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Factory,
-  Plus,
-  Search,
-  ChefHat,
-  Package,
-  ArrowRight,
   AlertTriangle,
-  Layers,
-  Coins,
-  Percent,
+  ArrowRight,
   Boxes,
-  Info,
+  ChefHat,
+  ChevronDown,
+  Coins,
+  Factory,
+  Percent,
+  Search,
 } from 'lucide-react';
-
 import {
   useProductionBatches,
   useProductionRecipes,
@@ -38,28 +26,42 @@ import {
   createProductionBatch,
   type ProductionBatch,
 } from '@/lib/inventory-store';
+import { registerExportProvider } from '@/lib/csv-export';
 import {
   Button,
   Card,
-  SummaryCard,
-  Badge,
-  Input,
-  Textarea,
-  Select,
-  Modal,
   EmptyPanel,
   FieldLabel,
-  useToast,
+  Input,
+  Modal,
+  goToInventoryTab,
   money,
   moneyExact,
+  useToast,
 } from '@/components/inventory/inventory-ui';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 /* --------------------------------- Helpers -------------------------------- */
 
-const STATUS_BADGE: Record<string, string> = {
-  Completed: 'bg-emerald-100 text-emerald-700',
-  Cancelled: 'bg-gray-100 text-gray-400',
-};
+const STATUS_OPTIONS = [
+  { key: 'all', label: 'All Statuses' },
+  { key: 'Completed', label: 'Completed' },
+  { key: 'Cancelled', label: 'Cancelled' },
+];
+
+const PROD_COL_WIDTHS = [145, 200, 95, 95, 95, 115, 115, 110, 75];
+const PROD_TABLE_MIN_W = PROD_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function ProductionColGroup() {
+  return (
+    <colgroup>
+      {PROD_COL_WIDTHS.map((w, i) => (
+        <col key={i} style={{ width: w }} />
+      ))}
+    </colgroup>
+  );
+}
 
 function fmtDate(iso: string | null): string {
   if (!iso) return '—';
@@ -74,21 +76,53 @@ function yieldTone(pct: number): string {
   return 'bg-red-100 text-red-700';
 }
 
-/* -------------------------------- Component ------------------------------- */
+/* ---------------------------------- Root ---------------------------------- */
 
 export default function Production() {
   const batches = useProductionBatches();
   const recipes = useProductionRecipes();
+  const { push } = useToast();
 
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
   const [recipeFilter, setRecipeFilter] = useState<string>('all');
+  const [recipeOpen, setRecipeOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusOpen, setStatusOpen] = useState(false);
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    const onNew = () => setCreating(true);
+    window.addEventListener('pos:new-production', onNew as EventListener);
+    return () => window.removeEventListener('pos:new-production', onNew as EventListener);
+  }, []);
 
   const open = batches.find((b) => b.id === openId) ?? null;
 
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return batches.filter((b) => {
+      if (recipeFilter !== 'all' && String(b.recipeId) !== recipeFilter) return false;
+      if (statusFilter !== 'all' && b.status !== statusFilter) return false;
+      if (q) {
+        const hay = [
+          b.batchNumber,
+          b.outputItemName,
+          b.createdBy,
+          b.approvedBy,
+          b.notes,
+          ...b.lines.map((l) => l.itemName),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [batches, recipeFilter, statusFilter, search]);
+
   const stats = useMemo(() => {
-    const completed = batches.filter((b) => b.status === 'Completed');
+    const completed = filtered.filter((b) => b.status === 'Completed');
     const outputValue = completed.reduce((s, b) => s + b.inputCost, 0);
     const totalOutput = completed.reduce((s, b) => s + b.actualQty, 0);
     const avgYield = completed.length
@@ -100,174 +134,280 @@ export default function Production() {
       totalOutput: +totalOutput.toFixed(2),
       avgYield,
     };
-  }, [batches]);
+  }, [filtered]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return batches.filter((b) => {
-      if (recipeFilter !== 'all' && String(b.recipeId) !== recipeFilter) return false;
-      if (q) {
-        const hay = [
+  useEffect(
+    () =>
+      registerExportProvider('production', () => ({
+        filename: 'production-batches',
+        headers: ['Batch No', 'Output Item', 'Planned', 'Actual', 'Unit', 'Yield %', 'Input Cost', 'Cost/Unit', 'Produced By', 'Date'],
+        rows: filtered.map((b) => [
           b.batchNumber,
           b.outputItemName,
+          b.plannedQty,
+          b.actualQty,
+          b.unit,
+          b.yieldPct,
+          b.inputCost,
+          b.costPerOutputUnit,
           b.createdBy,
-          b.approvedBy,
-          ...b.lines.map((l) => l.itemName),
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [batches, recipeFilter, search]);
+          fmtDate(b.createdAt),
+        ]),
+      })),
+    [filtered],
+  );
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="sticky top-0 z-20 -mb-4 flex flex-col gap-4 bg-gray-50 pb-4">
-      {/* SUMMARY */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <SummaryCard label="Production Runs" value={stats.runs} hint="completed batches" icon={Factory} />
-        <SummaryCard label="Output Produced" value={stats.totalOutput} hint="units of prepared stock" icon={Boxes} />
-        <SummaryCard label="Input Cost" value={money(stats.outputValue)} hint="raw stock consumed" icon={Coins} />
-        <SummaryCard
+    <div className="flex h-full min-h-0 flex-col gap-5">
+      {/* KPI Summary */}
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard
+          label="Production Runs"
+          value={String(stats.runs)}
+          delta=""
+          positive
+          hint="Completed batches"
+          icon={Factory}
+        />
+        <StatCard
+          label="Output Produced"
+          value={String(stats.totalOutput)}
+          delta=""
+          positive
+          hint="Units of prepared stock"
+          icon={Boxes}
+        />
+        <StatCard
+          label="Input Cost"
+          value={money(stats.outputValue)}
+          delta=""
+          positive
+          hint="Raw stock consumed"
+          icon={Coins}
+        />
+        <StatCard
           label="Avg Yield"
           value={`${stats.avgYield}%`}
-          hint="actual vs planned output"
-          danger={stats.runs > 0 && stats.avgYield < 85}
+          delta=""
+          positive={stats.runs === 0 || stats.avgYield >= 85}
+          hint="Actual vs planned output"
           icon={Percent}
         />
       </div>
 
-      {/* TOOLBAR */}
-      <Card className="p-3">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search batch no., output, ingredient, staff…"
-              className="pl-9"
-              aria-label="Search production batches"
-            />
-          </div>
-          <div className="flex items-center gap-2">
-            <Select
-              value={recipeFilter}
-              onChange={(e) => setRecipeFilter(e.target.value)}
-              aria-label="Filter by preparation"
-              className="w-48"
-            >
-              <option value="all">All Preparations</option>
-              {recipes.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
-                </option>
-              ))}
-            </Select>
-            <Button onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" />
-              New Production Batch
-            </Button>
-          </div>
+      {/* Search & Filters */}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search batch no., output, ingredient or staff..."
+            aria-label="Search production batches"
+            className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-[13px] text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
         </div>
-      </Card>
+
+        <Popover open={recipeOpen} onOpenChange={setRecipeOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Filter by preparation"
+              className="relative w-auto min-w-[10.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+            >
+              {recipeFilter === 'all'
+                ? 'All Preparations'
+                : (recipes.find((r) => String(r.id) === recipeFilter)?.name ?? 'All Preparations')}
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            align="start"
+            side="bottom"
+            sideOffset={4}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setRecipeFilter('all');
+                setRecipeOpen(false);
+              }}
+              className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                recipeFilter === 'all' ? 'font-semibold text-gray-900' : 'text-gray-700'
+              }`}
+            >
+              All Preparations
+            </button>
+            {recipes.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => {
+                  setRecipeFilter(String(r.id));
+                  setRecipeOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  recipeFilter === String(r.id) ? 'font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {r.name}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Filter by status"
+              className="relative w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+            >
+              {STATUS_OPTIONS.find((o) => o.key === statusFilter)?.label ?? 'All Statuses'}
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            align="end"
+            side="bottom"
+            sideOffset={4}
+          >
+            {STATUS_OPTIONS.map((o) => (
+              <button
+                key={o.key}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(o.key);
+                  setStatusOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  statusFilter === o.key ? 'font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {o.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
       </div>
 
-      {/* HISTORY */}
-      {filtered.length === 0 ? (
-        <EmptyPanel
-          icon={Factory}
-          title={batches.length === 0 ? 'No production batches yet' : 'No batches match your filters'}
-          hint={
-            batches.length === 0
-              ? 'Convert raw ingredients into prepared inventory. A completed run consumes raw stock FIFO and creates a costed output batch you can trace end to end.'
-              : 'Try clearing the search or preparation filter.'
-          }
-        />
-      ) : (
-        <Card className="overflow-hidden">
-          <div className="inv-no-scrollbar overflow-x-auto">
-            <table className="w-full min-w-[980px] table-fixed border-collapse text-left">
-              <colgroup>
-                {[140, 180, 90, 90, 80, 110, 110, 110, 70].map((w, i) => (
-                  <col key={i} style={{ width: w }} />
-                ))}
-              </colgroup>
-              <thead>
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[13px] text-white/90 shadow-sm">
-                  <th className="text-[11px] px-3 py-3 font-normal">Batch</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Output</th>
-                  <th className="text-[11px] px-3 py-3 text-right font-normal">Planned</th>
-                  <th className="text-[11px] px-3 py-3 text-right font-normal">Actual</th>
-                  <th className="text-[11px] px-3 py-3 text-center font-normal">Yield</th>
-                  <th className="text-[11px] px-3 py-3 text-right font-normal">Input Cost</th>
-                  <th className="text-[11px] px-3 py-3 text-right font-normal">Cost / Unit</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Produced</th>
-                  <th className="text-[11px] font-normal px-3 py-3" />
-                </tr>
-              </thead>
+      {/* Fixed-height ERP Table */}
+      <Card className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg">
+        <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-hidden">
+          <table
+            data-erp-table="true"
+            className="w-full table-fixed border-collapse text-[12px]"
+            style={{ minWidth: PROD_TABLE_MIN_W }}
+          >
+            <ProductionColGroup />
+            <thead>
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[12px] font-normal text-white/90 shadow-sm">
+                <th className="px-3 py-3 text-[11px] font-normal">Batch</th>
+                <th className="px-3 py-3 text-[11px] font-normal">Output</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Planned</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Actual</th>
+                <th className="px-3 py-3 text-center text-[11px] font-normal">Yield</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Input Cost</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Cost / Unit</th>
+                <th className="px-3 py-3 text-[11px] font-normal">Produced</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Actions</th>
+              </tr>
+            </thead>
+          </table>
+          <div
+            className="inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+            style={{ minWidth: PROD_TABLE_MIN_W }}
+          >
+            <table
+              data-erp-table="true"
+              className={`w-full table-fixed border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+              style={{ minWidth: PROD_TABLE_MIN_W }}
+            >
+              <ProductionColGroup />
               <tbody className="divide-y divide-gray-100">
+                {filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={PROD_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title={batches.length === 0 ? 'No production batches yet' : 'No batches match your filters'} />
+                    </td>
+                  </tr>
+                )}
                 {filtered.map((b) => (
-                  <tr key={b.id} className="text-[13px] text-gray-700 transition-colors hover:bg-gray-50">
-                    <td className="text-[13px] font-normal px-3 py-2.5">
-                      <div className="font-mono text-[13px] font-normal text-gray-900">{b.batchNumber}</div>
-                      <div className="text-[13px] text-gray-400">
-                        {b.lines.length} ingredient{b.lines.length === 1 ? '' : 's'}
-                      </div>
+                  <tr key={b.id} className="group text-[12px] text-gray-700 transition-colors hover:bg-gray-50">
+                    <td className="px-3 py-3 font-normal">
+                      <div className="font-mono font-medium text-gray-900">{b.batchNumber}</div>
+                      <div className="text-gray-400">{b.lines.length} ingredients</div>
                     </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5">
-                      <span className="inline-flex items-center gap-1.5 font-normal text-gray-900">
-                        <ChefHat className="h-3.5 w-3.5 text-gray-400" />
+                    <td className="px-3 py-3 font-normal">
+                      <div className="truncate font-medium text-gray-900" title={b.outputItemName}>
                         {b.outputItemName}
-                      </span>
+                      </div>
+                      <div className="truncate text-gray-400">{b.createdBy}</div>
                     </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-right tabular-nums text-gray-500">
+                    <td className="px-3 py-3 text-right font-normal tabular-nums text-gray-600">
                       {b.plannedQty} {b.unit}
                     </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-right tabular-nums text-gray-900">
+                    <td className="px-3 py-3 text-right font-normal tabular-nums text-gray-900">
                       {b.actualQty} {b.unit}
                     </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-center">
-                      <Badge className={yieldTone(b.yieldPct)}>{b.yieldPct}%</Badge>
+                    <td className="px-3 py-3 text-center font-normal">
+                      <span
+                        className={`inline-flex w-[64px] items-center justify-center rounded-sm px-2 py-1 text-[10.5px] font-medium tabular-nums ${yieldTone(b.yieldPct)}`}
+                      >
+                        {b.yieldPct}%
+                      </span>
                     </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-right tabular-nums text-gray-900">
+                    <td className="px-3 py-3 text-right font-normal tabular-nums text-gray-900">
                       {money(b.inputCost)}
                     </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-right tabular-nums text-gray-600">
-                      {moneyExact(b.costPerOutputUnit)}
+                    <td className="px-3 py-3 text-right font-normal tabular-nums text-gray-700">
+                      {moneyExact(b.costPerOutputUnit)}/{b.unit}
                     </td>
-                    <td className="text-[13px] font-normal whitespace-nowrap px-3 py-2.5 text-gray-500">{fmtDate(b.completedAt)}</td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-right">
-                      <Button variant="secondary" onClick={() => setOpenId(b.id)}>
-                        Open
-                      </Button>
+                    <td className="whitespace-nowrap px-3 py-3 font-normal tabular-nums text-gray-500">
+                      {fmtDate(b.createdAt)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-normal">
+                      <span className="inline-flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setOpenId(b.id)}
+                          title={`Open ${b.batchNumber}`}
+                          aria-label={`Open ${b.batchNumber}`}
+                          className="rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src="/link.png" alt="" aria-hidden="true" className="h-4 w-4 object-contain" />
+                        </button>
+                      </span>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </Card>
-      )}
+        </div>
+      </Card>
 
       {creating && (
         <NewProductionModal
           onClose={() => setCreating(false)}
-          onCreated={(b) => {
+          onCreated={(batch) => {
             setCreating(false);
-            setOpenId(b.id);
+            setOpenId(batch.id);
+            push(`Created ${batch.batchNumber} — ${batch.actualQty} ${batch.unit} ${batch.outputItemName}`, 'success');
           }}
         />
       )}
 
-      {open && <ProductionDetail batch={open} onClose={() => setOpenId(null)} />}
+      {open && <ProductionDetailModal batch={open} onClose={() => setOpenId(null)} />}
     </div>
   );
 }
 
-/* ------------------------------ Create wizard ----------------------------- */
+/* --------------------------- New Production Modal ------------------------- */
 
 function NewProductionModal({
   onClose,
@@ -276,270 +416,230 @@ function NewProductionModal({
   onClose: () => void;
   onCreated: (b: ProductionBatch) => void;
 }) {
-  const recipes = useProductionRecipes();
+  const recipes = useProductionRecipes().filter((r) => r.active);
   const items = useInventoryItems();
   const batches = useBatches();
   const { push } = useToast();
 
-  const activeRecipes = useMemo(() => recipes.filter((r) => r.active), [recipes]);
-  const [recipeId, setRecipeId] = useState<number | null>(activeRecipes[0]?.id ?? null);
-  const [qty, setQty] = useState<string>(String(activeRecipes[0]?.outputQty ?? ''));
-  const [actual, setActual] = useState<string>('');
-  const [expiry, setExpiry] = useState<string>('');
+  const [recipeId, setRecipeId] = useState<number>(recipes[0]?.id ?? 0);
+  const [recipeOpen, setRecipeOpen] = useState(false);
+  const [plannedQty, setPlannedQty] = useState<string>(String(recipes[0]?.outputQty ?? 10));
+  const [actualQty, setActualQty] = useState<string>('');
+  const [expiryDate, setExpiryDate] = useState<string>('');
   const [notes, setNotes] = useState('');
 
   const recipe = recipes.find((r) => r.id === recipeId) ?? null;
+  const outputItem = recipe ? items.find((i) => i.id === recipe.outputItemId) ?? null : null;
+  const plannedNum = Math.max(0, Number(plannedQty) || 0);
+  const actualNum = actualQty.trim() === '' ? plannedNum : Math.max(0, Number(actualQty) || 0);
 
   const preview = useMemo(() => {
-    if (!recipe) return null;
-    const planned = Number(qty);
-    if (!Number.isFinite(planned) || planned <= 0) return null;
-    return computeProductionPreview(recipe, planned, items, batches);
-  }, [recipe, qty, items, batches]);
+    if (!recipe || plannedNum <= 0) return null;
+    return computeProductionPreview(recipe, plannedNum, items, batches);
+  }, [recipe, plannedNum, items, batches]);
 
-  const plannedNum = Number(qty);
-  const actualNum = actual.trim() === '' ? plannedNum : Number(actual);
-  const yieldPct =
-    Number.isFinite(plannedNum) && plannedNum > 0 && Number.isFinite(actualNum)
-      ? +((actualNum / plannedNum) * 100).toFixed(1)
-      : 0;
-  const costPerUnit =
-    preview && Number.isFinite(actualNum) && actualNum > 0
-      ? +(preview.inputCost / actualNum).toFixed(2)
-      : 0;
-
-  const changeRecipe = (id: number) => {
+  const handleSelectRecipe = (id: number) => {
     setRecipeId(id);
-    const r = recipes.find((x) => x.id === id);
-    setQty(String(r?.outputQty ?? ''));
-    setActual('');
+    setRecipeOpen(false);
+    const next = recipes.find((r) => r.id === id);
+    if (next) {
+      setPlannedQty(String(next.outputQty));
+      setActualQty('');
+    }
   };
 
-  const valid = !!preview && preview.valid && (actual.trim() === '' || (Number.isFinite(actualNum) && actualNum > 0));
+  const canSubmit = !!recipe && plannedNum > 0 && actualNum > 0 && !!preview && !preview.hasShortage;
 
   const submit = () => {
-    if (!recipe || !preview) return;
-    if (!valid) {
-      push('Fix the highlighted issues before producing', 'error');
-      return;
-    }
+    if (!recipe || !canSubmit) return;
     const res = createProductionBatch({
       recipeId: recipe.id,
-      plannedQty: Number(qty),
-      actualQty: actual.trim() === '' ? undefined : Number(actual),
-      expiryDate: expiry || null,
+      plannedQty: plannedNum,
+      actualQty: actualNum,
+      expiryDate: expiryDate || null,
       notes: notes.trim() || undefined,
     });
     if (!res.ok || !res.batch) {
-      push(res.error ?? 'Could not create production batch', 'error');
+      push(res.error ?? 'Could not create production batch.', 'error');
       return;
     }
-    push(`Produced ${res.batch.actualQty} ${res.batch.unit} of ${res.batch.outputItemName}`, 'success');
     onCreated(res.batch);
   };
 
-  const outputItem = recipe ? items.find((i) => i.id === recipe.outputItemId) : undefined;
+  const estUnitCost = preview && actualNum > 0 ? +(preview.inputCost / actualNum).toFixed(2) : 0;
 
   return (
     <Modal
       open
       onClose={onClose}
       title="New Production Batch"
-      subtitle="Convert raw ingredients into prepared inventory"
-      icon={<Factory className="h-5 w-5" />}
+      subtitle="Consume raw ingredients FIFO and book prepared stock"
+      icon={<ChefHat className="h-5 w-5" />}
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={submit} disabled={!valid}>
-            Confirm &amp; Produce{preview ? ` · ${money(preview.inputCost)}` : ''}
-          </Button>
-        </>
+        <div className="flex w-full items-center justify-between gap-2">
+          <span className="text-[12px] tabular-nums text-gray-500">
+            Est. cost:{' '}
+            <strong className="text-gray-900">{preview ? money(preview.inputCost) : '—'}</strong>
+            {preview && actualNum > 0 && (
+              <span className="ml-1.5 text-gray-400">
+                ({moneyExact(estUnitCost)}/{outputItem?.unit ?? 'unit'})
+              </span>
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button onClick={submit} disabled={!canSubmit}>
+              Confirm Production
+            </Button>
+          </div>
+        </div>
       }
     >
-      <div className="flex flex-col gap-5">
-        {/* Recipe + quantities */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="sm:col-span-2">
-            <FieldLabel>Preparation Recipe</FieldLabel>
-            <Select
-              value={recipeId == null ? '' : String(recipeId)}
-              onChange={(e) => changeRecipe(Number(e.target.value))}
+      <div className="flex flex-col gap-4">
+        {/* Recipe selector (detached popover) */}
+        <div>
+          <FieldLabel>Preparation Recipe</FieldLabel>
+          <Popover open={recipeOpen} onOpenChange={setRecipeOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="relative w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-[12px] font-normal text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+              >
+                {recipe ? `${recipe.name} (std ${recipe.outputQty} ${outputItem?.unit ?? ''})` : 'Select recipe...'}
+                <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              className="inv-no-scrollbar z-[140] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+              align="start"
+              side="bottom"
+              sideOffset={4}
             >
-              {activeRecipes.length === 0 && <option value="">No preparation recipes</option>}
-              {activeRecipes.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name} → {items.find((i) => i.id === r.outputItemId)?.name ?? 'output'}
-                </option>
+              {recipes.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => handleSelectRecipe(r.id)}
+                  className={`flex w-full items-center justify-between whitespace-nowrap rounded-md px-3 py-2 text-left text-[12px] transition-colors hover:bg-gray-100 ${
+                    recipeId === r.id ? 'font-semibold text-gray-900' : 'font-normal text-gray-700'
+                  }`}
+                >
+                  <span>{r.name}</span>
+                  <span className="text-[11px] text-gray-400">{r.lines.length} inputs</span>
+                </button>
               ))}
-            </Select>
-          </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+
+        {/* Quantities & Expiry */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
-            <FieldLabel>Planned Output ({outputItem?.unit ?? '—'})</FieldLabel>
+            <FieldLabel>Planned Qty ({outputItem?.unit ?? 'unit'})</FieldLabel>
             <Input
               type="number"
-              step="any"
               min={0}
-              value={qty}
-              onChange={(e) => setQty(e.target.value)}
-              placeholder="e.g. 10"
-              className="text-right tabular-nums"
+              step="any"
+              value={plannedQty}
+              onChange={(e) => setPlannedQty(e.target.value)}
             />
           </div>
           <div>
             <FieldLabel>Actual Output (optional)</FieldLabel>
             <Input
               type="number"
-              step="any"
               min={0}
-              value={actual}
-              onChange={(e) => setActual(e.target.value)}
-              placeholder={`Defaults to planned`}
-              className="text-right tabular-nums"
+              step="any"
+              value={actualQty}
+              onChange={(e) => setActualQty(e.target.value)}
+              placeholder={plannedQty || 'Same as planned'}
             />
+          </div>
+          <div>
+            <FieldLabel>Expiry Date (optional)</FieldLabel>
+            <Input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} />
           </div>
         </div>
 
-        {/* Output preview flow */}
-        {recipe && outputItem && (
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-[13px]">
-            <span className="inline-flex items-center gap-1.5 font-normal text-gray-700">
-              <Layers className="h-4 w-4 text-gray-400" />
-              {recipe.lines.length} raw input{recipe.lines.length === 1 ? '' : 's'}
-            </span>
-            <ArrowRight className="h-4 w-4 text-gray-400" />
-            <span className="inline-flex items-center gap-1.5 font-normal text-gray-900">
-              <ChefHat className="h-4 w-4 text-gray-500" />
-              {actualNum || plannedNum || 0} {outputItem.unit} {outputItem.name}
-            </span>
-          </div>
-        )}
-
-        {/* Requirements */}
-        <div>
-          <FieldLabel>Ingredient Requirements (FIFO)</FieldLabel>
-          {!preview ? (
-            <div className="rounded-xl border border-dashed border-gray-200 px-3 py-6 text-center text-[13px] text-gray-400">
-              Select a recipe and enter a production quantity to calculate ingredient requirements.
-            </div>
-          ) : (
-            <div className="overflow-hidden rounded-xl border border-gray-200">
-              <table className="w-full border-collapse text-left text-[13px]">
+        {/* FIFO Ingredient Preview */}
+        {preview && (
+          <div>
+            <FieldLabel>FIFO Ingredient Drawdown</FieldLabel>
+            <div className="overflow-hidden rounded-lg border border-gray-200">
+              <table data-erp-table="true" className="w-full border-collapse text-[12px]">
                 <thead>
-                  <tr className="bg-gray-100 text-[13px] text-gray-500">
-                    <th className="text-[11px] px-3 py-2 font-normal">Ingredient</th>
-                    <th className="text-[11px] px-3 py-2 text-right font-normal">Required</th>
-                    <th className="text-[11px] px-3 py-2 text-right font-normal">Available</th>
-                    <th className="text-[11px] px-3 py-2 text-right font-normal">Cost</th>
+                  <tr className="bg-black text-left text-[11px] font-normal text-white">
+                    <th className="px-3 py-2 font-normal">Ingredient</th>
+                    <th className="px-3 py-2 text-right font-normal">Required</th>
+                    <th className="px-3 py-2 text-right font-normal">Available</th>
+                    <th className="px-3 py-2 text-right font-normal">FIFO Cost</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {preview.lines.map((l) => {
-                    const short = l.shortBy > 0;
+                    const isShort = l.available < l.requiredQty;
                     return (
-                      <tr key={l.itemId} className={short ? 'bg-red-50' : ''}>
-                        <td className="text-[13px] font-normal px-3 py-2 text-gray-800">{l.itemName}</td>
-                        <td className="text-[13px] font-normal px-3 py-2 text-right tabular-nums text-gray-900">
+                      <tr key={l.itemId} className={isShort ? 'bg-red-50/50' : ''}>
+                        <td className="px-3 py-2 text-gray-900">{l.itemName}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-gray-700">
                           {l.requiredQty} {l.unit}
                         </td>
                         <td
-                          className={`text-[13px] font-normal px-3 py-2 text-right tabular-nums ${ short ? ' text-red-600' : 'text-gray-500' }`}
+                          className={`px-3 py-2 text-right tabular-nums ${
+                            isShort ? 'font-semibold text-red-600' : 'text-gray-600'
+                          }`}
                         >
                           {l.available} {l.unit}
-                          {short && (
-                            <span className="ml-1 text-[13px] font-normal">
-                              (short {l.shortBy})
-                            </span>
-                          )}
                         </td>
-                        <td className="text-[13px] font-normal px-3 py-2 text-right tabular-nums text-gray-700">{money(l.totalCost)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-gray-900">{money(l.totalCost)}</td>
                       </tr>
                     );
                   })}
                 </tbody>
-                <tfoot>
-                  <tr className="border-t border-gray-200 bg-gray-50 text-[13px] font-normal text-gray-900">
-                    <td className="text-[13px] font-normal px-3 py-2" colSpan={3}>
-                      Total Input Cost
-                    </td>
-                    <td className="text-[13px] font-normal px-3 py-2 text-right tabular-nums">{money(preview.inputCost)}</td>
-                  </tr>
-                </tfoot>
               </table>
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
-        {/* Shortage warning */}
         {preview?.hasShortage && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div>
-              <div className="font-normal">Not enough raw stock</div>
-              <div className="text-[13px]">
-                {preview.shortages
-                  .map((s) => `${s.itemName} (short ${s.shortBy} ${s.unit})`)
-                  .join(', ')}
-                . Reduce the planned quantity or restock these ingredients before producing.
-              </div>
-            </div>
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-800">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+              Not enough raw stock to complete this run.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                goToInventoryTab('smart-buying');
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-black px-2.5 py-1 text-[11px] font-medium text-white hover:bg-gray-800"
+            >
+              Smart Buying <ArrowRight className="h-3 w-3" />
+            </button>
           </div>
         )}
 
-        {/* Costing summary */}
-        {preview && !preview.hasShortage && (
-          <div className="grid grid-cols-3 gap-3">
-            <div className="rounded-xl border border-gray-200 p-3">
-              <div className="text-[13px] font-normal uppercase tracking-widest text-gray-400">Cost / Unit</div>
-              <div className="mt-1 text-[13px] font-normal text-gray-900">{moneyExact(costPerUnit)}</div>
-            </div>
-            <div className="rounded-xl border border-gray-200 p-3">
-              <div className="text-[13px] font-normal uppercase tracking-widest text-gray-400">Yield</div>
-              <div className="mt-1 text-[13px] font-normal text-gray-900">{yieldPct}%</div>
-            </div>
-            <div className="rounded-xl border border-gray-200 p-3">
-              <div className="text-[13px] font-normal uppercase tracking-widest text-gray-400">Output</div>
-              <div className="mt-1 text-[13px] font-normal text-gray-900">
-                {actualNum || plannedNum || 0} {outputItem?.unit}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Optional fields */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <FieldLabel>Output Expiry (optional)</FieldLabel>
-            <Input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} />
-          </div>
-          <div>
-            <FieldLabel>Notes (optional)</FieldLabel>
-            <Textarea
-              rows={1}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Prep notes, batch remarks…"
-            />
-          </div>
+        <div>
+          <FieldLabel>Notes</FieldLabel>
+          <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional prep note..." />
         </div>
       </div>
     </Modal>
   );
 }
 
-/* ------------------------------ Batch detail ------------------------------ */
+/* ------------------------- Production Detail Modal ------------------------ */
 
-function ProductionDetail({ batch, onClose }: { batch: ProductionBatch; onClose: () => void }) {
-  const b = batch;
-  const allBatches = useBatches();
-
+function ProductionDetailModal({ batch, onClose }: { batch: ProductionBatch; onClose: () => void }) {
   return (
     <Modal
       open
       onClose={onClose}
-      title={b.batchNumber}
-      subtitle={`${b.outputItemName} · ${fmtDate(b.completedAt)}`}
+      title={batch.batchNumber}
+      subtitle={`${batch.outputItemName} · ${fmtDate(batch.createdAt)}`}
       icon={<Factory className="h-5 w-5" />}
       footer={
         <Button variant="secondary" onClick={onClose}>
@@ -547,136 +647,87 @@ function ProductionDetail({ batch, onClose }: { batch: ProductionBatch; onClose:
         </Button>
       }
     >
-      <div className="flex flex-col gap-5">
-        {/* Header stats */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <StatBox label="Planned" value={`${b.plannedQty} ${b.unit}`} />
-          <StatBox label="Actual" value={`${b.actualQty} ${b.unit}`} />
-          <StatBox label="Yield" value={`${b.yieldPct}%`} tone={yieldTone(b.yieldPct)} />
-          <StatBox label="Status" value={b.status} tone={STATUS_BADGE[b.status]} />
+      <div className="flex flex-col gap-4">
+        {/* Output KPI Strip */}
+        <div className="grid grid-cols-2 gap-3 rounded-lg border border-gray-200 bg-gray-50/70 p-3 text-[12px] sm:grid-cols-4">
+          <div>
+            <FieldLabel>Planned</FieldLabel>
+            <p className="font-semibold tabular-nums text-gray-900">
+              {batch.plannedQty} {batch.unit}
+            </p>
+          </div>
+          <div>
+            <FieldLabel>Actual Output</FieldLabel>
+            <p className="font-semibold tabular-nums text-gray-900">
+              {batch.actualQty} {batch.unit}
+            </p>
+          </div>
+          <div>
+            <FieldLabel>Yield</FieldLabel>
+            <span
+              className={`inline-flex rounded-sm px-2 py-0.5 text-[11px] font-medium tabular-nums ${yieldTone(batch.yieldPct)}`}
+            >
+              {batch.yieldPct}%
+            </span>
+          </div>
+          <div>
+            <FieldLabel>Cost / Unit</FieldLabel>
+            <p className="font-semibold tabular-nums text-gray-900">
+              {moneyExact(batch.costPerOutputUnit)}/{batch.unit}
+            </p>
+          </div>
         </div>
 
-        {/* Output */}
-        <div className="rounded-xl border border-gray-200 p-4">
-          <div className="mb-2 flex items-center gap-2 text-[13px] font-normal text-gray-900">
-            <ChefHat className="h-4 w-4 text-gray-500" />
-            Output Batch
-          </div>
-          <div className="grid grid-cols-2 gap-3 text-[13px] sm:grid-cols-4">
-            <Field label="Prepared Item" value={b.outputItemName} />
-            <Field label="Quantity" value={`${b.actualQty} ${b.unit}`} />
-            <Field label="Cost / Unit" value={moneyExact(b.costPerOutputUnit)} />
-            <Field label="Expiry" value={b.expiryDate ? fmtDate(b.expiryDate) : 'None'} />
-          </div>
-          {b.outputBatchId != null && (
-            <div className="mt-3 flex items-center gap-1.5 text-[13px] text-gray-500">
-              <Package className="h-3.5 w-3.5 text-gray-400" />
-              Output lot{' '}
-              <span className="rounded-md bg-gray-100 px-1.5 py-0.5 font-mono text-[13px] text-gray-700">
-                {allBatches.find((x) => x.id === b.outputBatchId)?.batchNo ?? `#${b.outputBatchId}`}
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* Consumed ingredients + lot traceability */}
-        <div>
-          <div className="mb-2 flex items-center gap-2 text-[13px] font-normal text-gray-900">
-            <Layers className="h-4 w-4 text-gray-500" />
-            Raw Inputs Consumed (FIFO)
-          </div>
-          <div className="overflow-hidden rounded-xl border border-gray-200">
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr className="bg-gray-100 text-[13px] text-gray-500">
-                  <th className="text-[11px] px-3 py-2 font-normal">Ingredient</th>
-                  <th className="text-[11px] px-3 py-2 text-right font-normal">Qty Used</th>
-                  <th className="text-[11px] px-3 py-2 font-normal">Lots (batch × qty)</th>
-                  <th className="text-[11px] px-3 py-2 text-right font-normal">Cost</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {b.lines.map((l) => (
-                  <tr key={l.itemId}>
-                    <td className="text-[13px] font-normal px-3 py-2 text-gray-800">{l.itemName}</td>
-                    <td className="text-[13px] font-normal px-3 py-2 text-right tabular-nums text-gray-900">
-                      {l.actualQty} {l.unit}
-                    </td>
-                    <td className="text-[13px] font-normal px-3 py-2">
-                      <div className="flex flex-wrap gap-1">
-                        {l.drawn.length === 0 ? (
-                          <span className="text-gray-400">—</span>
-                        ) : (
-                          l.drawn.map((c, i) => (
-                            <span
-                              key={i}
-                              className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 font-mono text-[13px] text-gray-600"
-                            >
-                              <Layers className="h-3 w-3 text-gray-400" />
-                              {allBatches.find((x) => x.id === c.batchId)?.batchNo ?? `#${c.batchId}`} ×{' '}
-                              {c.qty}
-                            </span>
-                          ))
-                        )}
-                      </div>
-                    </td>
-                    <td className="text-[13px] font-normal px-3 py-2 text-right tabular-nums text-gray-700">{money(l.totalCost)}</td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t border-gray-200 bg-gray-50 text-[13px] font-bold text-gray-900">
-                  <td className="text-[13px] font-normal px-3 py-2" colSpan={3}>
-                    Total Input Cost
+        {/* Ingredients Consumed */}
+        <div className="overflow-hidden rounded-lg border border-gray-200">
+          <table data-erp-table="true" className="w-full border-collapse text-[12px]">
+            <thead>
+              <tr className="bg-black text-left text-[11px] font-normal text-white">
+                <th className="px-3 py-2.5 font-normal">Raw Ingredient</th>
+                <th className="px-3 py-2.5 text-right font-normal">Drawn</th>
+                <th className="px-3 py-2.5 text-right font-normal">Unit Cost</th>
+                <th className="px-3 py-2.5 text-right font-normal">Total Cost</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {batch.lines.map((l, idx) => (
+                <tr key={`${l.itemId}-${idx}`} className="text-[12px]">
+                  <td className="px-3 py-2.5 text-gray-900">{l.itemName}</td>
+                  <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">
+                    {l.actualQty} {l.unit}
                   </td>
-                  <td className="text-[13px] font-normal px-3 py-2 text-right tabular-nums">{money(b.inputCost)}</td>
+                  <td className="px-3 py-2.5 text-right tabular-nums text-gray-600">{moneyExact(l.unitCost)}</td>
+                  <td className="px-3 py-2.5 text-right font-medium tabular-nums text-gray-900">
+                    {money(l.totalCost)}
+                  </td>
                 </tr>
-              </tfoot>
-            </table>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Metadata */}
+        <div className="grid grid-cols-2 gap-3 rounded-lg border border-gray-200 bg-white p-3 text-[12px] sm:grid-cols-3">
+          <div>
+            <FieldLabel>Produced By</FieldLabel>
+            <p className="text-gray-900">{batch.createdBy}</p>
+          </div>
+          <div>
+            <FieldLabel>Approved By</FieldLabel>
+            <p className="text-gray-900">{batch.approvedBy || '—'}</p>
+          </div>
+          <div>
+            <FieldLabel>Expiry Date</FieldLabel>
+            <p className="tabular-nums text-gray-900">{batch.expiryDate ?? '—'}</p>
           </div>
         </div>
 
-        {/* Meta */}
-        <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-          <Field label="Created By" value={b.createdBy} />
-          <Field label="Approved By" value={b.approvedBy || '—'} />
-          <Field label="Created" value={fmtDate(b.createdAt)} />
-          <Field label="Completed" value={fmtDate(b.completedAt)} />
-        </div>
-
-        {b.notes && (
-          <div className="flex items-start gap-2 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-[13px] text-gray-600">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-gray-400" />
-            {b.notes}
+        {batch.notes && (
+          <div className="rounded-lg border border-gray-200 bg-gray-50/50 p-3 text-[12px] text-gray-600">
+            <span className="font-medium text-gray-800">Notes:</span> {batch.notes}
           </div>
         )}
       </div>
     </Modal>
-  );
-}
-
-/* --------------------------------- Bits ----------------------------------- */
-
-function StatBox({ label, value, tone }: { label: string; value: React.ReactNode; tone?: string }) {
-  return (
-    <div className="rounded-xl border border-gray-200 p-3">
-      <div className="text-[10px] font-semibold uppercase tracking-widest text-gray-400">{label}</div>
-      {tone ? (
-        <div className="mt-1.5">
-          <Badge className={tone}>{value}</Badge>
-        </div>
-      ) : (
-        <div className="mt-1 text-base font-bold text-gray-900">{value}</div>
-      )}
-    </div>
-  );
-}
-
-function Field({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div>
-      <div className="text-[10px] font-semibold uppercase tracking-widest text-gray-400">{label}</div>
-      <div className="mt-0.5 font-medium text-gray-800">{value}</div>
-    </div>
   );
 }

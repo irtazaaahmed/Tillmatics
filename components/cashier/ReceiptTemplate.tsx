@@ -304,7 +304,7 @@ export function ReceiptTemplate({
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4">
-      <div className="flex max-h-full w-full max-w-md flex-col items-center gap-3 overflow-y-auto rounded-xl bg-white p-4 shadow-2xl">
+      <div className="flex h-[min(770px,88vh)] w-full max-w-md flex-col items-center gap-3 overflow-y-auto rounded-xl bg-white p-4 shadow-2xl">
         <div className="flex w-full items-center justify-between">
           <span className="text-sm font-semibold">
             {printing ? 'Printing…' : 'Receipt Preview'}

@@ -53,9 +53,11 @@ const o3 = mk({ riderName: 'Kamran Ali', completedAt: ago(150), status: 'CANCELL
 const o4 = mk({ riderName: 'Kamran Ali', deliveryFee: 80 }); // still on the road
 const o5 = mk({ riderName: 'Bilal Ahmed', completedAt: ago(120), deliveryFee: 70 }); // typed, never linked
 const o6 = mk({ orderType: 'dine-in', riderName: 'Kamran Ali', completedAt: ago(110) });
-const o7 = mk({ riderName: 'Kamran Ali', deliveryFee: 120 }); // will complete mid-check
+const o7 = mk({ riderName: 'cashier user', deliveryFee: 120 }); // will complete mid-check
+const o8 = mk({ id: 'ord-d8', riderName: 'cashier   user', completedAt: ago(200), deliveryFee: 100 }); // folded roster name
+const o9 = mk({ riderName: 'Cashier User', completedAt: ago(180), deliveryFee: 60 }); // exact roster name
 
-mem.set('pos:orders', JSON.stringify([o1, o2, o3, o4, o5, o6, o7]));
+mem.set('pos:orders', JSON.stringify([o1, o2, o3, o4, o5, o6, o7, o8, o9]));
 
 const { unwrap } = await import('../lib/staff-storage.ts');
 const { getActivity } = await import('../lib/audit-store.ts');
@@ -90,7 +92,7 @@ const payoutAdjustments = () => {
 
 assert.equal(payouts().length, 0, 'the payout ledger starts empty — no demo statements');
 assert.equal(mem.has('rms:rider-payouts'), false, 'reading the store writes nothing');
-assert.equal(getOrders().length, 7, 'the seeded real orders survive hydration (date-bearing timestamps)');
+assert.equal(getOrders().length, 9, 'the seeded real orders survive hydration (date-bearing timestamps)');
 
 /* -------------------------------- the matching rules --------------------------- */
 
@@ -108,14 +110,14 @@ assert.equal(isDeliveredTicket(o6), false, 'a dine-in is not a delivery no matte
 assert.deepEqual(deliveredTicketsFor('Kamran Ali', getOrders(), new Set()).map(orderKeyOf), [orderKeyOf(o1), orderKeyOf(o2)], 'one folded-name rule, applied in order');
 assert.deepEqual(deliveredTicketsFor('', getOrders(), new Set()), [], 'a blank rider name attributes nothing — ever');
 assert.deepEqual(deliveredTicketsFor('Kamran Ali', getOrders(), new Set([orderKeyOf(o1)])).map((o) => o.orderNumber), [o2.orderNumber], 'excluded keys drop out of the pool');
-assert.equal(liveDeliveryTickets(getOrders()).length, 5, 'live delivery tickets keep everything except the cancelled drop and the dine-in (o1,o2,o4,o5,o7)');
+assert.equal(liveDeliveryTickets(getOrders()).length, 7, 'live delivery tickets keep everything except the cancelled drop and the dine-in (o1,o2,o4,o5,o7,o8,o9)');
 assert.equal(deliveryFeePaisa(o1), 10000, 'the fee is what the till stamped, in whole paisa');
 assert.equal(deliveryFeePaisa({ ...o1, deliveryFee: undefined }), 0, 'a ticket with no fee field is zero, not unknown');
 
 /* ------------------------------------ the link -------------------------------- */
 
-linkRider({ staffId: 's-rider', vehicleType: 'motorcycle', rate: 12.5 });
-const rider = getFleetRiders().riders.find((r) => r.staffId === 's-rider');
+linkRider({ staffId: 's-cashier', vehicleType: 'motorcycle', rate: 12.5 });
+const rider = getFleetRiders().riders.find((r) => r.staffId === 's-cashier');
 const orders = getOrders();
 const pend = pendingForRider(rider, orders, payouts());
 assert.equal(pend.count, 2, 'two earned tickets match the roster name, case and spaces folded');
@@ -126,38 +128,38 @@ assert.equal(recordedOrderKeys(payouts()).size, 0);
 
 assert.equal(recordPayout('ghost', 's-manager').ok, false, 'an unlinked person cannot have a payout');
 assert.match(recordPayout('ghost', 's-manager').error, /register/i);
-assert.equal(recordPayout('s-rider', 'nope').ok, false, 'the recorder must be a real staff member');
-assert.match(recordPayout('s-rider', 'nope').error, /roster/i);
+assert.equal(recordPayout('s-cashier', 'nope').ok, false, 'the recorder must be a real staff member');
+assert.match(recordPayout('s-cashier', 'nope').error, /roster/i);
 assert.equal(payouts().length, 0, 'refusals wrote no payout rows');
 assert.equal(mem.has('rms:rider-payouts'), false, 'and did not even create the storage key');
 
-linkRider({ staffId: 's-cashier', vehicleType: 'bicycle', rate: 0 });
-assert.equal(recordPayout('s-cashier', 's-manager').ok, false, 'a rate-0 rider has no per-drop pay to record');
-assert.match(recordPayout('s-cashier', 's-manager').error, /rate/i);
-assert.equal(unlinkRider('s-cashier').ok, true);
+linkRider({ staffId: 's-manager', vehicleType: 'bicycle', rate: 0 });
+assert.equal(recordPayout('s-manager', 's-admin').ok, false, 'a rate-0 rider has no per-drop pay to record');
+assert.match(recordPayout('s-manager', 's-admin').error, /rate/i);
 
-setRiderActive('s-rider', false);
-assert.equal(recordPayout('s-rider', 's-manager').ok, false, 'a deactivated rider cannot start a statement');
-setRiderActive('s-rider', true);
+setRiderActive('s-manager', false);
+assert.equal(recordPayout('s-manager', 's-admin').ok, false, 'a deactivated rider cannot start a statement');
+setRiderActive('s-manager', true);
+assert.equal(unlinkRider('s-manager').ok, true);
 
 /* --------------------------- record: lock the tickets --------------------------- */
 
-const rec = recordPayout('s-rider', 's-manager');
+const rec = recordPayout('s-cashier', 's-manager');
 assert.equal(rec.ok, true);
 const p1 = rec.payout;
 assert.equal(p1.count, 2);
 assert.equal(p1.paisa, 2500, 'the statement foots to its own tickets at the recorded rate');
-assert.equal(p1.riderName, 'Kamran Ali', 'the roster name is snapshotted into the money row');
+assert.equal(p1.riderName, 'Cashier User', 'the roster name is snapshotted into the money row');
 assert.equal(p1.ratePaisa, 1250, 'the rate is snapshotted too — a later edit cannot move this row');
-assert.deepEqual(p1.orderKeys, [orderKeyOf(o1), orderKeyOf(o2)]);
+assert.deepEqual(p1.orderKeys, [orderKeyOf(o8), orderKeyOf(o9)]);
 assert.equal(p1.status, 'recorded', 'recording is NOT paying — money has not moved');
 assert.equal(p1.adjustmentId, null);
 assert.equal(JSON.parse(mem.get('rms:rider-payouts')).v, 1, 'versioned envelope like the rest of the app');
 assert.equal(payoutAdjustments().length, 0, 'recording never touches payroll');
 
 assert.equal(pendingForRider(rider, getOrders(), payouts()).count, 0, 'locked tickets vanish from every later pending figure');
-assert.equal(recordPayout('s-rider', 's-manager').ok, false, 'nothing new — replaying the record is refused');
-assert.match(recordPayout('s-rider', 's-manager').error, /already/i);
+assert.equal(recordPayout('s-cashier', 's-manager').ok, false, 'nothing new — replaying the record is refused');
+assert.match(recordPayout('s-cashier', 's-manager').error, /already/i);
 assert.equal(payouts().length, 1, 'and the refusal added no row');
 
 /* --------------------- a NEW drop still counts after locking -------------------- */
@@ -167,18 +169,18 @@ const after = getOrders().find((o) => o.orderNumber === o7.orderNumber);
 assert.equal(typeof after.completedAt, 'number', 'the board marked it delivered through the real pos-store path');
 const pend2 = pendingForRider(rider, getOrders(), payouts());
 assert.equal(pend2.count, 1, 'only the new ticket is pending — the two locked ones can never reappear');
-const p2 = recordPayout('s-rider', 's-manager').payout;
+const p2 = recordPayout('s-cashier', 's-manager').payout;
 assert.deepEqual(p2.orderKeys, [orderKeyOf(o7)]);
 assert.equal(new Set(p1.orderKeys).has(orderKeyOf(o7)), false, 'the two statements share no ticket');
 
 /* ------------------------ rate drift: frozen vs current ------------------------ */
 
-updateRider('s-rider', { vehicleType: 'motorcycle', rate: 20 });
+updateRider('s-cashier', { vehicleType: 'motorcycle', rate: 20 });
 const { setOrders } = await import('../lib/pos-store.ts');
-const o8 = mk({ riderName: 'Kamran Ali', deliveryFee: 90 }); // punched open, not delivered yet
-setOrders((prev) => [...prev, o8]);
-markOrderComplete(o8.orderNumber, o8.createdAt); // completed AFTER the rate change
-const pend3 = pendingForRider(getFleetRiders().riders.find((r) => r.staffId === 's-rider'), getOrders(), payouts());
+const o10 = mk({ riderName: 'Cashier User', deliveryFee: 90 }); // punched open, not delivered yet
+setOrders((prev) => [...prev, o10]);
+markOrderComplete(o10.orderNumber, o10.createdAt); // completed AFTER the rate change
+const pend3 = pendingForRider(getFleetRiders().riders.find((r) => r.staffId === 's-cashier'), getOrders(), payouts());
 assert.equal(pend3.count, 1);
 assert.equal(pend3.paisa, 2000, 'a FRESH pending figure prices at the CURRENT rate (2000), honestly');
 assert.equal(p1.paisa, 2500, 'and the recorded statement keeps its snapshot (2 x 1250)');
@@ -187,8 +189,8 @@ assert.equal(p1.paisa, 2500, 'and the recorded statement keeps its snapshot (2 x
 
 assert.equal(settlePayout('nope', 's-manager').ok, false, 'unknown payout');
 assert.equal(settlePayout(p1.id, 'nope').ok, false, 'the payer must be on the roster');
-assert.equal(settlePayout(p1.id, 's-rider').ok, false, 'a rider cannot pay themselves out');
-assert.match(settlePayout(p1.id, 's-rider').error, /Self-settlement/);
+assert.equal(settlePayout(p1.id, 's-cashier').ok, false, 'a rider cannot pay themselves out');
+assert.match(settlePayout(p1.id, 's-cashier').error, /Self-settlement/);
 assert.equal(getActivity()[0].severity, 'critical', 'and the self-settle refusal is audited critical');
 assert.equal(getActivity()[0].module, 'fleet');
 assert.equal(payoutAdjustments().length, 0, 'every refusal landed zero payroll lines');
@@ -204,7 +206,7 @@ const adjs = payoutAdjustments();
 assert.equal(adjs.length, 1, 'settling appended exactly one payroll adjustment, through the existing staff-store API');
 assert.deepEqual(
   { staffId: adjs[0].staffId, type: adjs[0].type, amount: adjs[0].amount, period: adjs[0].period },
-  { staffId: 's-rider', type: 'bonus', amount: 25, period: periodOf(todayISO()) },
+  { staffId: 's-cashier', type: 'bonus', amount: 25, period: periodOf(todayISO()) },
   'a bonus for the rider, at the statement amount (2500 paisa = Rs 25), in this month',
 );
 
@@ -228,13 +230,13 @@ assert.equal(settledThisMonthPaisa(payouts()), 2500 + 1250, 'the month total is 
 
 /* -------------------------- nothing slips through the net --------------------- */
 
-const riderRow = getFleetRiders().riders.find((r) => r.staffId === 's-rider');
+const riderRow = getFleetRiders().riders.find((r) => r.staffId === 's-cashier');
 const outstanding = outstandingByRider([riderRow], getOrders(), payouts());
-assert.equal(outstanding.length, 1, 'the fresh drop (o8) is still outstanding');
+assert.equal(outstanding.length, 1, 'the fresh drop (o10) is still outstanding');
 assert.equal(outstanding[0].count, 1);
 assert.equal(outstanding[0].paisa, 2000);
 assert.equal(o5.riderName, 'Bilal Ahmed');
-assert.equal(deliveredTicketsFor('Kamran Ali', getOrders(), recordedOrderKeys(payouts())).length, 1, 'the typed-but-unlinked rider earns nothing on Kamran statements, and their ticket is not silently Kamrans');
+assert.equal(deliveredTicketsFor('Kamran Ali', getOrders(), recordedOrderKeys(payouts())).length, 2, 'the typed-but-unlinked rider earns nothing on Cashier statements, and their tickets are not silently reassigned');
 
 const log = getActivity();
 assert.ok(log.some((e) => e.action === 'Recorded a rider payout' && e.module === 'fleet'), 'recording is audited');

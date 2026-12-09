@@ -9,8 +9,9 @@
  *   • Integration cards with Connect / Disconnect + a Configure dialog
  *   • Connection state + settings persisted to localStorage
  *
- * UI-level only: no store or backend wiring — flipping a switch records the
- * connection in this screen until a real integration lands.
+ * UI-level only: no store or backend wiring — a saved form files settings for an
+ * integration that does not exist yet, and the cards say so instead of claiming a
+ * connection. The two real hardware cards read the app's own stores.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -208,15 +209,12 @@ export default function Integrations() {
     setPrinterDialog(null);
   };
 
-  // escpos is real hardware rather than a switch: it counts as connected exactly
-  // while the till has a station to pay. kds is a screen, always live — its body
-  // line says whether the kitchen is split.
-  const isCardConnected = (d: IntegrationDef) =>
-    d.id === 'escpos'
-      ? stations.length > 0
-      : d.id === 'kds'
-        ? true
-        : !!connections[d.id]?.connected;
+  // "Connected" means a device is actually bound. A printer station only counts while
+  // it points at a serial device or a Windows queue; the KDS is a screen of this app,
+  // not a link, and the rest of the hardware cards store text that nothing reads yet —
+  // saving a form was never a connection.
+  const boundPrinters = stations.filter((p) => p.device || p.printerName).length;
+  const isCardConnected = (d: IntegrationDef) => d.id === 'escpos' && boundPrinters > 0;
 
   // A band target scrolls the Settings page straight to that band; anything else is a
   // plain tab switch through the shell's own event.
@@ -231,29 +229,87 @@ export default function Integrations() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3500);
   }, []);
 
-  // Load persisted connections once on the client.
+  // Load persisted connections once on the client (decrypting any Electron safeStorage fields).
   useEffect(() => {
-    try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(STORAGE_KEY) : null;
-      if (raw) setConnections(JSON.parse(raw) as Record<string, ConnState>);
-    } catch {
-      /* corrupted storage — start fresh */
-    }
-    setStations(getBusinessSettings().printers ?? DEFAULT_PRINTERS);
-    const kds = parseKdsSettings(window.localStorage.getItem(KDS_SETTINGS_KEY));
-    setKdsMenus(kds.menus);
-    setKdsMenuType(kds.menuType);
-    setLoaded(true);
+    let active = true;
+    const finish = async () => {
+      try {
+        const raw = typeof window !== 'undefined' ? window.localStorage.getItem(STORAGE_KEY) : null;
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, ConnState>;
+          const decrypt = window.posDesktop?.vaultDecrypt;
+          if (decrypt && parsed && typeof parsed === 'object') {
+            const secretKeysByDef = new Map(
+              INTEGRATIONS.map((d) => [d.id, new Set(d.fields.filter((f) => f.type === 'password').map((f) => f.key))]),
+            );
+            for (const [id, state] of Object.entries(parsed)) {
+              const secretKeys = secretKeysByDef.get(id);
+              if (!secretKeys || !state?.config) continue;
+              for (const k of secretKeys) {
+                const v = state.config[k];
+                if (typeof v === 'string' && v.startsWith('enc:')) {
+                  state.config[k] = await decrypt(v);
+                }
+              }
+            }
+          }
+          if (active) setConnections(parsed);
+        }
+      } catch {
+        /* corrupted storage — start fresh */
+      }
+      if (!active) return;
+      setStations(getBusinessSettings().printers ?? DEFAULT_PRINTERS);
+      const kds = parseKdsSettings(window.localStorage.getItem(KDS_SETTINGS_KEY));
+      setKdsMenus(kds.menus);
+      setKdsMenuType(kds.menuType);
+      setLoaded(true);
+    };
+    void finish();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Persist on change (after hydration).
+  // Persist on change (after hydration), encrypting secret fields via Electron safeStorage when available.
   useEffect(() => {
     if (!loaded) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(connections));
-    } catch {
-      /* storage full / unavailable */
-    }
+    let cancelled = false;
+    const persistConnections = async () => {
+      try {
+        const encrypt = window.posDesktop?.vaultEncrypt;
+        let payload = connections;
+        if (encrypt) {
+          const secretKeysByDef = new Map(
+            INTEGRATIONS.map((d) => [d.id, new Set(d.fields.filter((f) => f.type === 'password').map((f) => f.key))]),
+          );
+          const cloned: Record<string, ConnState> = {};
+          for (const [id, state] of Object.entries(connections)) {
+            const secretKeys = secretKeysByDef.get(id);
+            const nextConfig: Record<string, string | boolean> = { ...(state?.config ?? {}) };
+            if (secretKeys) {
+              for (const k of secretKeys) {
+                const v = nextConfig[k];
+                if (typeof v === 'string' && v.trim() !== '' && !v.startsWith('enc:')) {
+                  nextConfig[k] = await encrypt(v);
+                }
+              }
+            }
+            cloned[id] = { connected: !!state?.connected, config: nextConfig };
+          }
+          payload = cloned;
+        }
+        if (!cancelled) {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        }
+      } catch {
+        /* storage full / unavailable */
+      }
+    };
+    void persistConnections();
+    return () => {
+      cancelled = true;
+    };
   }, [connections, loaded]);
 
   // One fixed category: the sub-tab strip was removed at the owner's request
@@ -278,21 +334,18 @@ export default function Integrations() {
 
   const saveConfig = () => {
     if (!configFor) return;
-    setConnections((prev) => ({ ...prev, [configFor.id]: { connected: true, config: { ...draft } } }));
-    pushToast(`${configFor.name} connected`);
+    // Settings are stored; no device was opened. Marking the card `connected` here was
+    // the fiction, so the flag stays false until real wiring reports it.
+    setConnections((prev) => ({ ...prev, [configFor.id]: { connected: false, config: { ...draft } } }));
+    pushToast(`${configFor.name} settings saved`);
     setConfigFor(null);
-  };
-
-  const disconnect = (def: IntegrationDef) => {
-    setConnections((prev) => ({ ...prev, [def.id]: { connected: false, config: prev[def.id]?.config ?? {} } }));
-    pushToast(`${def.name} disconnected`, 'error');
   };
 
   const activeDef = configFor ? INTEGRATIONS.find((d) => d.id === configFor.id) ?? null : null;
   const shown = visible.length;
 
   return (
-    <div className="flex flex-col gap-5" style={{ fontFamily: 'Rubik, sans-serif' }}>
+    <div className="flex flex-col gap-5" style={{ fontFamily: 'Poppins, sans-serif' }}>
       {/* Filter bar — same container as the Credit Ledger's; it carries only the
           search, since the page shows one fixed category. */}
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
@@ -330,8 +383,8 @@ export default function Integrations() {
             const isConnected = isCardConnected(d);
             const isPrinterCard = d.id === 'escpos';
             const isKdsCard = d.id === 'kds';
-            // Neither is a switch you connect — both describe hardware the app already
-            // has, so neither gets the mock Connect / Configure / Disconnect row.
+            // Neither is a switch you connect — both are driven by stores this app
+            // already writes, so they get their own panels instead of the settings form.
             const isRealHardware = isPrinterCard || isKdsCard;
             const linkTo = d.linkTo;
             const Icon = d.icon;
@@ -349,7 +402,13 @@ export default function Integrations() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="truncate text-[14px] font-bold text-gray-900">{d.name}</h3>
-                      {isConnected ? (
+                      {isKdsCard ? (
+                        // The Kitchen Display ships with the app — calling it connected or
+                        // not connected both imply a link that does not exist.
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-600">
+                          <MonitorSmartphone className="h-3 w-3" /> Built in
+                        </span>
+                      ) : isConnected ? (
                         <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-gray-900 px-2 py-0.5 text-[10px] font-bold text-white">
                           <CheckCircle2 className="h-3 w-3" /> Connected
                         </span>
@@ -361,7 +420,8 @@ export default function Integrations() {
                     </div>
                     {isPrinterCard ? (
                       <p className="mt-1 text-[12px] leading-relaxed text-gray-500">
-                        {stations.length} printer{stations.length === 1 ? '' : 's'} attached
+                        {stations.length} printer station{stations.length === 1 ? '' : 's'} ·{' '}
+                        {boundPrinters} bound to a device
                       </p>
                     ) : isKdsCard ? (
                       <p className="mt-1 text-[12px] leading-relaxed text-gray-500">
@@ -403,30 +463,15 @@ export default function Integrations() {
                         </button>
                       )}
                     </>
-                  ) : isConnected ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => openConfig(d)}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-[12px] font-semibold text-gray-700 transition-colors hover:bg-gray-50"
-                      >
-                        Configure
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => disconnect(d)}
-                        className="inline-flex items-center justify-center rounded-lg border border-red-100 px-3 py-2 text-[12px] font-semibold text-red-600 transition-colors hover:bg-red-50"
-                      >
-                        Disconnect
-                      </button>
-                    </>
                   ) : (
+                    // Not "Connect": nothing in the app opens these links — the form only
+                    // files the settings for the integration that will one day read them.
                     <button
                       type="button"
                       onClick={() => openConfig(d)}
                       className="inline-flex flex-1 items-center justify-center rounded-lg bg-gray-900 px-3 py-2 text-[12px] font-semibold text-white transition-colors hover:bg-gray-800"
                     >
-                      Connect
+                      Configure
                     </button>
                   )}
                   {!isRealHardware && linkTo && (
@@ -516,7 +561,7 @@ export default function Integrations() {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-gray-800"
               >
                 <CheckCircle2 className="h-4 w-4" />
-                {connections[activeDef.id]?.connected ? 'Save & Keep Connected' : 'Connect'}
+                Save settings
               </button>
             </div>
           </div>

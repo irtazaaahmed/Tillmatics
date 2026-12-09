@@ -53,6 +53,10 @@ export interface PosDesktopBridge {
    * renders itself.
    */
   printImage?(request: DesktopPrintRequest): Promise<DesktopPrintResult>;
+  vaultEncrypt?(plainText: string): Promise<string>;
+  vaultDecrypt?(cipherText: string): Promise<string>;
+  storageLoad?(): Promise<Record<string, string>>;
+  storageSave?(payload: { set?: Record<string, string>; remove?: string[] }): Promise<{ ok: boolean }>;
 }
 
 export interface DesktopRawRequest {

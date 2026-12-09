@@ -1,58 +1,72 @@
 'use client';
 
-// Accounting ▸ Journal.
-//
-// Two ways money gets into the ledger, and only two:
-//  • The posting bridge PROPOSES entries from already-settled facts — a business
-//    day's live orders, expense lines (a finalised payroll run is one of those),
-//    supplier payments. Nothing is auto-written: every proposal is reviewed and
-//    posted by hand here, the once-only sourceRef guard marks what is already
-//    in, and a proposal missing a counterparty account cannot be posted until a
-//    human picks one.
-//  • A manual entry, for corrections and anything the till does not record
-//    (opening balances, service charges, depreciation).
-//
-// Posted entries are immutable. A wrong posting is fixed with a mirroring entry.
+// Accounting ▸ Journal — Double-Entry Journal Register, Posting Bridge Proposals & Manual Entry.
 
-import { Fragment, useMemo, useState } from 'react';
-import { BookOpen, Download, Plus, Scale, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  EmptyState,
-  FIELD,
-  Metric,
-  Panel,
-  Scroll,
-  StatusChip,
-  Table,
-  TABLE_CELL,
-  TABLE_HEAD,
-  TABLE_ROW,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  Plus,
+  Scale,
+  Search,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { DateField } from '@/components/ui/date-field';
+import {
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  useToast,
+} from '@/components/inventory/inventory-ui';
 import {
   buildProposals,
   entryTotals,
   postEntry,
   postProposal,
   useAccounting,
+  type EntrySource,
+  type JournalEntry,
   type Proposal,
 } from '@/lib/accounting-store';
+import { RANGE_OPTIONS, type RangeId } from '@/lib/dashboard-filters';
+import { dayShort } from '@/lib/expense-model';
 import { windowDays } from '@/lib/finance-rollup';
-import { PAYROLL_EXPENSE_PREFIX } from '@/lib/staff-store';
-import { businessDateOf, formatMoney, getOldestOrderAge, usePosOrders } from '@/lib/pos-store';
 import { useExpenses, useSupplierPayments } from '@/lib/inventory-store';
-import { CHECKPOINTS, generateDateFilters, type PeriodOption } from '@/lib/date-filters';
+import { businessDateOf, formatMoney, usePosOrders } from '@/lib/pos-store';
 import { useSession } from '@/lib/session-store';
-import { cn } from '@/lib/utils';
+import { PAYROLL_EXPENSE_PREFIX } from '@/lib/staff-store';
+
+/* -------------------------------- Constants ------------------------------- */
 
 const rs = (paisa: number) => formatMoney(paisa / 100, true);
 
-/** Parse a typed rupee amount into integer paisa; NaN stays a refusal, not a zero. */
 const parsePaisa = (v: string): number | null => {
   const n = Number.parseFloat(v.replace(/,/g, ''));
   return Number.isFinite(n) ? Math.round(n * 100) : null;
+};
+
+type SourceFilter = 'all' | EntrySource;
+
+const SOURCE_OPTIONS: { key: SourceFilter; label: string }[] = [
+  { key: 'all', label: 'All Sources' },
+  { key: 'manual', label: 'Manual' },
+  { key: 'sales-day', label: 'Sales Day' },
+  { key: 'expense', label: 'Expense' },
+  { key: 'supplier-payment', label: 'Supplier Payment' },
+];
+
+const SOURCE_LABEL: Record<EntrySource, string> = {
+  manual: 'Manual',
+  'sales-day': 'Sales Day',
+  expense: 'Expense',
+  'supplier-payment': 'Supplier Payment',
 };
 
 interface DraftLine {
@@ -62,388 +76,640 @@ interface DraftLine {
   centreId: string;
 }
 
-const entryColumns: TableColumn[] = [
-  { label: 'Day', width: 116 },
-  { label: 'Entry', width: 300 },
-  { label: 'Source', width: 150 },
-  { label: 'Lines', width: 72, align: 'center' },
-  { label: 'Debit', width: 140, align: 'right' },
-  { label: '', width: 48, srLabel: 'Open or close the entry lines' },
-];
+const COL_WIDTHS = [115, 290, 145, 80, 135, 135, 68];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
 
-function ProposalCard({
-  proposal,
-  accounts,
-  picks,
-  onPick,
-  onPost,
-  onSkip,
-}: {
-  proposal: Proposal;
-  accounts: { code: string; name: string; type: string; isHeader: boolean }[];
-  picks: Record<string, string>;
-  onPick: (lineId: string, code: string) => void;
-  onPost: (p: Proposal) => void;
-  onSkip: (p: Proposal) => void;
-}) {
-  const { alreadyImported, problems } = proposal;
-  const needs = proposal.lines.filter((l) => !l.accountId);
-  const ready = !alreadyImported && !problems.length && needs.every((l) => picks[l.id]);
-  const status = alreadyImported
-    ? { tone: 'idle' as const, label: 'Already posted' }
-    : problems.length
-      ? { tone: 'bad' as const, label: 'Needs source fix' }
-      : needs.length && !ready
-        ? { tone: 'warn' as const, label: 'Needs account' }
-        : { tone: 'good' as const, label: 'Ready to post' };
-  const leafOptions = accounts.filter((a) => !a.isHeader && (!needs.length || needs.every((l) => a.type === l.needs)));
-
+function ColGroup({ widths }: { widths: number[] }) {
   return (
-    <div className={cn('rounded-lg border p-3 motion-safe:transition-colors', alreadyImported ? 'border-border bg-muted/30' : 'border-border bg-card')}>
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className="truncate text-[12px] font-semibold text-foreground" title={proposal.memo}>{proposal.memo}</p>
-          <p className="mt-0.5 text-[10.5px] tabular-nums text-muted-foreground">
-            {proposal.date} · <span className="font-mono">{proposal.sourceRef}</span>
-          </p>
-        </div>
-        <StatusChip tone={status.tone} label={status.label} icon={status.tone === 'idle' ? Scale : undefined} />
-      </div>
-
-      <table className="mt-2 w-full text-[11.5px]" aria-label={`Proposed lines for ${proposal.memo}`}>
-        <thead>
-          <tr className="text-left text-[10px] uppercase tracking-[0.06em] text-muted-foreground">
-            <th className="py-1 font-semibold">Account</th>
-            <th className="py-1 text-right font-semibold">Debit</th>
-            <th className="py-1 text-right font-semibold">Credit</th>
-          </tr>
-        </thead>
-        <tbody>
-          {proposal.lines.map((l) => (
-            <tr key={l.id} className="border-t border-border/60">
-              <td className="py-1.5 pr-2">
-                {l.accountId ? (
-                  <span className="text-foreground">
-                    <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">{l.accountId}</span> {l.label}
-                  </span>
-                ) : (
-                  <span className="flex flex-col gap-1">
-                    <span className="text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">{l.label} — pick the {l.needs} account</span>
-                    <label htmlFor={`pick-${l.id}`} className="sr-only">Account for {l.label}</label>
-                    <select
-                      id={`pick-${l.id}`}
-                      value={picks[l.id] ?? ''}
-                      onChange={(e) => onPick(l.id, e.target.value)}
-                      className={cn(FIELD, 'h-7 w-full max-w-[220px]')}
-                    >
-                      <option value="">Choose…</option>
-                      {leafOptions.map((a) => (
-                        <option key={a.code} value={a.code}>{a.code} — {a.name}</option>
-                      ))}
-                    </select>
-                  </span>
-                )}
-              </td>
-              <td className="py-1.5 text-right tabular-nums text-foreground">{l.debit ? rs(l.debit) : '—'}</td>
-              <td className="py-1.5 text-right tabular-nums text-foreground">{l.credit ? rs(l.credit) : '—'}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-
-      {problems.map((p) => (
-        <p key={p} className="mt-2 text-[11px] leading-relaxed text-red-700 dark:text-red-300">{p}</p>
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
       ))}
-
-      <div className="mt-2 flex justify-end gap-2">
-        {!alreadyImported && (
-          <button type="button" onClick={() => onSkip(proposal)} className={cn(BTN_GHOST, 'h-7 text-[11px]')}>
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Not now
-          </button>
-        )}
-        <button type="button" onClick={() => onPost(proposal)} disabled={!ready} className={cn(BTN_PRIMARY, 'h-7 text-[11px]')}>
-          <Download className="h-3.5 w-3.5" aria-hidden="true" /> {alreadyImported ? 'In the journal' : 'Post entry'}
-        </button>
-      </div>
-    </div>
+    </colgroup>
   );
 }
 
-export default function JournalScreen() {
-  const { entries, accounts, costCentres } = useAccounting();
+/* ---------------------------------- Root ---------------------------------- */
+
+export default function JournalScreen({ range = '7d' }: { range?: RangeId }) {
+  const { accounts, entries, costCentres } = useAccounting();
   const orders = usePosOrders();
   const expenses = useExpenses();
   const payments = useSupplierPayments();
   const session = useSession();
+  const { push } = useToast();
 
-  const periods = useMemo(() => generateDateFilters(CHECKPOINTS, getOldestOrderAge()), []);
-  const [period, setPeriod] = useState<PeriodOption | null>(null);
-  const opt = period ?? periods[periods.length - 1] ?? periods[0];
-  const days = useMemo(() => new Set(windowDays(opt.startOffset, opt.endOffset)), [opt]);
+  const [search, setSearch] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [sourceOpen, setSourceOpen] = useState(false);
 
-  const [open, setOpen] = useState<string | null>(null);
+  const [inspectEntry, setInspectEntry] = useState<JournalEntry | null>(null);
+  const [newEntryOpen, setNewEntryOpen] = useState(false);
+  const [proposalsOpen, setProposalsOpen] = useState(false);
+
+  // Manual entry form
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [memo, setMemo] = useState('');
+  const [lines, setLines] = useState<DraftLine[]>([
+    { accountId: '', debit: '', credit: '', centreId: '' },
+    { accountId: '', debit: '', credit: '', centreId: '' },
+  ]);
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  // Proposal picks & skips
   const [picks, setPicks] = useState<Record<string, string>>({});
-  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'bad' | 'warn'; text: string } | null>(null);
-  const [form, setForm] = useState<{ date: string; memo: string; lines: DraftLine[] }>({
-    date: businessDateOf(Date.now()),
-    memo: '',
-    lines: [{ accountId: '', debit: '', credit: '', centreId: '' }],
-  });
+  const [skipped, setSkipped] = useState<Set<string>>(new Set());
 
-  const inWindow = useMemo(() => entries.filter((e) => days.has(e.date)), [entries, days]);
-  const windowTotals = useMemo(
-    () => inWindow.reduce((t, e) => { const s = entryTotals(e.lines); return { debit: t.debit + s.debit, credit: t.credit + s.credit }; }, { debit: 0, credit: 0 }),
-    [inWindow],
+  const leafAccounts = useMemo(() => accounts.filter((a) => !a.isHeader), [accounts]);
+  const accountMap = useMemo(() => new Map(accounts.map((a) => [a.code, a])), [accounts]);
+  const activeCentres = useMemo(() => costCentres.filter((c) => c.active), [costCentres]);
+
+  useEffect(() => {
+    const onNew = () => {
+      setDate(new Date().toISOString().slice(0, 10));
+      setMemo('');
+      setLines([
+        { accountId: leafAccounts[0]?.code ?? '', debit: '', credit: '', centreId: '' },
+        { accountId: leafAccounts[1]?.code ?? leafAccounts[0]?.code ?? '', debit: '', credit: '', centreId: '' },
+      ]);
+      setFormErr(null);
+      setNewEntryOpen(true);
+    };
+    const onProposals = () => setProposalsOpen(true);
+    window.addEventListener('pos:acc-new-entry', onNew as EventListener);
+    window.addEventListener('pos:acc-proposals', onProposals as EventListener);
+    return () => {
+      window.removeEventListener('pos:acc-new-entry', onNew as EventListener);
+      window.removeEventListener('pos:acc-proposals', onProposals as EventListener);
+    };
+  }, [leafAccounts]);
+
+  const opt = RANGE_OPTIONS.find((o) => o.id === range) ?? RANGE_OPTIONS[0];
+  const startOffset = opt.type === 'range' ? opt.startOffset - 1 : opt.startOffset;
+  const endOffset = opt.type === 'range' ? 0 : opt.endOffset;
+  const days = useMemo(() => new Set(windowDays(startOffset, endOffset)), [startOffset, endOffset]);
+
+  const proposals = useMemo<Proposal[]>(() => {
+    const all = buildProposals({
+      orders: orders.filter((o) => o.status !== 'CANCELLED'),
+      expenses,
+      payments,
+      payrollPrefix: PAYROLL_EXPENSE_PREFIX,
+    }).filter((p) => !skipped.has(p.sourceRef));
+    const inRange = all.filter((p) => days.has(p.date));
+    return inRange.some((p) => !p.alreadyImported) ? inRange : all;
+  }, [days, orders, expenses, payments, entries, skipped]);
+
+  const pendingProposals = useMemo(() => proposals.filter((p) => !p.alreadyImported), [proposals]);
+
+  const filteredEntries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const inRange = entries.filter((e) => days.has(e.date));
+    return [...inRange]
+      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
+      .filter((e) => {
+        if (sourceFilter !== 'all' && e.source !== sourceFilter) return false;
+        if (!q) return true;
+        return [e.memo, e.date, SOURCE_LABEL[e.source], e.createdBy].some((v) =>
+          (v || '').toLowerCase().includes(q),
+        );
+      });
+  }, [entries, days, sourceFilter, search]);
+
+  const totalPostedDebit = useMemo(
+    () => filteredEntries.reduce((s, e) => s + entryTotals(e.lines).debit, 0),
+    [filteredEntries],
+  );
+  const totalPostedCredit = useMemo(
+    () => filteredEntries.reduce((s, e) => s + entryTotals(e.lines).credit, 0),
+    [filteredEntries],
   );
 
-  const proposals = useMemo(
-    () => buildProposals({ orders, expenses, payments, payrollPrefix: PAYROLL_EXPENSE_PREFIX }),
-    [orders, expenses, payments, entries],
-  );
-  const pending = proposals.filter((p) => !p.alreadyImported && !dismissed.has(p.sourceRef));
-  const importable = pending.filter((p) => !p.problems.length);
+  // Manual draft live balance
+  const draftBalance = useMemo(() => {
+    let d = 0;
+    let c = 0;
+    for (const l of lines) {
+      d += parsePaisa(l.debit) ?? 0;
+      c += parsePaisa(l.credit) ?? 0;
+    }
+    return { d, c, diff: d - c };
+  }, [lines]);
 
-  function postOne(p: Proposal) {
-    const out = postProposal(p, picks, session?.name ?? 'manual');
-    if (!out.ok) return setFeedback({ kind: 'bad', text: out.error ?? 'Could not post that proposal.' });
-    setFeedback({ kind: 'ok', text: `Posted ${p.sourceRef} — ${p.memo}.` });
-  }
+  const handlePostManual = () => {
+    if (!memo.trim()) {
+      setFormErr('Entry memo is required.');
+      return;
+    }
+    const built = lines
+      .map((l) => ({
+        accountId: l.accountId,
+        debit: parsePaisa(l.debit) ?? 0,
+        credit: parsePaisa(l.credit) ?? 0,
+        costCentreId: l.centreId || null,
+      }))
+      .filter((l) => l.debit > 0 || l.credit > 0);
+    const out = postEntry({
+      date,
+      memo: memo.trim(),
+      lines: built,
+      source: 'manual',
+      createdBy: session?.name ?? 'Manager',
+    });
+    if (!out.ok) {
+      setFormErr(out.error ?? 'Could not post journal entry.');
+      return;
+    }
+    push(`Posted journal entry "${memo.trim()}"`);
+    setNewEntryOpen(false);
+  };
 
-  function postManual(e: React.FormEvent) {
-    e.preventDefault();
-    const lines = form.lines.map((l) => ({
-      accountId: l.accountId,
-      debit: parsePaisa(l.debit) ?? 0,
-      credit: parsePaisa(l.credit) ?? 0,
-      costCentreId: l.centreId || null,
-    }));
-    const out = postEntry({ date: form.date, memo: form.memo, lines, createdBy: session?.name ?? 'manual' });
-    if (!out.ok) return setFeedback({ kind: 'bad', text: out.error ?? 'Could not post that entry.' });
-    setFeedback({ kind: 'ok', text: `Journal entry posted for ${form.date}.` });
-    setForm({ date: businessDateOf(Date.now()), memo: '', lines: [{ accountId: '', debit: '', credit: '', centreId: '' }] });
-  }
-
-  const draftTotals = form.lines.reduce(
-    (t, l) => ({ debit: t.debit + (parsePaisa(l.debit) ?? 0), credit: t.credit + (parsePaisa(l.credit) ?? 0) }),
-    { debit: 0, credit: 0 },
-  );
-
-  const leaves = accounts.filter((a) => !a.isHeader);
-  const fbTone = (k: 'ok' | 'bad' | 'warn') =>
-    k === 'ok' ? 'text-emerald-700 dark:text-emerald-300' : k === 'warn' ? 'text-amber-700 dark:text-amber-300' : 'text-red-700 dark:text-red-300';
+  const handlePostProposal = (p: Proposal) => {
+    const out = postProposal(p, picks, session?.name ?? 'Manager');
+    if (!out.ok) {
+      push(out.error ?? 'Complete missing account selections first.');
+      return;
+    }
+    push(`Posted "${p.memo}" to journal`);
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Entries in window" value={inWindow.length} hint={opt.label} icon={BookOpen} />
-        <Metric label="Debited" value={rs(windowTotals.debit)} hint="Every posted line, in the selected window" icon={Scale} />
-        <Metric
-          label="Credited"
-          value={rs(windowTotals.credit)}
-          hint={windowTotals.debit === windowTotals.credit ? 'Balanced to the paisa' : `Out by ${rs(Math.abs(windowTotals.debit - windowTotals.credit))}`}
-          icon={Scale}
-          tone={windowTotals.debit === windowTotals.credit ? 'good' : 'bad'}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Posted Entries"
+          value={String(entries.length)}
+          delta=""
+          positive
+          hint="Immutable double-entry ledger"
+          icon={BookOpen}
         />
-        <Metric label="Proposals waiting" value={pending.length} hint={`${importable.length} ready to post · already-imported sources are marked and blocked`} icon={Download} tone={importable.length ? 'warn' : 'neutral'} />
+        <StatCard
+          label="Total Debits"
+          value={rs(totalPostedDebit)}
+          delta=""
+          positive={totalPostedDebit === totalPostedCredit}
+          hint={`Credits ${rs(totalPostedCredit)}`}
+          icon={Scale}
+        />
+        <StatCard
+          label="Pending Proposals"
+          value={String(pendingProposals.length)}
+          delta=""
+          positive={pendingProposals.length === 0}
+          hint="Ready to post from till & expenses"
+          icon={Sparkles}
+        />
+        <StatCard
+          label="Ledger Balance"
+          value={totalPostedDebit === totalPostedCredit ? 'Balanced' : 'Unbalanced'}
+          delta=""
+          positive={totalPostedDebit === totalPostedCredit}
+          hint="Σ Debits = Σ Credits"
+          icon={CheckCircle2}
+        />
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_380px]">
-        <Panel
-          title="Journal"
-          subtitle="Posted, balanced, immutable. Click a row to see its lines. Corrections are mirroring entries, never edits."
-          action={
-            <div role="group" aria-label="Period" className="flex flex-wrap rounded-lg border border-border p-0.5">
-              {periods.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setPeriod(p)}
-                  aria-pressed={opt.id === p.id}
-                  className={cn('rounded-md px-2 py-1 text-[10.5px] font-semibold transition-colors motion-reduce:transition-none', opt.id === p.id ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground')}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          }
-          className="min-h-0 flex-1"
-        >
-          {inWindow.length === 0 ? (
-            <EmptyState
-              icon={BookOpen}
-              title="Nothing posted in this window"
-              description="The journal starts empty by design — accounts are seeded, money never is. Import a settled day from the proposals panel or post a manual entry."
-            />
-          ) : (
-            <Table columns={entryColumns} caption="Posted journal entries" ariaLabel="Journal">
-              {inWindow.map((e) => {
-                const totals = entryTotals(e.lines);
-                const isOpen = open === e.id;
-                return (
-                  <Fragment key={e.id}>
-                    <tr className={cn(TABLE_ROW, 'cursor-pointer')} onClick={() => setOpen(isOpen ? null : e.id)}>
-                      <td className={cn(TABLE_CELL, 'pl-4 tabular-nums text-foreground')} title={new Date(e.createdAt).toLocaleString()}>{e.date}</td>
-                      <td className={cn(TABLE_CELL, 'truncate font-medium text-foreground')} title={e.memo}>{e.memo}</td>
-                      <td className={TABLE_CELL}>
-                        <StatusChip tone={e.source === 'manual' ? 'idle' : 'good'} label={e.source === 'manual' ? 'Manual' : e.source.replace(/-/g, ' ')} />
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search journal memo, date, source, or staff..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+
+        <Popover open={sourceOpen} onOpenChange={setSourceOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{SOURCE_OPTIONS.find((s) => s.key === sourceFilter)?.label}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-gray-400 transition-transform ${sourceOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {SOURCE_OPTIONS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => {
+                  setSourceFilter(s.key);
+                  setSourceOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  sourceFilter === s.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filteredEntries.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Date</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Memo</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Source</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Lines</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Debit</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Credit</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filteredEntries.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No journal entries posted yet" />
+                  </td>
+                </tr>
+              ) : (
+                filteredEntries.map((e) => {
+                  const tot = entryTotals(e.lines);
+                  return (
+                    <tr key={e.id} className="transition-colors hover:bg-gray-50">
+                      <td className="px-3 py-2.5 align-middle">
+                        <p className="font-medium text-gray-900">{dayShort(e.date)}</p>
+                        <p className="text-[10px] leading-tight text-gray-400">{e.date}</p>
                       </td>
-                      <td className={cn(TABLE_CELL, 'text-center tabular-nums text-muted-foreground')}>{e.lines.length}</td>
-                      <td className={cn(TABLE_CELL, 'text-right font-semibold tabular-nums text-foreground')}>{rs(totals.debit)}</td>
-                      <td className={cn(TABLE_CELL, 'text-right text-muted-foreground')}>{isOpen ? '▾' : '▸'}</td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <p className="truncate font-semibold text-gray-900" title={e.memo}>
+                          {e.memo}
+                        </p>
+                        <p className="text-[10px] text-gray-400">By {e.createdBy}</p>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span className="inline-flex items-center justify-center rounded-sm bg-gray-100 px-2.5 py-1 text-[11px] font-medium text-gray-700 ring-1 ring-inset ring-gray-500/15">
+                          {SOURCE_LABEL[e.source]}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">{e.lines.length}</td>
+                      <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                        {rs(tot.debit)}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                        {rs(tot.credit)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-middle">
+                        <button
+                          type="button"
+                          onClick={() => setInspectEntry(e)}
+                          aria-label={`Inspect entry ${e.memo}`}
+                          title="Inspect journal lines"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
+                        >
+                          <img src="/link.png" alt="Inspect" className="h-4 w-4 object-contain" />
+                        </button>
+                      </td>
                     </tr>
-                    {isOpen && (
-                      <tr className="bg-muted/30">
-                        <td colSpan={entryColumns.length} className="px-4 py-2">
-                          {e.sourceRef && (
-                            <p className="mb-1 text-[10.5px] text-muted-foreground">
-                              Source <span className="font-mono">{e.sourceRef}</span> · posted by {e.createdBy} ·{' '}
-                              <span title={new Date(e.createdAt).toLocaleString()}>{new Date(e.createdAt).toLocaleString()}</span>
-                            </p>
-                          )}
-                          <table className="w-full text-[11.5px]" aria-label={`Lines of entry ${e.id}`}>
-                            <thead>
-                              <tr className="text-left text-[10px] uppercase tracking-[0.06em] text-muted-foreground">
-                                <th className={TABLE_HEAD + ' rounded px-2 py-1'}>Account</th>
-                                <th className={TABLE_HEAD + ' rounded px-2 py-1'}>Memo</th>
-                                <th className={cn(TABLE_HEAD, 'rounded px-2 py-1 text-right')}>Debit</th>
-                                <th className={cn(TABLE_HEAD, 'rounded px-2 py-1 text-right')}>Credit</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {e.lines.map((l, i) => {
-                                const a = accounts.find((x) => x.code === l.accountId);
-                                return (
-                                  <tr key={i} className="border-t border-border/60">
-                                    <td className="px-2 py-1 text-foreground"><span className="font-mono text-[10.5px] text-muted-foreground">{l.accountId}</span> {a?.name ?? ''}</td>
-                                    <td className="px-2 py-1 text-muted-foreground">
-                                      {l.memo || '—'}
-                                      {l.costCentreId && <span className="ml-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">· {costCentres.find((c) => c.id === l.costCentreId)?.name ?? l.costCentreId}</span>}
-                                    </td>
-                                    <td className="px-2 py-1 text-right tabular-nums text-foreground">{l.debit ? rs(l.debit) : '—'}</td>
-                                    <td className="px-2 py-1 text-right tabular-nums text-foreground">{l.credit ? rs(l.credit) : '—'}</td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                );
-              })}
-            </Table>
-          )}
-        </Panel>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
 
-        <Scroll className="flex min-h-0 flex-col gap-3">
-          <Panel title="Import from operations" subtitle="Proposals built from settled orders, expense lines and supplier payments. Nothing posts itself — each entry needs your review. A source fact can only be imported once.">
-            {pending.length === 0 ? (
-              <p className="px-4 py-6 text-[11.5px] leading-relaxed text-muted-foreground">
-                No unposted proposals. COGS from stock consumption, service charges and depreciation are deliberately not proposed — the operational stores do not carry those facts; use a manual entry for them.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-2 p-2">
-                {pending.slice(0, 30).map((p) => (
-                  <ProposalCard
-                    key={p.sourceRef}
-                    proposal={p}
-                    accounts={accounts}
-                    picks={picks}
-                    onPick={(lineId, code) => setPicks((s) => ({ ...s, [lineId]: code }))}
-                    onPost={postOne}
-                    onSkip={(sk) => setDismissed((s) => new Set(s).add(sk.sourceRef))}
-                  />
-                ))}
-                {pending.length > 30 && <p className="px-2 text-[11px] text-muted-foreground">…and {pending.length - 30} more. Post a few, or widen the import by settling fewer days at once.</p>}
+        {filteredEntries.length > 0 && (
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="text-gray-900">Total ({filteredEntries.length})</td>
+                  <td />
+                  <td />
+                  <td />
+                  <td className="text-gray-900">{rs(totalPostedDebit)}</td>
+                  <td className="text-gray-900">{rs(totalPostedCredit)}</td>
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Inspect Entry Modal */}
+      {inspectEntry && (
+        <Modal
+          open={!!inspectEntry}
+          onClose={() => setInspectEntry(null)}
+          title={`Journal Entry · ${dayShort(inspectEntry.date)}`}
+          subtitle={`${inspectEntry.memo} · ${SOURCE_LABEL[inspectEntry.source]}`}
+          maxWidth="max-w-2xl"
+          footer={
+            <Button variant="secondary" onClick={() => setInspectEntry(null)}>
+              Close
+            </Button>
+          }
+        >
+          <div className="overflow-hidden rounded-lg border border-gray-200">
+            <table role="grid" className="w-full border-collapse text-[12px]">
+              <thead>
+                <tr className="bg-gradient-to-b from-neutral-900 to-black text-[11px] text-white/90">
+                  <th className="px-3 py-2.5 text-left font-normal">Account</th>
+                  <th className="px-3 py-2.5 text-left font-normal">Memo</th>
+                  <th className="px-3 py-2.5 text-right font-normal">Debit</th>
+                  <th className="px-3 py-2.5 text-right font-normal">Credit</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {inspectEntry.lines.map((l, idx) => {
+                  const acc = accountMap.get(l.accountId);
+                  return (
+                    <tr key={idx}>
+                      <td className="px-3 py-2 font-medium text-gray-900">
+                        <span className="font-mono text-[11px] text-gray-500">{l.accountId}</span>{' '}
+                        {acc?.name ?? ''}
+                      </td>
+                      <td className="px-3 py-2 text-gray-500">{l.memo ?? '—'}</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-gray-900">
+                        {l.debit > 0 ? rs(l.debit) : '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-gray-900">
+                        {l.credit > 0 ? rs(l.credit) : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Modal>
+      )}
+
+      {/* Manual Journal Entry Modal */}
+      {newEntryOpen && (
+        <Modal
+          open={newEntryOpen}
+          onClose={() => setNewEntryOpen(false)}
+          title="New Manual Journal Entry"
+          subtitle="Debits and credits must balance to exact paisa"
+          maxWidth="max-w-2xl"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setNewEntryOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handlePostManual} disabled={draftBalance.diff !== 0 || draftBalance.d === 0}>
+                Post Entry
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <FieldLabel>Date *</FieldLabel>
+                <DateField value={date} onChange={setDate} placeholder="Pick date" ariaLabel="Entry date" />
               </div>
-            )}
-          </Panel>
-
-          <Panel title="New entry" subtitle="Manual postings: corrections, opening balances, service charges — anything the till does not record.">
-            <form onSubmit={postManual} className="flex flex-col gap-3 p-4">
-              <div className="grid grid-cols-[130px_minmax(0,1fr)] gap-2">
-                <div>
-                  <label htmlFor="je-date" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Day</label>
-                  <input id="je-date" type="date" value={form.date} onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))} className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-                <div>
-                  <label htmlFor="je-memo" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Memo</label>
-                  <input id="je-memo" value={form.memo} onChange={(e) => setForm((f) => ({ ...f, memo: e.target.value }))} placeholder="Owner opening balance · 100k in the safe" className={cn(FIELD, 'w-full')} />
-                </div>
+              <div className="sm:col-span-2">
+                <FieldLabel>Memo *</FieldLabel>
+                <Input
+                  value={memo}
+                  onChange={(e) => {
+                    setMemo(e.target.value);
+                    setFormErr(null);
+                  }}
+                  placeholder="e.g. Opening cash balance, bank fee adjustment"
+                />
               </div>
+            </div>
 
-              {form.lines.map((l, i) => (
-                <div key={i} className="flex flex-col gap-1.5 rounded-lg border border-border/70 p-2">
-                  <div className="flex items-end gap-1.5">
-                    <div className="min-w-0 flex-1">
-                      <label htmlFor={`je-acc-${i}`} className="mb-1 block text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Account {i + 1}</label>
-                      <select id={`je-acc-${i}`} value={l.accountId} onChange={(ev) => setForm((f) => ({ ...f, lines: f.lines.map((x, j) => (j === i ? { ...x, accountId: ev.target.value } : x)) }))} className={cn(FIELD, 'w-full')}>
-                        <option value="">Choose…</option>
-                        {leaves.map((a) => (
-                          <option key={a.code} value={a.code}>{a.code} — {a.name}</option>
-                        ))}
-                      </select>
-                    </div>
+            <div className="space-y-2">
+              {lines.map((l, idx) => (
+                <div key={idx} className="grid grid-cols-12 items-end gap-2">
+                  <div className="col-span-5">
+                    {idx === 0 && <FieldLabel>Account</FieldLabel>}
+                    <Select
+                      value={l.accountId}
+                      onChange={(e) =>
+                        setLines((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, accountId: e.target.value } : row)),
+                        )
+                      }
+                    >
+                      {leafAccounts.map((a) => (
+                        <option key={a.code} value={a.code}>
+                          {a.code} — {a.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="col-span-2">
+                    {idx === 0 && <FieldLabel>Debit</FieldLabel>}
+                    <Input
+                      type="number"
+                      min="0"
+                      value={l.debit}
+                      onChange={(e) =>
+                        setLines((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, debit: e.target.value } : row)),
+                        )
+                      }
+                      placeholder="0"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    {idx === 0 && <FieldLabel>Credit</FieldLabel>}
+                    <Input
+                      type="number"
+                      min="0"
+                      value={l.credit}
+                      onChange={(e) =>
+                        setLines((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, credit: e.target.value } : row)),
+                        )
+                      }
+                      placeholder="0"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    {idx === 0 && <FieldLabel>Centre</FieldLabel>}
+                    <Select
+                      value={l.centreId}
+                      onChange={(e) =>
+                        setLines((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, centreId: e.target.value } : row)),
+                        )
+                      }
+                    >
+                      <option value="">None</option>
+                      {activeCentres.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="col-span-1 flex justify-end">
                     <button
                       type="button"
-                      aria-label={`Remove line ${i + 1}`}
-                      disabled={form.lines.length < 2}
-                      onClick={() => setForm((f) => ({ ...f, lines: f.lines.filter((_, j) => j !== i) }))}
-                      className={cn(BTN_GHOST, 'h-8 justify-center px-1')}
+                      disabled={lines.length <= 2}
+                      onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
                     >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                     </button>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <div>
-                      <label htmlFor={`je-dr-${i}`} className="mb-1 block text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Debit</label>
-                      <input id={`je-dr-${i}`} value={l.debit} inputMode="decimal" onChange={(ev) => setForm((f) => ({ ...f, lines: f.lines.map((x, j) => (j === i ? { ...x, debit: ev.target.value } : x)) }))} className={cn(FIELD, 'w-full tabular-nums')} placeholder="0.00" />
-                    </div>
-                    <div>
-                      <label htmlFor={`je-cr-${i}`} className="mb-1 block text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Credit</label>
-                      <input id={`je-cr-${i}`} value={l.credit} inputMode="decimal" onChange={(ev) => setForm((f) => ({ ...f, lines: f.lines.map((x, j) => (j === i ? { ...x, credit: ev.target.value } : x)) }))} className={cn(FIELD, 'w-full tabular-nums')} placeholder="0.00" />
-                    </div>
-                    <div>
-                      <label htmlFor={`je-cc-${i}`} className="mb-1 block text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Centre</label>
-                      <select id={`je-cc-${i}`} value={l.centreId} onChange={(ev) => setForm((f) => ({ ...f, lines: f.lines.map((x, j) => (j === i ? { ...x, centreId: ev.target.value } : x)) }))} className={cn(FIELD, 'w-full')}>
-                        <option value="">Unallocated</option>
-                        {costCentres.filter((c) => c.active).map((c) => (
-                          <option key={c.id} value={c.id}>{c.name}</option>
-                        ))}
-                      </select>
-                    </div>
                   </div>
                 </div>
               ))}
-
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  className={cn(BTN_GHOST, 'h-7 text-[11px]')}
-                  disabled={form.lines.length >= 12}
-                  onClick={() => setForm((f) => ({ ...f, lines: [...f.lines, { accountId: '', debit: '', credit: '', centreId: '' }] }))}
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add line
-                </button>
-                <p className={cn('text-[11px] font-semibold tabular-nums', draftTotals.debit === draftTotals.credit && draftTotals.debit > 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300')}>
-                  Dr {rs(draftTotals.debit)} · Cr {rs(draftTotals.credit)}
-                  {draftTotals.debit !== draftTotals.credit && ` — difference ${rs(Math.abs(draftTotals.debit - draftTotals.credit))}`}
-                </p>
-              </div>
-
-              <button type="submit" className={cn(BTN_PRIMARY, 'w-full justify-center')}>
-                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" /> Post entry
+              <button
+                type="button"
+                onClick={() =>
+                  setLines((prev) => [
+                    ...prev,
+                    { accountId: leafAccounts[0]?.code ?? '', debit: '', credit: '', centreId: '' },
+                  ])
+                }
+                className="inline-flex items-center gap-1 text-xs font-semibold text-gray-700 hover:text-black"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add line
               </button>
-            </form>
-          </Panel>
+            </div>
 
-          <p role="status" aria-live="polite" className="min-h-[16px] px-1 text-[11px] leading-relaxed">
-            {feedback && <span className={fbTone(feedback.kind)}>{feedback.text}</span>}
-          </p>
-        </Scroll>
-      </div>
+            <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-xs">
+              <span className="text-gray-600">
+                Debits <strong className="text-gray-900">{rs(draftBalance.d)}</strong> · Credits{' '}
+                <strong className="text-gray-900">{rs(draftBalance.c)}</strong>
+              </span>
+              <span
+                className={`font-semibold ${
+                  draftBalance.diff === 0 && draftBalance.d > 0 ? 'text-emerald-700' : 'text-red-600'
+                }`}
+              >
+                {draftBalance.diff === 0 && draftBalance.d > 0
+                  ? 'Balanced'
+                  : `Diff ${rs(Math.abs(draftBalance.diff))}`}
+              </span>
+            </div>
+
+            {formErr && <p className="text-xs font-medium text-red-600">{formErr}</p>}
+          </div>
+        </Modal>
+      )}
+
+      {/* Posting Bridge Proposals Modal */}
+      {proposalsOpen && (
+        <Modal
+          open={proposalsOpen}
+          onClose={() => setProposalsOpen(false)}
+          title="Posting Bridge Proposals"
+          subtitle="Review and post settled sales, expenses, and supplier payments into the journal"
+          maxWidth="max-w-2xl"
+          footer={
+            <Button variant="secondary" onClick={() => setProposalsOpen(false)}>
+              Close
+            </Button>
+          }
+        >
+          {pendingProposals.length === 0 ? (
+            <div className="py-8 text-center text-xs text-gray-400">
+              All proposals in this window are already posted to the journal.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {pendingProposals.map((p) => (
+                <div key={p.sourceRef} className="rounded-lg border border-gray-200 p-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-gray-900">{p.memo}</p>
+                      <p className="text-[11px] text-gray-500">
+                        {dayShort(p.date)} · {SOURCE_LABEL[p.kind]}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        variant="secondary"
+                        onClick={() => setSkipped((prev) => new Set([...prev, p.sourceRef]))}
+                        className="px-2.5 py-1 text-[11px]"
+                      >
+                        Skip
+                      </Button>
+                      <Button onClick={() => handlePostProposal(p)} className="px-2.5 py-1 text-[11px]">
+                        Post
+                      </Button>
+                    </div>
+                  </div>
+                  {p.problems.length > 0 && (
+                    <div className="mt-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+                      {p.problems[0]}
+                    </div>
+                  )}
+                  <div className="mt-2.5 space-y-1.5 border-t border-gray-100 pt-2">
+                    {p.lines.map((l) => {
+                      const picked = l.accountId ?? picks[l.id] ?? '';
+                      const eligible = l.needs
+                        ? leafAccounts.filter((a) => a.type === l.needs)
+                        : leafAccounts;
+                      return (
+                        <div key={l.id} className="flex items-center justify-between gap-2 text-[11px]">
+                          {l.accountId ? (
+                            <span className="truncate text-gray-700">
+                              <span className="font-mono text-gray-400">{l.accountId}</span>{' '}
+                              {accountMap.get(l.accountId)?.name ?? l.label}
+                            </span>
+                          ) : (
+                            <div className="w-56">
+                              <Select
+                                value={picked}
+                                onChange={(e) =>
+                                  setPicks((prev) => ({ ...prev, [l.id]: e.target.value }))
+                                }
+                              >
+                                <option value="">
+                                  Pick {l.needs ?? 'ledger'} account…
+                                </option>
+                                {eligible.map((a) => (
+                                  <option key={a.code} value={a.code}>
+                                    {a.code} — {a.name}
+                                  </option>
+                                ))}
+                              </Select>
+                            </div>
+                          )}
+                          <span className="shrink-0 font-semibold tabular-nums text-gray-900">
+                            {l.debit > 0 ? `Dr ${rs(l.debit)}` : `Cr ${rs(l.credit)}`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }

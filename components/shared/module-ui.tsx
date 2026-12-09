@@ -1,6 +1,6 @@
 import { Children, isValidElement, type ComponentProps, type ComponentType, type ReactNode } from 'react';
-import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { StatCard } from '@/components/reports/report-ui';
 
 /**
  * The module-screen primitives.
@@ -20,7 +20,6 @@ export function Metric({
   hint,
   delta,
   positive = true,
-  icon: Icon,
   tone = 'neutral',
   className,
 }: {
@@ -30,50 +29,22 @@ export function Metric({
   delta?: string;
   positive?: boolean;
   icon?: ComponentType<{ className?: string }>;
-  /** Sets the icon chip's colour when the number itself carries a warning. */
+  /** Sets the value's colour when the number itself carries a warning. */
   tone?: 'neutral' | 'good' | 'warn' | 'bad';
   className?: string;
 }) {
-  const trendingDown = delta?.trim().startsWith('−') || delta?.trim().startsWith('-');
-  const chip = {
-    neutral: 'bg-muted text-foreground',
-    good: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
-    warn: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
-    bad: 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300',
-  }[tone];
+  // The Categories-page tile is the house KPI look; every module rail renders it.
+  const toneValue = { neutral: undefined, good: 'text-emerald-600', warn: 'text-amber-600', bad: 'text-red-600' }[tone];
   return (
-    <div
-      className={cn(
-        'group relative flex min-h-[124px] flex-col rounded-xl border border-border bg-card p-4 shadow-sm transition-all duration-200 motion-safe:hover:-translate-y-0.5 hover:shadow-md motion-reduce:transition-none',
-        className,
-      )}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">{label}</p>
-        {Icon && (
-          <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors', chip)}>
-            <Icon className="h-4 w-4" />
-          </span>
-        )}
-      </div>
-      <div className="mt-3 flex items-end justify-between gap-3">
-        <p className="min-w-0 break-words text-[22px] font-bold leading-tight tracking-tight tabular-nums text-foreground">{value}</p>
-        {delta && (
-          <span
-            className={cn(
-              'mb-0.5 inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-1 text-[10px] font-bold tabular-nums',
-              positive
-                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                : 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300',
-            )}
-          >
-            {trendingDown ? <ArrowDownRight className="h-3 w-3" /> : <ArrowUpRight className="h-3 w-3" />}
-            {delta}
-          </span>
-        )}
-      </div>
-      {hint && <p className="mt-auto pt-3 text-[11px] leading-relaxed text-muted-foreground">{hint}</p>}
-    </div>
+    <StatCard
+      label={label}
+      value={value}
+      hint={hint}
+      delta={delta ?? ''}
+      positive={positive}
+      valueClassName={toneValue}
+      className={className}
+    />
   );
 }
 
@@ -110,7 +81,7 @@ export function Panel({
 
 export function Toolbar({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn('flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-2.5 shadow-sm', className)}>
+    <div className={cn('page-filter-bar flex shrink-0 flex-wrap items-center gap-3 rounded border border-gray-200 bg-white p-3 shadow-sm', className)}>
       {children}
     </div>
   );
@@ -219,7 +190,7 @@ export function Table({
       role="region"
       aria-label={ariaLabel}
     >
-      <table aria-hidden className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth }}>
+      <table data-erp-table="true" aria-hidden className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth }}>
         {colGroup}
         <thead>
           <tr className={TABLE_HEAD}>
@@ -236,7 +207,7 @@ export function Table({
         </thead>
       </table>
       <div className={cn('inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto', bodyClassName)} style={{ minWidth }}>
-        <table className={cn('w-full table-fixed border-collapse text-[12px]', empty && 'h-full')} style={{ minWidth }}>
+        <table data-erp-table="true" className={cn('w-full table-fixed border-collapse text-[12px]', empty && 'h-full')} style={{ minWidth }}>
           <caption className="sr-only">{caption}</caption>
           {colGroup}
           <thead className="sr-only">

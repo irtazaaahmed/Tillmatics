@@ -1,119 +1,196 @@
 'use client';
 
-// Accounting ▸ Trial Balance.
-//
-// A derived view, recomputed from posted entries on every render: one row per
-// account with movement in the window, netted onto its own side. The whole point
-// of the screen is the one visible line proving Σdebits === Σcredits — if a
-// posting ever broke the balance rule (it cannot through postEntry, but a
-// restored backup or a hand-edited store could), this line is where it shows.
+// Accounting ▸ Trial Balance — Derived Double-Entry Verification Register.
 
 import { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Scale } from 'lucide-react';
-import {
-  EmptyState,
-  Metric,
-  Panel,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+import { AlertTriangle, CheckCircle2, Scale, Search } from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import { trialBalance, useAccounting } from '@/lib/accounting-store';
+import { RANGE_OPTIONS, RANGES, type RangeId } from '@/lib/dashboard-filters';
 import { windowDays } from '@/lib/finance-rollup';
-import { formatMoney, getOldestOrderAge } from '@/lib/pos-store';
-import { CHECKPOINTS, generateDateFilters, type PeriodOption } from '@/lib/date-filters';
-import { cn } from '@/lib/utils';
+import { formatMoney } from '@/lib/pos-store';
+
+/* -------------------------------- Constants ------------------------------- */
 
 const rs = (paisa: number) => formatMoney(paisa / 100, true);
 
-const tbColumns: TableColumn[] = [
-  { label: 'Code', width: 92 },
-  { label: 'Account', width: 340 },
-  { label: 'Debit', width: 180, align: 'right' },
-  { label: 'Credit', width: 180, align: 'right' },
-];
+const COL_WIDTHS = [110, 320, 130, 160, 160];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
 
-export default function TrialBalanceScreen() {
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
+}
+
+/* ---------------------------------- Root ---------------------------------- */
+
+export default function TrialBalanceScreen({ range = '7d' }: { range?: RangeId }) {
   const { entries } = useAccounting();
-  const periods = useMemo(() => generateDateFilters(CHECKPOINTS, getOldestOrderAge()), []);
-  const [period, setPeriod] = useState<PeriodOption | null>(null);
-  const opt = period ?? periods[periods.length - 1] ?? periods[0];
-  const days = useMemo(() => new Set(windowDays(opt.startOffset, opt.endOffset)), [opt]);
+  const [search, setSearch] = useState('');
+
+  const opt = RANGE_OPTIONS.find((o) => o.id === range) ?? RANGE_OPTIONS[0];
+  const startOffset = opt.type === 'range' ? opt.startOffset - 1 : opt.startOffset;
+  const endOffset = opt.type === 'range' ? 0 : opt.endOffset;
+  const days = useMemo(() => new Set(windowDays(startOffset, endOffset)), [startOffset, endOffset]);
 
   const tb = useMemo(() => trialBalance(entries, days), [entries, days]);
   const diff = tb.debitTotal - tb.creditTotal;
 
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return tb.rows;
+    return tb.rows.filter((r) =>
+      [r.account.code, r.account.name, r.account.type].some((v) => v.toLowerCase().includes(q)),
+    );
+  }, [tb.rows, search]);
+
+  const rangeLabel = RANGES.find((r) => r.id === range)?.label ?? 'Selected period';
+
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Total debits" value={rs(tb.debitTotal)} hint={`Accounts with movement: ${tb.rows.length}`} icon={Scale} />
-        <Metric label="Total credits" value={rs(tb.creditTotal)} hint={opt.label} icon={Scale} />
-        <Metric label="Difference" value={rs(Math.abs(diff))} hint="Must be zero in a double-entry ledger" icon={diff === 0 ? CheckCircle2 : AlertTriangle} tone={diff === 0 ? 'good' : 'bad'} />
-        <Metric label="Entries read" value={entries.filter((e) => days.has(e.date)).length} hint="Nothing here is stored — the trial balance is recomputed from the journal on every render" icon={CheckCircle2} />
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Total Debits"
+          value={rs(tb.debitTotal)}
+          delta=""
+          positive
+          hint={`${tb.rows.length} accounts with movement`}
+          icon={Scale}
+        />
+        <StatCard
+          label="Total Credits"
+          value={rs(tb.creditTotal)}
+          delta=""
+          positive
+          hint={rangeLabel}
+          icon={Scale}
+        />
+        <StatCard
+          label="Difference"
+          value={rs(Math.abs(diff))}
+          delta=""
+          positive={diff === 0}
+          hint={diff === 0 ? 'Ledger is in exact balance' : 'Out of balance — inspect journal'}
+          icon={diff === 0 ? CheckCircle2 : AlertTriangle}
+        />
+        <StatCard
+          label="Journal Entries"
+          value={String(entries.length)}
+          delta=""
+          positive
+          hint="Recomputed live on every render"
+          icon={CheckCircle2}
+        />
       </div>
 
-      <Panel
-        title="Trial balance"
-        subtitle="Net movement per account over the selected window."
-        action={
-          <div role="group" aria-label="Period" className="flex rounded-lg border border-border p-0.5">
-            {periods.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setPeriod(p)}
-                aria-pressed={opt.id === p.id}
-                className={cn('rounded-md px-2.5 py-1 text-[10.5px] font-semibold transition-colors motion-reduce:transition-none', opt.id === p.id ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground')}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-        }
-        className="min-h-0 flex-1"
-        bodyClassName="flex min-h-0 flex-col"
-      >
-        <p
-          role="status"
-          aria-live="polite"
-          className={cn(
-            'flex shrink-0 items-center gap-2 border-b px-4 py-2.5 text-[12px] font-semibold',
-            tb.balanced ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'border-red-200 bg-red-50/70 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300',
-          )}
-        >
-          {tb.balanced ? <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" /> : <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />}
-          {tb.balanced
-            ? `Debits ${rs(tb.debitTotal)} = Credits ${rs(tb.creditTotal)} — the ledger balances for ${opt.label.toLowerCase()}.`
-            : `OUT OF BALANCE by ${rs(Math.abs(diff))} — debits ${rs(tb.debitTotal)} against credits ${rs(tb.creditTotal)}. A posted entry is wrong; the journal will say which day.`}
-        </p>
-
-        {tb.rows.length === 0 ? (
-          <EmptyState
-            icon={Scale}
-            title="No postings in this window"
-            description="The trial balance proves that whatever has been posted balances. Post the first entry from the Journal tab, or widen the period."
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search account code, name, or type..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
-        ) : (
-          <Table columns={tbColumns} caption="Trial balance by account" ariaLabel="Trial balance">
-            {tb.rows.map((r) => (
-              <tr key={r.account.code} className={TABLE_ROW}>
-                <td className={cn(TABLE_CELL, 'pl-4 font-mono text-[11px] tabular-nums text-muted-foreground')}>{r.account.code}</td>
-                <td className={cn(TABLE_CELL, 'font-medium text-foreground')}>{r.account.name}</td>
-                <td className={cn(TABLE_CELL, 'text-right tabular-nums text-foreground')}>{r.debit ? rs(r.debit) : <span className="text-muted-foreground">—</span>}</td>
-                <td className={cn(TABLE_CELL, 'text-right tabular-nums text-foreground')}>{r.credit ? rs(r.credit) : <span className="text-muted-foreground">—</span>}</td>
+        </div>
+      </div>
+
+      {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Code</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Account</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Type</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Debit</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Credit</th>
               </tr>
-            ))}
-            <tr className="border-t-2 border-border bg-muted/40">
-              <td className={cn(TABLE_CELL, 'pl-4 text-[11px] font-bold uppercase tracking-wide text-muted-foreground')} colSpan={2}>
-                Total — sum(debits) {tb.balanced ? '=' : '≠'} sum(credits)
-              </td>
-              <td className={cn(TABLE_CELL, 'text-right text-[12px] font-bold tabular-nums text-foreground')}>{rs(tb.debitTotal)}</td>
-              <td className={cn(TABLE_CELL, 'text-right text-[12px] font-bold tabular-nums text-foreground')}>{rs(tb.creditTotal)}</td>
-            </tr>
-          </Table>
-        )}
-      </Panel>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No posted movements yet" />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((r) => {
+                  const net = r.debit - r.credit;
+                  const dr = net > 0 ? net : 0;
+                  const cr = net < 0 ? -net : 0;
+                  return (
+                    <tr
+                      key={r.account.code}
+                      onClick={() =>
+                        window.dispatchEvent(
+                          new CustomEvent('pos:acc-open-ledger', { detail: { accountCode: r.account.code } }),
+                        )
+                      }
+                      title="Open General Ledger for this account"
+                      className="cursor-pointer transition-colors hover:bg-gray-50"
+                    >
+                      <td className="px-3 py-2.5 align-middle font-mono text-[11px] font-semibold text-gray-900">
+                        {r.account.code}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-medium text-gray-900">
+                        {r.account.name}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span className="inline-flex items-center justify-center rounded-sm bg-gray-100 px-2.5 py-1 text-[11px] font-medium text-gray-700 ring-1 ring-inset ring-gray-500/15">
+                          {r.account.type}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                        {dr > 0 ? rs(dr) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums text-gray-900">
+                        {cr > 0 ? rs(cr) : '—'}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+          <table
+            data-erp-table="true"
+            className="w-full border-collapse text-[12px]"
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <tfoot className="font-semibold">
+              <tr className="tabular-nums">
+                <td className="text-gray-900">Total ({filtered.length})</td>
+                <td className={diff === 0 ? 'text-emerald-700' : 'text-red-600'}>
+                  {diff === 0 ? 'Balanced' : `Variance ${rs(Math.abs(diff))}`}
+                </td>
+                <td />
+                <td className="text-gray-900">{rs(tb.debitTotal)}</td>
+                <td className="text-right text-gray-900">{rs(tb.creditTotal)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }

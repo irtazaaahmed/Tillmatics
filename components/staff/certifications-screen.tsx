@@ -1,38 +1,35 @@
 'use client';
 
-/**
- * Training — person-level compliance certificates.
- *
- * The licence register says the ROOM may trade; this screen says the HANDS may
- * work. The board ranks lapsed and soon-to-lapse certificates, the register
- * groups them by person ("show me this kid's papers") and by kind, and the
- * training-risk panel states the HACCP consequence: a control point nobody on
- * tonight's roster is certified to log is an unmonitored critical limit.
- *
- * HACCP readings in this build ARE attributed to a person — every TempReading
- * carries `byStaffId` (lib/haccp-store.ts) — so the panel can rank training
- * against the roster for tonight AND check the existing log against the
- * renewal chains, instead of guessing.
- */
+// Staff ▸ Training — Food Safety Certifications, HACCP Compliance Gaps, Renewal Chains & Cost Tracking.
 
-import { useMemo, useState } from 'react';
-import { AlertTriangle, BadgeCheck, CalendarClock, GraduationCap, History, ShieldCheck, Users, XCircle } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  EmptyState,
-  FIELD,
-  Metric,
-  Panel,
-  Rail,
-  Scroll,
-  StatusChip,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  Toolbar,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+  AlertTriangle,
+  BadgeCheck,
+  Ban,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  History,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  Textarea,
+  useToast,
+} from '@/components/inventory/inventory-ui';
 import {
   addCert,
   CERT_KINDS,
@@ -42,531 +39,734 @@ import {
   holdsCurrent,
   HYGIENE_KINDS,
   kindLabel,
-  pointNeedsAwareness,
   pointsWithoutTrainedHands,
   readingsLoggedWhileUntrained,
+  renewalChain,
   renewCert,
   setCertStatus,
   updateCert,
   useCertifications,
-  type CertInput,
   type CertKind,
   type CertState,
   type StaffCertification,
 } from '@/lib/certification-store';
-import { useStaff } from '@/lib/staff-store';
-import { fullName } from '@/components/staff/staff-data';
 import { useHaccp } from '@/lib/haccp-store';
 import { formatMoney } from '@/lib/pos-store';
-import { cn } from '@/lib/utils';
+import { useStaff } from '@/lib/staff-store';
+import { fullName, todayISO } from '@/components/staff/staff-data';
+import { registerExportProvider } from '@/lib/csv-export';
 
-/** Word + tone + sort rank per band. Same vocabulary as the licence register. */
-const STATE_META: Record<CertState, { label: string; tone: 'good' | 'warn' | 'bad' | 'idle'; rank: number; icon: typeof BadgeCheck }> = {
-  expired: { label: 'Expired', tone: 'bad', rank: 0, icon: AlertTriangle },
-  due: { label: 'Due ≤7 days', tone: 'bad', rank: 1, icon: CalendarClock },
-  soon: { label: 'Due ≤30 days', tone: 'warn', rank: 2, icon: CalendarClock },
-  valid: { label: 'Current', tone: 'good', rank: 3, icon: BadgeCheck },
-  'no-expiry': { label: 'No expiry', tone: 'good', rank: 4, icon: BadgeCheck },
-  withdrawn: { label: 'Withdrawn', tone: 'idle', rank: 5, icon: XCircle },
-  superseded: { label: 'Superseded', tone: 'idle', rank: 6, icon: History },
+/* -------------------------------- Constants ------------------------------- */
+
+const STATE_OPTIONS: { key: 'all' | 'active-valid' | 'expiring' | 'expired' | 'withdrawn'; label: string }[] = [
+  { key: 'all', label: 'All Records' },
+  { key: 'active-valid', label: 'Valid' },
+  { key: 'expiring', label: 'Due / Soon' },
+  { key: 'expired', label: 'Expired' },
+  { key: 'withdrawn', label: 'Withdrawn' },
+];
+
+const KIND_OPTIONS: { key: 'all' | CertKind; label: string }[] = [
+  { key: 'all', label: 'All Certificates' },
+  ...CERT_KINDS.map((k) => ({ key: k.id, label: k.label })),
+];
+
+const STATE_TONE: Record<CertState, string> = {
+  valid: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  'no-expiry': 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  soon: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  due: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  expired: 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/15',
+  withdrawn: 'bg-gray-100 text-gray-600 ring-1 ring-inset ring-gray-500/15',
+  superseded: 'bg-gray-100 text-gray-500 ring-1 ring-inset ring-gray-400/15',
 };
 
-const fmtDate = (iso: string | null) =>
-  iso ? new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
-
-function daysText(days: number | null): string {
-  if (days === null) return 'never expires';
-  if (days < 0) return `${-days}d overdue`;
-  if (days === 0) return 'expires today';
-  return `${days}d left`;
-}
-
-const isCurrent = (s: CertState) => s === 'valid' || s === 'due' || s === 'soon' || s === 'no-expiry';
-
-interface FormShape {
-  staffId: string;
-  kind: CertKind;
-  issuer: string;
-  referenceNo: string;
-  issuedOn: string;
-  expiresOn: string;
-  cost: string;
-  renewalLeadDays: string;
-  notes: string;
-}
-
-const BLANK_FORM: FormShape = {
-  staffId: '',
-  kind: 'food-hygiene',
-  issuer: '',
-  referenceNo: '',
-  issuedOn: '',
-  expiresOn: '',
-  cost: '',
-  renewalLeadDays: '30',
-  notes: '',
+const STATE_LABEL: Record<CertState, string> = {
+  valid: 'Valid',
+  'no-expiry': 'No Expiry',
+  soon: 'Expiring Soon',
+  due: 'Due Now',
+  expired: 'Expired',
+  withdrawn: 'Withdrawn',
+  superseded: 'Superseded',
 };
 
-function toInput(form: FormShape): CertInput {
-  const meta = certKindMeta(form.kind);
-  const cost = form.cost.trim();
-  return {
-    staffId: form.staffId,
-    kind: form.kind,
-    issuer: form.issuer,
-    referenceNo: form.referenceNo.trim() || null,
-    issuedOn: form.issuedOn || null,
-    // A never-expiring kind is stored undated — the store refuses an invented date.
-    expiresOn: meta?.expiry === 'never' ? null : form.expiresOn || null,
-    cost: cost ? Number.parseFloat(cost.replace(',', '.')) : null,
-    renewalLeadDays: meta?.expiry === 'never' ? 0 : Number.parseInt(form.renewalLeadDays, 10),
-    notes: form.notes || null,
-    status: 'active',
-  };
+const FOOD_ROLES = new Set(['chef', 'cook', 'kitchen', 'manager', 'owner', 'admin', 'waiter']);
+
+const COL_WIDTHS = [205, 185, 145, 95, 110, 95, 110, 140];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
 }
 
-function fromCert(c: StaffCertification): FormShape {
-  return {
-    staffId: c.staffId,
-    kind: c.kind,
-    issuer: c.issuer,
-    referenceNo: c.referenceNo ?? '',
-    issuedOn: c.issuedOn ?? '',
-    expiresOn: c.expiresOn ?? '',
-    cost: c.cost === null ? '' : String(c.cost),
-    renewalLeadDays: String(c.renewalLeadDays),
-    notes: c.notes ?? '',
-  };
-}
-
-const Label = ({ htmlFor, children }: { htmlFor: string; children: React.ReactNode }) => (
-  <label htmlFor={htmlFor} className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-    {children}
-  </label>
-);
-
-type GroupBy = 'person' | 'kind';
+/* ---------------------------------- Root ---------------------------------- */
 
 export default function CertificationsScreen() {
   const certs = useCertifications();
-  const staff = useStaff();
   const haccp = useHaccp();
-  const [now, setNow] = useState(() => new Date());
-  const [form, setForm] = useState<FormShape>(BLANK_FORM);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [groupBy, setGroupBy] = useState<GroupBy>('person');
-  const [renewingId, setRenewingId] = useState<string | null>(null);
-  const [renew, setRenew] = useState({ issuedOn: '', expiresOn: '', cost: '' });
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
+  const staff = useStaff();
+  const { push } = useToast();
 
-  const touch = () => setNow(new Date());
-  const set = (patch: Partial<FormShape>) => setForm((f) => ({ ...f, ...patch }));
+  const [search, setSearch] = useState('');
+  const [stateFilter, setStateFilter] = useState<'all' | 'active-valid' | 'expiring' | 'expired' | 'withdrawn'>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | CertKind>('all');
+  const [stateOpen, setStateOpen] = useState(false);
+  const [kindOpen, setKindOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const nameOf = useMemo(() => {
-    const byId = new Map(staff.map((s) => [s.id, fullName(s)]));
-    return (id: string) => byId.get(id) ?? `${id} (no longer on the roster)`;
-  }, [staff]);
+  // Add / Edit Modal
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<StaffCertification | null>(null);
+  const [staffId, setStaffId] = useState('');
+  const [kind, setKind] = useState<CertKind>('food-hygiene');
+  const [issuer, setIssuer] = useState('');
+  const [referenceNo, setReferenceNo] = useState('');
+  const [issuedOn, setIssuedOn] = useState(todayISO());
+  const [expiresOn, setExpiresOn] = useState('');
+  const [cost, setCost] = useState('');
+  const [notes, setNotes] = useState('');
+  const [formErr, setFormErr] = useState<string | null>(null);
 
-  const rows = useMemo(
+  // Renew Modal
+  const [renewTarget, setRenewTarget] = useState<StaffCertification | null>(null);
+  const [renewIssued, setRenewIssued] = useState(todayISO());
+  const [renewExpires, setRenewExpires] = useState('');
+  const [renewCost, setRenewCost] = useState('');
+  const [renewErr, setRenewErr] = useState<string | null>(null);
+
+  const staffById = useMemo(() => new Map(staff.map((s) => [s.id, s])), [staff]);
+  const nameOf = (id: string) => {
+    const m = staffById.get(id);
+    return m ? fullName(m) : id;
+  };
+
+  // Cross-module HACCP & Food Hygiene compliance diagnostics
+  const uncoveredPoints = useMemo(
+    () => pointsWithoutTrainedHands(certs, staff, haccp.points),
+    [certs, staff, haccp.points],
+  );
+  const untrainedReadings = useMemo(
+    () => readingsLoggedWhileUntrained(certs, haccp.points, haccp.readings),
+    [certs, haccp.points, haccp.readings],
+  );
+  const uncertifiedFoodStaff = useMemo(
     () =>
-      certs
-        .map((cert) => ({ cert, state: certState(cert, now), days: daysRemaining(cert, now) }))
-        .sort(
-          (a, b) =>
-            STATE_META[a.state].rank - STATE_META[b.state].rank ||
-            (a.days ?? Number.MAX_SAFE_INTEGER) - (b.days ?? Number.MAX_SAFE_INTEGER),
-        ),
-    [certs, now],
+      staff.filter(
+        (s) =>
+          s.status === 'active' &&
+          FOOD_ROLES.has(s.role.toLowerCase()) &&
+          !holdsCurrent(certs, s.id, HYGIENE_KINDS),
+      ),
+    [staff, certs],
   );
 
-  const attention = rows.filter((r) => r.state === 'expired' || r.state === 'due' || r.state === 'soon');
-  const expiredCount = rows.filter((r) => r.state === 'expired').length;
-  const due30Count = rows.filter((r) => r.state === 'due' || r.state === 'soon').length;
-  const activeStaff = staff.filter((s) => s.status === 'active');
-  const certifiedPeople = new Set(rows.filter((r) => r.cert.status === 'active' && isCurrent(r.state)).map((r) => r.cert.staffId)).size;
-  const noHygiene = activeStaff.filter((s) => !holdsCurrent(certs, s.id, HYGIENE_KINDS, now));
-  const renewing = rows.find((r) => r.cert.id === renewingId) ?? null;
+  const rows = useMemo(() => {
+    return certs
+      .filter((c) => c.status !== 'superseded')
+      .map((c) => ({
+        c,
+        name: nameOf(c.staffId),
+        st: certState(c),
+        days: daysRemaining(c),
+        chainLen: renewalChain(certs, c.chainId).length,
+      }));
+  }, [certs, staffById]);
 
-  const kindExpires = certKindMeta(form.kind)?.expiry !== 'never';
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (kindFilter !== 'all' && r.c.kind !== kindFilter) return false;
+      if (stateFilter === 'active-valid' && r.st !== 'valid' && r.st !== 'no-expiry') return false;
+      if (stateFilter === 'expiring' && r.st !== 'due' && r.st !== 'soon') return false;
+      if (stateFilter === 'expired' && r.st !== 'expired') return false;
+      if (stateFilter === 'withdrawn' && r.st !== 'withdrawn') return false;
+      if (!q) return true;
+      return [r.name, kindLabel(r.c.kind), r.c.issuer, r.c.referenceNo ?? ''].some((v) =>
+        v.toLowerCase().includes(q),
+      );
+    });
+  }, [rows, stateFilter, kindFilter, search]);
 
-  /* ---- The HACCP consequence: trained hands behind the active control points ---- */
-  const activePoints = haccp.points.filter((p) => p.active);
-  const uncovered = pointsWithoutTrainedHands(certs, activeStaff, activePoints, now);
-  const flaggedReadings = readingsLoggedWhileUntrained(certs, haccp.points, haccp.readings, now);
+  const validCount = rows.filter((r) => r.st === 'valid' || r.st === 'no-expiry').length;
+  const expiringCount = rows.filter((r) => r.st === 'due' || r.st === 'soon').length;
+  const expiredCount = rows.filter((r) => r.st === 'expired').length;
+  const totalCost = filtered.reduce((s, r) => s + (r.c.cost ?? 0), 0);
 
-  const grouped = useMemo(() => {
-    const keyOf = (r: (typeof rows)[number]) => (groupBy === 'person' ? r.cert.staffId : r.cert.kind);
-    const labelOf = (key: string) => (groupBy === 'person' ? nameOf(key) : kindLabel(key as CertKind));
-    const byKey = new Map<string, typeof rows>();
-    for (const r of rows) {
-      const k = keyOf(r);
-      byKey.set(k, [...(byKey.get(k) ?? []), r]);
-    }
-    const worstRank = (list: typeof rows) => Math.min(...list.map((r) => STATE_META[r.state].rank));
-    return [...byKey.entries()]
-      .map(([key, list]) => ({ key, label: labelOf(key), list }))
-      .sort((a, b) => worstRank(a.list) - worstRank(b.list) || a.label.localeCompare(b.label));
-  }, [rows, groupBy, nameOf]);
+  useEffect(() => {
+    return registerExportProvider('certifications', () => ({
+      filename: 'staff-certifications',
+      headers: ['Staff', 'Certificate', 'Issuer', 'Ref No', 'Issued On', 'Expires On', 'Cost', 'State'],
+      rows: filtered.map((r) => [
+        r.name,
+        kindLabel(r.c.kind),
+        r.c.issuer,
+        r.c.referenceNo ?? '',
+        r.c.issuedOn ?? '',
+        r.c.expiresOn ?? 'No expiry',
+        r.c.cost ?? '',
+        STATE_LABEL[r.st],
+      ]),
+    }));
+  }, [filtered]);
 
-  const columns: TableColumn[] = [
-    { label: 'Person', width: 140 },
-    { label: 'Certificate', width: 160 },
-    { label: 'Issuing body', width: 140 },
-    { label: 'Reference', width: 110 },
-    { label: 'Expires', width: 100 },
-    { label: 'Days left', width: 90, align: 'right' },
-    { label: 'Cost', width: 90, align: 'right' },
-    { label: 'Status', width: 115 },
-    { label: 'Actions', width: 150, srLabel: 'Renew, edit or withdraw this certificate' },
-  ];
+  const openNew = (preselectStaffId?: string, preselectKind: CertKind = 'food-hygiene') => {
+    setEditing(null);
+    setStaffId(preselectStaffId ?? staff[0]?.id ?? '');
+    setKind(preselectKind);
+    setIssuer('Punjab Food Authority');
+    setReferenceNo('');
+    setIssuedOn(todayISO());
+    const nextYear = new Date();
+    nextYear.setFullYear(nextYear.getFullYear() + 1);
+    setExpiresOn(certKindMeta(preselectKind)?.expiry === 'never' ? '' : nextYear.toISOString().slice(0, 10));
+    setCost('');
+    setNotes('');
+    setFormErr(null);
+    setModalOpen(true);
+  };
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    const input = toInput(form);
-    const result = editingId ? updateCert(editingId, input) : addCert(input);
-    if (!result.ok) {
-      setFeedback({ kind: 'bad', text: result.errors.join(' ') });
+  const openEdit = (c: StaffCertification) => {
+    setEditing(c);
+    setStaffId(c.staffId);
+    setKind(c.kind);
+    setIssuer(c.issuer);
+    setReferenceNo(c.referenceNo ?? '');
+    setIssuedOn(c.issuedOn ?? '');
+    setExpiresOn(c.expiresOn ?? '');
+    setCost(c.cost !== null ? String(c.cost) : '');
+    setNotes(c.notes ?? '');
+    setFormErr(null);
+    setModalOpen(true);
+  };
+
+  const handleSave = () => {
+    setFormErr(null);
+    const meta = certKindMeta(kind);
+    const parsedCost = cost.trim() ? Number.parseFloat(cost.replace(/,/g, '')) : null;
+    const payload = {
+      staffId,
+      kind,
+      issuer: issuer.trim(),
+      referenceNo: referenceNo.trim() || null,
+      issuedOn: issuedOn.trim() || null,
+      expiresOn: meta?.expiry === 'never' ? null : expiresOn.trim() || null,
+      cost: parsedCost !== null && Number.isFinite(parsedCost) ? parsedCost : null,
+      renewalLeadDays: meta?.defaultLeadDays ?? 14,
+      notes: notes.trim() || null,
+      status: editing?.status ?? ('active' as const),
+    };
+    const out = editing ? updateCert(editing.id, payload) : addCert(payload);
+    if (!out.ok) {
+      setFormErr(out.errors.join(' '));
       return;
     }
-    setFeedback({
-      kind: 'ok',
-      text: editingId ? `${nameOf(input.staffId)} — ${kindLabel(input.kind)} updated.` : `${nameOf(input.staffId)} — ${kindLabel(input.kind)} added to the register.`,
-    });
-    setForm(BLANK_FORM);
-    setEditingId(null);
-    touch();
-  }
+    push(editing ? `Updated certificate for ${nameOf(staffId)}` : `Registered certificate for ${nameOf(staffId)}`, 'success');
+    setModalOpen(false);
+  };
 
-  function submitRenew(e: React.FormEvent) {
-    e.preventDefault();
-    if (!renewing) return;
-    const cost = renew.cost.trim() ? Number.parseInt(renew.cost.replace(/[^0-9-]/g, ''), 10) : null;
-    const result = renewCert(renewing.cert.id, {
-      issuedOn: renew.issuedOn || null,
-      expiresOn: renew.expiresOn,
-      cost: Number.isFinite(cost) ? cost : null,
+  const handleRenew = () => {
+    if (!renewTarget) return;
+    setRenewErr(null);
+    const parsedCost = renewCost.trim() ? Number.parseFloat(renewCost.replace(/,/g, '')) : null;
+    const out = renewCert(renewTarget.id, {
+      issuedOn: renewIssued.trim() || null,
+      expiresOn: renewExpires.trim(),
+      cost: parsedCost !== null && Number.isFinite(parsedCost) ? parsedCost : null,
     });
-    if (!result.ok) {
-      setFeedback({ kind: 'bad', text: result.errors.join(' ') });
+    if (!out.ok) {
+      setRenewErr(out.errors.join(' '));
       return;
     }
-    setFeedback({
-      kind: 'ok',
-      text: `${nameOf(renewing.cert.staffId)} — ${kindLabel(renewing.cert.kind)} renewed to ${fmtDate(renew.expiresOn)}. The lapsed paper stays on the register as superseded.`,
-    });
-    setRenewingId(null);
-    setRenew({ issuedOn: '', expiresOn: '', cost: '' });
-    touch();
-  }
+    push(`Renewed ${kindLabel(renewTarget.kind)} for ${nameOf(renewTarget.staffId)}`, 'success');
+    setRenewTarget(null);
+  };
+
+  const activeKindMeta = certKindMeta(kind);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="People certified" value={certifiedPeople} hint={`of ${activeStaff.length} active on the roster`} icon={GraduationCap} tone="neutral" />
-        <Metric
-          label="Expired certificates"
-          value={expiredCount}
-          hint={expiredCount ? 'A person working under a lapsed paper is the finding an EHO writes up' : 'Nothing on the register has lapsed'}
-          icon={AlertTriangle}
-          tone={expiredCount ? 'bad' : 'good'}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Valid Certificates"
+          value={String(validCount)}
+          delta=""
+          positive
+          hint={`${rows.length} current credentials`}
+          icon={BadgeCheck}
         />
-        <Metric label="Due within 30 days" value={due30Count} hint={due30Count ? 'Book these renewals now, before the shift needs them' : 'Nothing else falls due in a month'} icon={CalendarClock} tone={due30Count ? 'warn' : 'good'} />
-        <Metric
-          label="No current food hygiene"
-          value={noHygiene.length}
-          hint={noHygiene.length ? `${noHygiene.map((s) => fullName(s)).join(', ')} — cannot lawfully handle food tonight` : 'Every active staff member has current hygiene cover'}
-          icon={Users}
-          tone={noHygiene.length ? 'bad' : 'good'}
+        <StatCard
+          label="Due / Expiring Soon"
+          value={String(expiringCount)}
+          delta=""
+          positive={expiringCount === 0}
+          valueClassName={expiringCount > 0 ? 'text-amber-700' : 'text-gray-900'}
+          hint={`${expiredCount} expired credentials`}
+          icon={Clock}
+        />
+        <StatCard
+          label="HACCP Coverage Gaps"
+          value={String(uncoveredPoints.length)}
+          delta=""
+          positive={uncoveredPoints.length === 0}
+          valueClassName={uncoveredPoints.length > 0 ? 'text-red-600' : 'text-gray-900'}
+          hint={
+            untrainedReadings.length > 0
+              ? `${untrainedReadings.length} logs by untrained staff`
+              : 'All active CCP points covered'
+          }
+          icon={ShieldAlert}
+        />
+        <StatCard
+          label="Food-Hygiene Gaps"
+          value={String(uncertifiedFoodStaff.length)}
+          delta=""
+          positive={uncertifiedFoodStaff.length === 0}
+          valueClassName={uncertifiedFoodStaff.length > 0 ? 'text-amber-700' : 'text-gray-900'}
+          hint="Food-handling staff without hygiene cert"
+          icon={ShieldCheck}
         />
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="flex min-h-0 flex-col gap-3">
-          <Panel title="Renew in this order" subtitle="Most urgent first. An expired certificate outranks everything on this list." className="shrink-0">
-            {certs.length === 0 ? (
-              <EmptyState
-                icon={BadgeCheck}
-                title="No staff certificates on file"
-                description="This register holds the papers a person must hold to legally do their job: Food Hygiene (L1/L2), Allergen Awareness, HACCP awareness, First Aid at Work, Fire Marshal, food handler cards. Add each with the dates printed on it — an empty register is honest, a seeded one puts real staff against invented paper."
-              />
-            ) : attention.length === 0 ? (
-              <div className="flex items-center gap-3 px-4 py-6">
-                <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                <p className="text-[12px] text-muted-foreground">Nothing expired and nothing due in the next 30 days.</p>
-              </div>
-            ) : (
-              <Scroll className="max-h-[280px]">
-                {attention.map(({ cert, state, days }) => (
-                  <div key={cert.id} className="group grid grid-cols-[3px_minmax(0,1fr)_auto_auto] items-center gap-x-4 border-b border-gray-100 px-4 py-2.5 transition-colors last:border-b-0 hover:bg-gray-50 dark:border-border dark:hover:bg-muted/50 motion-reduce:transition-none">
-                    <Rail tone={STATE_META[state].tone} className="self-stretch" />
-                    <div className="min-w-0">
-                      <p className="truncate text-[12.5px] font-semibold text-foreground">{nameOf(cert.staffId)}</p>
-                      <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
-                        <span>{kindLabel(cert.kind)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="truncate">{cert.issuer}</span>
-                        {days !== null && <span aria-hidden="true">· <span className="tabular-nums">expires {fmtDate(cert.expiresOn)}</span></span>}
-                      </p>
-                    </div>
-                    <StatusChip tone={STATE_META[state].tone} label={STATE_META[state].label} icon={STATE_META[state].icon} className="justify-self-end" />
-                    <div className="flex items-center gap-3 justify-self-end">
-                      <p className={cn('text-[13px] font-bold tabular-nums', state === 'expired' || state === 'due' ? 'text-red-700 dark:text-red-300' : 'text-amber-700 dark:text-amber-300')} title={cert.expiresOn ? `Expires ${fmtDate(cert.expiresOn)}` : undefined}>
-                        {daysText(days)}
-                      </p>
-                      <button type="button" onClick={() => { setRenewingId(cert.id); setRenew({ issuedOn: '', expiresOn: '', cost: '' }); setFeedback(null); }} className={cn(BTN_GHOST, 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100')}>
-                        Renew
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </Scroll>
-            )}
-          </Panel>
+      {/* Live Food-Safety & HACCP Compliance Action Strip */}
+      {(uncertifiedFoodStaff.length > 0 || uncoveredPoints.length > 0) && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-2 text-xs text-amber-900">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+          {uncoveredPoints.length > 0 && (
+            <span className="font-semibold text-red-700">
+              {uncoveredPoints.length} HACCP control point{uncoveredPoints.length === 1 ? '' : 's'} lack trained handlers ·
+            </span>
+          )}
+          {uncertifiedFoodStaff.length > 0 && (
+            <>
+              <span className="font-semibold">Needs Food Hygiene cert:</span>
+              {uncertifiedFoodStaff.slice(0, 5).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => openNew(m.id, 'food-hygiene')}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-gray-900 hover:bg-gray-900 hover:text-white"
+                >
+                  <Plus className="h-3 w-3" />
+                  {fullName(m)} ({m.role})
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+      )}
 
-          <Panel
-            title="Full register"
-            subtitle="Every certificate on file. Grouped by person — an EHO asks “show me this kid's papers” — or by kind."
-            className="min-h-0 flex-1"
-            action={
-              <Toolbar className="border-0 bg-transparent p-0 shadow-none">
-                {(['person', 'kind'] as GroupBy[]).map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => setGroupBy(g)}
-                    aria-pressed={groupBy === g}
-                    className={cn('h-7 rounded-lg px-2.5 text-[11px] font-semibold transition-colors motion-reduce:transition-none', groupBy === g ? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900' : 'text-muted-foreground hover:bg-muted')}
-                  >
-                    By {g}
-                  </button>
-                ))}
-              </Toolbar>
-            }
+      {/* Row 2: Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search staff, certificate, issuer, or reference #..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+
+        <Popover open={stateOpen} onOpenChange={setStateOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{STATE_OPTIONS.find((s) => s.key === stateFilter)?.label}</span>
+              <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform ${stateOpen ? 'rotate-180' : ''}`} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" sideOffset={6} className="z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl">
+            {STATE_OPTIONS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => {
+                  setStateFilter(s.key);
+                  setStateOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  stateFilter === s.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        <Popover open={kindOpen} onOpenChange={setKindOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{KIND_OPTIONS.find((k) => k.key === kindFilter)?.label}</span>
+              <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform ${kindOpen ? 'rotate-180' : ''}`} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" sideOffset={6} className="z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl">
+            {KIND_OPTIONS.map((k) => (
+              <button
+                key={k.key}
+                type="button"
+                onClick={() => {
+                  setKindFilter(k.key);
+                  setKindOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  kindFilter === k.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {k.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        <Button onClick={() => openNew()} className="h-9 shrink-0">
+          <Plus className="h-3.5 w-3.5" /> Add Certificate
+        </Button>
+      </div>
+
+      {/* Row 3: ERP Table with Expandable Renewal Chain */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
           >
-            <Table columns={columns} caption="Staff certification register" ariaLabel="Staff certifications register" empty={rows.length === 0}>
-              {rows.length === 0 ? (
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Staff Member</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Certificate</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Issuer &amp; Ref</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Issued</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Expires</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Cost</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={columns.length} className="px-4 py-10 text-center text-[12px] text-muted-foreground">
-                    Nothing on file yet. Every certificate you add stays here until withdrawn or superseded — that is the point.
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title={rows.length === 0 ? 'No training certificates logged' : 'No certificates match your filter'} />
                   </td>
                 </tr>
               ) : (
-                grouped.map((group) => (
-                  <tbody key={group.key}>
-                    <tr className="bg-muted/50">
-                      <td colSpan={columns.length} className="px-4 py-1.5 text-[10.5px] font-bold uppercase tracking-[0.08em] text-muted-foreground">
-                        {group.label} · {group.list.length} {group.list.length === 1 ? 'record' : 'records'}
-                      </td>
-                    </tr>
-                    {group.list.map(({ cert, state, days }) => (
-                      <tr key={cert.id} className={cn(TABLE_ROW, state === 'expired' && 'bg-red-50/70 dark:bg-red-950/30', state === 'superseded' && 'opacity-60')}>
-                        <td className={cn(TABLE_CELL, 'truncate font-medium text-foreground')} title={nameOf(cert.staffId)}>
-                          {nameOf(cert.staffId)}
-                        </td>
-                        <td className={cn(TABLE_CELL, 'truncate text-muted-foreground')} title={cert.supersedesId ? 'Renewal in a chain — this replaced an earlier paper' : kindLabel(cert.kind)}>
-                          {kindLabel(cert.kind)}
-                        </td>
-                        <td className={cn(TABLE_CELL, 'truncate text-muted-foreground')}>{cert.issuer}</td>
-                        <td className={cn(TABLE_CELL, 'truncate tabular-nums text-muted-foreground')}>{cert.referenceNo ?? '—'}</td>
-                        <td className={cn(TABLE_CELL, 'tabular-nums')} title={cert.expiresOn ? `Expires at midnight starting ${new Date(`${cert.expiresOn}T00:00:00`).toLocaleString()}` : 'This kind never expires'}>
-                          {fmtDate(cert.expiresOn)}
-                        </td>
-                        <td className={cn(TABLE_CELL, 'text-right font-bold tabular-nums', state === 'expired' || state === 'due' ? 'text-red-700 dark:text-red-300' : 'text-foreground')}>
-                          {state === 'withdrawn' || state === 'superseded' ? '—' : daysText(days)}
-                        </td>
-                        <td className={cn(TABLE_CELL, 'text-right tabular-nums text-muted-foreground')}>{cert.cost === null ? '—' : formatMoney(cert.cost)}</td>
-                        <td className={TABLE_CELL}>
-                          <StatusChip tone={STATE_META[state].tone} label={STATE_META[state].label} icon={STATE_META[state].icon} />
-                        </td>
-                        <td className={cn(TABLE_CELL, 'whitespace-nowrap')}>
-                          <div className="flex items-center gap-1.5">
-                            {cert.expiresOn && state !== 'withdrawn' && state !== 'superseded' && (
-                              <button type="button" onClick={() => { setRenewingId(cert.id); setRenew({ issuedOn: '', expiresOn: '', cost: '' }); setFeedback(null); }} className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')}>Renew</button>
+                filtered.map(({ c, name, st, days, chainLen }) => {
+                  const canRenew = c.status === 'active' && certKindMeta(c.kind)?.expiry !== 'never';
+                  const open = expandedId === c.id;
+                  const chain = open ? renewalChain(certs, c.chainId) : [];
+                  return (
+                    <Fragment key={c.id}>
+                      <tr className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 align-middle">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(open ? null : c.id)}
+                            className="flex w-full items-center gap-2 text-left"
+                          >
+                            {open ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-gray-400" />
                             )}
-                            {state !== 'superseded' && (
-                              <button type="button" onClick={() => { setEditingId(cert.id); setForm(fromCert(cert)); setFeedback(null); }} className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')}>Edit</button>
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-gray-900">{name}</p>
+                              {chainLen > 1 && (
+                                <p className="inline-flex items-center gap-1 text-[10px] text-gray-400">
+                                  <History className="h-2.5 w-2.5" /> {chainLen} records in chain
+                                </p>
+                              )}
+                            </div>
+                          </button>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle font-medium text-gray-800">{kindLabel(c.kind)}</td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <p className="truncate text-gray-800">{c.issuer}</p>
+                          {c.referenceNo && (
+                            <p className="truncate font-mono text-[10px] text-gray-400">{c.referenceNo}</p>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle text-[11px] tabular-nums text-gray-600">
+                          {c.issuedOn ?? '—'}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle text-[11px] tabular-nums">
+                          {c.expiresOn ? (
+                            <>
+                              <span className="text-gray-800">{c.expiresOn}</span>
+                              {days !== null && (
+                                <p className={`text-[10px] ${days < 0 ? 'font-semibold text-red-600' : days <= 30 ? 'font-medium text-amber-700' : 'text-gray-400'}`}>
+                                  {days < 0 ? `${Math.abs(days)}d ago` : `${days}d left`}
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-gray-400">Never</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle tabular-nums text-gray-700">
+                          {c.cost !== null ? formatMoney(c.cost) : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <span className={`inline-flex items-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${STATE_TONE[st]}`}>
+                            {STATE_LABEL[st]}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEdit(c)}
+                              title="Edit certificate"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100"
+                            >
+                              <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                            </button>
+                            {canRenew && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenewTarget(c);
+                                  setRenewIssued(todayISO());
+                                  const next = new Date();
+                                  next.setFullYear(next.getFullYear() + 1);
+                                  setRenewExpires(next.toISOString().slice(0, 10));
+                                  setRenewCost(c.cost !== null ? String(c.cost) : '');
+                                  setRenewErr(null);
+                                }}
+                                title="Renew certificate"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-emerald-700 hover:bg-emerald-50"
+                              >
+                                <RefreshCw className="h-4 w-4" />
+                              </button>
                             )}
-                            {state !== 'withdrawn' && state !== 'superseded' ? (
-                              <button type="button" onClick={() => { setCertStatus(cert.id, 'withdrawn'); touch(); }} className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')} title="Keep the record, drop it from the board">Withdraw</button>
-                            ) : state === 'withdrawn' ? (
-                              <button type="button" onClick={() => { setCertStatus(cert.id, 'active'); touch(); }} className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')}>Restore</button>
-                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextStatus = c.status === 'active' ? 'withdrawn' : 'active';
+                                const out = setCertStatus(c.id, nextStatus);
+                                push(
+                                  out.ok ? `${nextStatus === 'withdrawn' ? 'Withdrew' : 'Restored'} certificate` : out.errors.join(' '),
+                                  out.ok ? 'success' : 'error',
+                                );
+                              }}
+                              title={c.status === 'active' ? 'Withdraw' : 'Restore'}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100"
+                            >
+                              {c.status === 'active' ? <Ban className="h-4 w-4 text-red-600" /> : <RotateCcw className="h-4 w-4 text-emerald-700" />}
+                            </button>
                           </div>
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                ))
+
+                      {open && (
+                        <tr className="bg-gray-50/80">
+                          <td colSpan={COL_WIDTHS.length} className="space-y-2.5 px-6 py-3.5 text-xs">
+                            {c.notes && (
+                              <p className="text-gray-600">
+                                <span className="font-semibold text-gray-900">Notes:</span> {c.notes}
+                              </p>
+                            )}
+                            <div>
+                              <p className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-gray-500">
+                                Renewal History Chain ({chain.length})
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                {chain.map((link) => {
+                                  const lst = certState(link);
+                                  return (
+                                    <div
+                                      key={link.id}
+                                      className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-[11px]"
+                                    >
+                                      <div className="flex items-center gap-2">
+                                        <span className="font-semibold text-gray-900">{link.issuedOn ?? '—'} → {link.expiresOn ?? 'No expiry'}</span>
+                                        <span className={`rounded-sm px-1.5 py-0.5 text-[10px] font-medium ${STATE_TONE[lst]}`}>
+                                          {STATE_LABEL[lst]}
+                                        </span>
+                                      </div>
+                                      <p className="mt-0.5 text-gray-500">
+                                        {link.issuer}{link.referenceNo ? ` · ${link.referenceNo}` : ''}{link.cost !== null ? ` · ${formatMoney(link.cost)}` : ''}
+                                      </p>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })
               )}
-            </Table>
-          </Panel>
+            </tbody>
+          </table>
         </div>
 
-        <div className="flex min-h-0 flex-col gap-3">
-          {renewing && (
-            <Panel title={`Renew — ${nameOf(renewing.cert.staffId)}`} subtitle={`${kindLabel(renewing.cert.kind)} · enter what the renewed paper actually says. The old record stays as superseded.`}>
-              <form onSubmit={submitRenew} className="flex flex-col gap-3 p-4">
-                <div>
-                  <Label htmlFor="cert-renew-issued">New issue date <span className="font-normal normal-case">(optional)</span></Label>
-                  <input id="cert-renew-issued" type="date" value={renew.issuedOn} onChange={(e) => setRenew((r) => ({ ...r, issuedOn: e.target.value }))} className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-                <div>
-                  <Label htmlFor="cert-renew-expiry">New expiry date</Label>
-                  <input id="cert-renew-expiry" type="date" value={renew.expiresOn} onChange={(e) => setRenew((r) => ({ ...r, expiresOn: e.target.value }))} className={cn(FIELD, 'w-full tabular-nums')} required />
-                </div>
-                <div>
-                  <Label htmlFor="cert-renew-cost">Cost paid (Rs) <span className="font-normal normal-case">(optional)</span></Label>
-                  <input id="cert-renew-cost" inputMode="numeric" value={renew.cost} onChange={(e) => setRenew((r) => ({ ...r, cost: e.target.value }))} placeholder="e.g. 5000" className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-                <div className="flex gap-2">
-                  <button type="submit" className={cn(BTN_PRIMARY, 'flex-1 justify-center')}>Confirm renewal</button>
-                  <button type="button" onClick={() => setRenewingId(null)} className={BTN_GHOST}>Cancel</button>
-                </div>
-              </form>
-            </Panel>
-          )}
+        {filtered.length > 0 && (
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="px-3 py-2.5 text-gray-900">Total ({filtered.length})</td>
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                  <td className="px-3 py-2.5 text-right text-gray-900">{formatMoney(totalCost)}</td>
+                  <td />
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
 
-          <Panel title="Training risk" subtitle="Why this register is not paperwork for its own sake.">
-            <div className="flex flex-col gap-3 p-4 text-[12px] leading-relaxed text-muted-foreground">
-              <p>
-                HACCP readings in this build are attributed to a person — every logged reading carries
-                {' '}<span className="font-semibold text-foreground">byStaffId</span>. So the gap below is real: it names the
-                control points nobody on tonight&apos;s roster is certified to log, and the readings already on file that
-                were taken without cover.
-              </p>
-              <div className="rounded-lg border border-border p-3">
-                <p className="flex items-center justify-between">
-                  <span>Active control points</span>
-                  <span className="font-bold tabular-nums text-foreground">{activePoints.length}</span>
-                </p>
-                <p className={cn('mt-1.5 flex items-center justify-between', uncovered.length && 'text-red-700 dark:text-red-300')}>
-                  <span>With no certified hand tonight</span>
-                  <span className="font-bold tabular-nums">{uncovered.length}</span>
-                </p>
-                <p className={cn('mt-1.5 flex items-center justify-between', flaggedReadings.length && 'text-amber-700 dark:text-amber-300')}>
-                  <span>Readings taken without cover that day</span>
-                  <span className="font-bold tabular-nums">{flaggedReadings.length} of {haccp.readings.length}</span>
-                </p>
-              </div>
-              {uncovered.length > 0 && (
-                <ul className="flex flex-col gap-1.5">
-                  {uncovered.map((p) => (
-                    <li key={p.id} className="flex items-start gap-2">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
-                      <span>
-                        <span className="font-semibold text-foreground">{p.name}</span> · {p.location} — needs{' '}
-                        {pointNeedsAwareness(p.kind) ? 'a current Food Hygiene holder with HACCP or Allergen awareness' : 'a current Food Hygiene / handler-card holder'}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {uncovered.length === 0 && activePoints.length > 0 && (
-                <p className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300">
-                  <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" /> Every active control point has at least one certified pair of hands.
-                </p>
-              )}
-              {activePoints.length === 0 && <p>No active control points are registered, so nothing depends on trained hands yet. Set the points up under Compliance → HACCP.</p>}
-              <p className="text-[11px]">
-                A venue can be fully licensed and still be breaking the law tonight because the only trained person on
-                shift let their certificate expire. Process points (cooking, hot holding, cooling) additionally require
-                that the hand judging the deviation holds HACCP or allergen awareness, not just hygiene cover.
-              </p>
+      {/* Add / Edit Certificate Modal */}
+      {modalOpen && (
+        <Modal
+          open={modalOpen}
+          onClose={() => setModalOpen(false)}
+          title={editing ? 'Edit Training Certificate' : 'Add Training Certificate'}
+          subtitle="Track food safety, HACCP, allergen, and workplace training credentials."
+          footer={
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="secondary" onClick={() => setModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSave}>{editing ? 'Save Changes' : 'Add Certificate'}</Button>
             </div>
-          </Panel>
-
-          <Panel title={editingId ? `Edit — ${nameOf(form.staffId) || 'certificate'}` : 'Add certificate'} subtitle="Person first. The register only holds what the paper says.">
-            <form onSubmit={submit} className="flex flex-col gap-3 p-4">
+          }
+        >
+          <div className="space-y-3.5">
+            {formErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {formErr}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <Label htmlFor="cert-person">Person</Label>
-                <select id="cert-person" value={form.staffId} onChange={(e) => set({ staffId: e.target.value })} className={cn(FIELD, 'w-full')} required>
-                  <option value="" disabled>Choose a staff member</option>
+                <FieldLabel>Staff Member</FieldLabel>
+                <Select value={staffId} onChange={(e) => setStaffId(e.target.value)}>
                   {staff.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {fullName(s)}{s.status !== 'active' ? ` (${s.status})` : ''}
+                      {fullName(s)} ({s.role})
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div>
-                <Label htmlFor="cert-kind">Certificate</Label>
-                <select
-                  id="cert-kind"
-                  value={form.kind}
-                  onChange={(e) => {
-                    const kind = e.target.value as CertKind;
-                    const meta = certKindMeta(kind);
-                    set({ kind, expiresOn: meta?.expiry === 'never' ? '' : form.expiresOn, renewalLeadDays: String(meta?.defaultLeadDays ?? 14) });
-                  }}
-                  className={cn(FIELD, 'w-full')}
-                >
+                <FieldLabel>Certificate Type</FieldLabel>
+                <Select value={kind} onChange={(e) => setKind(e.target.value as CertKind)}>
                   {CERT_KINDS.map((k) => (
-                    <option key={k.id} value={k.id}>{k.label}</option>
+                    <option key={k.id} value={k.id}>
+                      {k.label}
+                    </option>
                   ))}
-                </select>
+                </Select>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <Label htmlFor="cert-issuer">Issuing body</Label>
-                  <input id="cert-issuer" value={form.issuer} onChange={(e) => set({ issuer: e.target.value })} placeholder="e.g. Punjab Food Authority" className={cn(FIELD, 'w-full')} autoComplete="off" />
-                </div>
-                <div>
-                  <Label htmlFor="cert-ref">Reference no.</Label>
-                  <input id="cert-ref" value={form.referenceNo} onChange={(e) => set({ referenceNo: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} autoComplete="off" />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <Label htmlFor="cert-issued">Issued on</Label>
-                  <input id="cert-issued" type="date" value={form.issuedOn} onChange={(e) => set({ issuedOn: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-                <div>
-                  <Label htmlFor="cert-expires">Expires on</Label>
-                  <input
-                    id="cert-expires"
-                    type="date"
-                    value={form.expiresOn}
-                    onChange={(e) => set({ expiresOn: e.target.value })}
-                    disabled={!kindExpires}
-                    aria-describedby="cert-expires-hint"
-                    className={cn(FIELD, 'w-full tabular-nums', !kindExpires && 'opacity-50')}
-                  />
-                  <p id="cert-expires-hint" className="mt-1 text-[10.5px] text-muted-foreground">
-                    {kindExpires ? certKindMeta(form.kind)?.expiry === 'required' ? 'This kind always carries a printed expiry.' : 'Optional — enter it only if the paper shows one.' : 'This kind never expires — leave it blank rather than inventing a date.'}
-                  </p>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <Label htmlFor="cert-cost">Cost paid (Rs)</Label>
-                  <input id="cert-cost" inputMode="numeric" value={form.cost} onChange={(e) => set({ cost: e.target.value })} placeholder="blank = unknown" className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-                <div>
-                  <Label htmlFor="cert-lead">Start renewal (days early)</Label>
-                  <input id="cert-lead" inputMode="numeric" value={kindExpires ? form.renewalLeadDays : '0'} onChange={(e) => set({ renewalLeadDays: e.target.value })} disabled={!kindExpires} className={cn(FIELD, 'w-full tabular-nums', !kindExpires && 'opacity-50')} />
-                </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Issuing Body</FieldLabel>
+                <Input value={issuer} onChange={(e) => setIssuer(e.target.value)} placeholder="Punjab Food Authority" />
               </div>
               <div>
-                <Label htmlFor="cert-notes">Notes <span className="font-normal normal-case">(optional)</span></Label>
-                <input id="cert-notes" value={form.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Refresher course booked for March…" className={cn(FIELD, 'w-full')} />
+                <FieldLabel>Reference # (optional)</FieldLabel>
+                <Input value={referenceNo} onChange={(e) => setReferenceNo(e.target.value)} placeholder="PFA-2026-102" />
               </div>
-              <div className="flex gap-2">
-                <button type="submit" className={cn(BTN_PRIMARY, 'flex-1 justify-center')}>{editingId ? 'Save changes' : 'Add to register'}</button>
-                {editingId && (
-                  <button type="button" onClick={() => { setEditingId(null); setForm(BLANK_FORM); setFeedback(null); }} className={BTN_GHOST}>Cancel</button>
-                )}
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <FieldLabel>Issued On</FieldLabel>
+                <Input type="date" value={issuedOn} onChange={(e) => setIssuedOn(e.target.value)} />
               </div>
-              <p role="status" aria-live="polite" className="min-h-[16px] text-[11px] leading-relaxed">
-                {feedback && (
-                  <span className={feedback.kind === 'ok' ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}>
-                    {feedback.text}
-                  </span>
-                )}
-              </p>
-            </form>
-          </Panel>
-        </div>
-      </div>
+              <div>
+                <FieldLabel>
+                  Expires {activeKindMeta?.expiry === 'never' ? '(none)' : activeKindMeta?.expiry === 'required' ? '(req)' : '(opt)'}
+                </FieldLabel>
+                <Input
+                  type="date"
+                  value={expiresOn}
+                  onChange={(e) => setExpiresOn(e.target.value)}
+                  disabled={activeKindMeta?.expiry === 'never'}
+                />
+              </div>
+              <div>
+                <FieldLabel>Training Cost</FieldLabel>
+                <Input value={cost} onChange={(e) => setCost(e.target.value)} inputMode="decimal" placeholder="Optional" />
+              </div>
+            </div>
+            <div>
+              <FieldLabel>Notes (optional)</FieldLabel>
+              <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="Training provider, grade, or scope..." />
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Renew Modal */}
+      {renewTarget && (
+        <Modal
+          open={Boolean(renewTarget)}
+          onClose={() => setRenewTarget(null)}
+          title="Renew Certificate"
+          subtitle={`Supersede ${kindLabel(renewTarget.kind)} for ${nameOf(renewTarget.staffId)} while preserving history in its renewal chain.`}
+          footer={
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="secondary" onClick={() => setRenewTarget(null)}>
+                Cancel
+              </Button>
+              <Button onClick={handleRenew}>Confirm Renewal</Button>
+            </div>
+          }
+        >
+          <div className="space-y-3.5">
+            {renewErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {renewErr}
+              </div>
+            )}
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <FieldLabel>New Issue Date</FieldLabel>
+                <Input type="date" value={renewIssued} onChange={(e) => setRenewIssued(e.target.value)} />
+              </div>
+              <div>
+                <FieldLabel>New Expiry Date</FieldLabel>
+                <Input type="date" value={renewExpires} onChange={(e) => setRenewExpires(e.target.value)} />
+              </div>
+              <div>
+                <FieldLabel>Renewal Cost</FieldLabel>
+                <Input value={renewCost} onChange={(e) => setRenewCost(e.target.value)} inputMode="decimal" placeholder="Optional" />
+              </div>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

@@ -1,68 +1,73 @@
 'use client';
 
-/**
- * Marketing ▸ Offers — the performance register for the till's deal list.
- *
- * There is no `rms:offers` store, deliberately: the real deal list already lives
- * in `pos:deals` (owned and edited by Catalog ▸ Combos) and the real sales live
- * in `pos:orders`. A second "offers" entity would be a second copy to keep in
- * sync. Every number here is computed at render time from those two stores:
- *   · sold / revenue = deal lines on reportable tickets (the till stamps them
- *     `category: 'deals'` with the deal name and the price charged),
- *   · last sold / never sold = the same scan over the FULL order history,
- *     independent of the window selector.
- * No conversion rates, no "views", no uplift attribution — the order records
- * carry nothing that could honestly support those, so they are not shown.
- */
+// Marketing ▸ Deals — Live Performance Register for Till Combo Deals.
 
 import { useMemo, useState } from 'react';
-import { BadgePercent, Calculator, History, PackageX, Pizza } from 'lucide-react';
 import {
-  BTN_GHOST,
-  EmptyState,
-  FIELD,
-  Meter,
-  Metric,
-  Panel,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  Toolbar,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+  BadgePercent,
+  Calculator,
+  ChevronDown,
+  PackageX,
+  Pizza,
+  Search,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import { isDealLine, isReportableOrder, orderDayKey } from '@/lib/campaigns-store';
 import { RANGES, isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { usePosDeals } from '@/lib/pos-deals';
 import { formatMoney, usePosOrders } from '@/lib/pos-store';
-import { cn } from '@/lib/utils';
+
+/* -------------------------------- Constants ------------------------------- */
+
+const rs = (n: number) => formatMoney(n, true);
+
+type DealFilter = 'all' | 'sold' | 'never';
 
 interface DealStats {
   qty: number;
   tickets: number;
   revenue: number;
-  /** Deal lines sitting on voided/held tickets — shown, never hidden. */
   excluded: number;
   lastDay: string | null;
 }
 
-const emptyStats = (): DealStats => ({ qty: 0, tickets: 0, revenue: 0, excluded: 0, lastDay: null });
+const emptyStats = (): DealStats => ({
+  qty: 0,
+  tickets: 0,
+  revenue: 0,
+  excluded: 0,
+  lastDay: null,
+});
 
-const COLUMNS: TableColumn[] = [
-  { label: 'Deal', width: 260 },
-  { label: 'Till price', width: 110, align: 'right' },
-  { label: 'Sold in window', width: 170, align: 'right', srLabel: 'Units sold on reportable tickets in the selected window' },
-  { label: 'Revenue in window', width: 150, align: 'right' },
-  { label: 'Share of deal revenue', width: 180 },
-  { label: 'Ever sold', width: 150, align: 'right', srLabel: 'Last sale across full history, independent of the window' },
-];
+const COL_WIDTHS = [250, 115, 135, 145, 155, 130];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
 
-export default function OffersScreen() {
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
+}
+
+/* ---------------------------------- Root ---------------------------------- */
+
+export default function OffersScreen({ range = '7d' }: { range?: RangeId }) {
   const deals = usePosDeals();
   const orders = usePosOrders();
-  const [rangeId, setRangeId] = useState<RangeId>(RANGES[0]?.id ?? '');
+
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<DealFilter>('all');
+  const [filterOpen, setFilterOpen] = useState(false);
 
   const { inWindow, lifetimeByDeal } = useMemo(() => {
-    const windowed = orders.filter((o) => isReportableOrder(o) && isDayInListWindow(orderDayKey(o), rangeId));
+    const windowed = orders.filter(
+      (o) => isReportableOrder(o) && isDayInListWindow(orderDayKey(o), range),
+    );
     const lifetime: Record<string, DealStats> = {};
     for (const d of deals) lifetime[String(d.id)] = emptyStats();
     for (const o of orders) {
@@ -83,7 +88,7 @@ export default function OffersScreen() {
       }
     }
     return { inWindow: windowed, lifetimeByDeal: lifetime };
-  }, [orders, deals, rangeId]);
+  }, [orders, deals, range]);
 
   const windowStats = useMemo(() => {
     const byDeal: Record<string, DealStats> = {};
@@ -105,124 +110,238 @@ export default function OffersScreen() {
     return byDeal;
   }, [inWindow, deals]);
 
-  const soldInWindow = deals.filter((d) => windowStats[String(d.id)]?.qty > 0);
+  const soldInWindow = deals.filter((d) => (windowStats[String(d.id)]?.qty ?? 0) > 0);
   const windowRevenue = soldInWindow.reduce((s, d) => s + windowStats[String(d.id)].revenue, 0);
   const neverSold = deals.filter((d) => (lifetimeByDeal[String(d.id)]?.qty ?? 0) === 0);
-  const ticketsWithDeals = new Set(inWindow.filter((o) => (o.items ?? []).some((it) => it.category === 'deals')).map((o) => o.id)).size;
-  const windowTicketCount = inWindow.length;
+  const ticketsWithDeals = new Set(
+    inWindow
+      .filter((o) => (o.items ?? []).some((it) => it.category === 'deals'))
+      .map((o) => o.id),
+  ).size;
+  const rangeLabel = RANGES.find((r) => r.id === range)?.label ?? 'Selected period';
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return deals
+      .filter((d) => {
+        const w = windowStats[String(d.id)];
+        const l = lifetimeByDeal[String(d.id)];
+        if (filter === 'sold' && (!w || w.qty === 0)) return false;
+        if (filter === 'never' && l && l.qty > 0) return false;
+        return !q || d.name.toLowerCase().includes(q);
+      })
+      .sort(
+        (a, b) =>
+          (windowStats[String(b.id)]?.revenue ?? 0) - (windowStats[String(a.id)]?.revenue ?? 0),
+      );
+  }, [deals, windowStats, lifetimeByDeal, filter, search]);
+
+  const footerQty = filtered.reduce((s, d) => s + (windowStats[String(d.id)]?.qty ?? 0), 0);
+  const footerRev = filtered.reduce((s, d) => s + (windowStats[String(d.id)]?.revenue ?? 0), 0);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Deals at the till" value={deals.length} hint="The live Catalog ▸ Combos list — edited there, read here" icon={Pizza} />
-        <Metric
-          label="Sold in window"
-          value={soldInWindow.length}
-          hint={`of ${deals.length} deals, across ${ticketsWithDeals} ticket${ticketsWithDeals === 1 ? '' : 's'} carrying a deal (${windowTicketCount} reportable ticket${windowTicketCount === 1 ? '' : 's'} in window)`}
-          icon={BadgePercent}
-          tone={soldInWindow.length ? 'good' : 'neutral'}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Deals at Till"
+          value={String(deals.length)}
+          delta=""
+          positive
+          hint="Synced live from Catalog ▸ Combos"
+          icon={Pizza}
         />
-        <Metric label="Deal revenue in window" value={formatMoney(windowRevenue)} hint="Sum of deal-line totals at the prices actually charged" icon={Calculator} />
-        <Metric
-          label="Never sold"
-          value={neverSold.length}
-          hint={neverSold.length ? `No deal line for: ${neverSold.map((d) => d.name).slice(0, 3).join(', ')}${neverSold.length > 3 ? '…' : ''} — since day one` : 'Every listed deal has sold at least once'}
+        <StatCard
+          label="Sold in Window"
+          value={String(soldInWindow.length)}
+          delta=""
+          positive
+          hint={`${ticketsWithDeals}/${inWindow.length} tickets · ${rangeLabel}`}
+          icon={BadgePercent}
+        />
+        <StatCard
+          label="Deal Revenue"
+          value={rs(windowRevenue)}
+          delta=""
+          positive
+          hint="Charged deal-line totals in window"
+          icon={Calculator}
+        />
+        <StatCard
+          label="Never Sold"
+          value={String(neverSold.length)}
+          delta=""
+          positive={neverSold.length === 0}
+          hint={
+            neverSold.length
+              ? `${neverSold.slice(0, 2).map((d) => d.name).join(', ')}${neverSold.length > 2 ? '…' : ''}`
+              : 'Every listed deal has sold'
+          }
           icon={PackageX}
-          tone={neverSold.length ? 'warn' : 'good'}
         />
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3">
-        <Toolbar className="shrink-0">
-          <label className="text-[11px] font-semibold text-muted-foreground" htmlFor="offer-range">Window</label>
-          <select id="offer-range" className={FIELD} value={rangeId} onChange={(e) => setRangeId(e.target.value)}>
-            {RANGES.map((r) => (
-              <option key={r.id} value={r.id}>{r.label}</option>
-            ))}
-          </select>
-          <span className="text-[11px] text-muted-foreground">
-            “Sold / revenue” follow the window; “Ever sold” reads the whole history — the window never hides a deal that sold outside it.
-          </span>
-        </Toolbar>
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search combo or deal name..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
 
-        <Panel
-          className="min-h-0 flex-1"
-          title="Deal performance"
-          subtitle="Every row is the deal's own lines on real tickets this window: cancelled, refunded, reversed and held tickets are excluded, and their lines are counted out loud in the notes."
-          action={<span className="text-[11px] text-muted-foreground">Prices and combos live in Catalog ▸ Combos</span>}
-        >
-          {deals.length === 0 ? (
-            <EmptyState
-              icon={Pizza}
-              title="No deals at the till yet"
-              description="This screen reads the live combo list from Catalog ▸ Combos — create a deal there (name, price, the items inside it) and it appears here. Nothing is pre-seeded, because a made-up deal would report made-up sales."
-            />
-          ) : windowRevenue === 0 && soldInWindow.length === 0 ? (
-            <EmptyState
-              icon={History}
-              title="No deal sales in this window"
-              description={`${deals.length} deal${deals.length === 1 ? '' : 's'} ${deals.length === 1 ? 'is' : 'are'} at the till, but none appeared on a reportable ticket in the selected window. Widen the window, or sell them — the moment a deal crosses the till it lands in this table.`}
-              action={<BtnWiden onPick={() => setRangeId(RANGES[RANGES.length - 1]?.id ?? rangeId)} />}
-            />
-          ) : (
-            <Table columns={COLUMNS} caption="Deal sales computed from till tickets in the selected window" ariaLabel="Offers" empty={soldInWindow.length === 0}>
-              {deals
-                .slice()
-                .sort((a, b) => (windowStats[String(b.id)]?.revenue ?? 0) - (windowStats[String(a.id)]?.revenue ?? 0))
-                .map((d) => {
-                  const st = windowStats[String(d.id)] ?? emptyStats();
-                  const life = lifetimeByDeal[String(d.id)] ?? emptyStats();
-                  const share = windowRevenue > 0 ? (st.revenue / windowRevenue) * 100 : 0;
+        <Popover open={filterOpen} onOpenChange={setFilterOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>
+                {filter === 'all'
+                  ? 'All Deals'
+                  : filter === 'sold'
+                  ? 'Sold in Window'
+                  : 'Never Sold'}
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-gray-400 transition-transform ${filterOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {(
+              [
+                ['all', 'All Deals'],
+                ['sold', 'Sold in Window'],
+                ['never', 'Never Sold'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => {
+                  setFilter(k);
+                  setFilterOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  filter === k ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      {/* Row 3: ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Deal</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Till Price</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Sold in Window</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Revenue</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Share</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Last Sold</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No deals match your filter" />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((d) => {
+                  const w = windowStats[String(d.id)] ?? emptyStats();
+                  const l = lifetimeByDeal[String(d.id)] ?? emptyStats();
+                  const pct = windowRevenue > 0 ? Math.round((w.revenue / windowRevenue) * 100) : 0;
                   return (
-                    <tr key={d.id} className={cn(TABLE_ROW, st.qty === 0 && 'opacity-60')}>
-                      <td className={TABLE_CELL}>
-                        <p className="truncate font-semibold text-foreground" title={d.description || d.name}>{d.name}</p>
-                        <p className="mt-0.5 text-[10.5px] uppercase tracking-[0.06em] text-muted-foreground">
-                          {d.code} · {d.items?.length ?? 0} item{d.items?.length === 1 ? '' : 's'} inside
-                        </p>
-                      </td>
-                      <td className={cn(TABLE_CELL, 'tabular-nums text-foreground')}>{formatMoney(d.price)}</td>
-                      <td className={cn(TABLE_CELL, 'tabular-nums text-foreground')}>
-                        <p>{st.qty} sold</p>
-                        <p className="text-[10.5px] text-muted-foreground">{st.tickets} ticket{st.tickets === 1 ? '' : 's'}</p>
-                      </td>
-                      <td className={cn(TABLE_CELL, 'tabular-nums text-foreground')}>
-                        {formatMoney(st.revenue)}
-                        {life.excluded > 0 && (
-                          <p className="text-[10.5px] text-muted-foreground" title="Deal lines on cancelled/refunded/reversed tickets — excluded from every figure here">
-                            {life.excluded} line{life.excluded === 1 ? '' : 's'} on voided tickets skipped
+                    <tr key={d.id} className="transition-colors hover:bg-gray-50">
+                      <td className="px-3 py-2.5 align-middle">
+                        <p className="truncate font-semibold text-gray-900">{d.name}</p>
+                        {l.excluded > 0 && (
+                          <p className="text-[10px] text-gray-400">
+                            {l.excluded} voided/held excluded
                           </p>
                         )}
                       </td>
-                      <td className={TABLE_CELL}>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                        {rs(d.price)}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-900">
+                        {w.qty > 0 ? `${w.qty} (${w.tickets} tkt)` : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                        {w.revenue > 0 ? rs(w.revenue) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
                         <div className="flex items-center gap-2">
-                          <Meter value={share} max={100} tone={share >= 33 ? 'emerald' : 'indigo'} className="min-w-[70px] flex-1" />
-                          <span className="w-10 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">{share.toFixed(0)}%</span>
+                          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-gray-100">
+                            <div
+                              className="h-full rounded-full bg-black"
+                              style={{ width: `${Math.max(w.revenue > 0 ? 4 : 0, Math.min(100, pct))}%` }}
+                            />
+                          </div>
+                          <span className="text-[11px] tabular-nums text-gray-500">{pct}%</span>
                         </div>
                       </td>
-                      <td className={cn(TABLE_CELL, 'tabular-nums')}>
-                        {life.lastDay ? (
-                          <span className="text-foreground" title={`${life.qty} sold since day one`}>{life.lastDay}</span>
+                      <td className="px-3 py-2.5 text-right align-middle text-gray-500">
+                        {l.lastDay ? (
+                          l.lastDay
                         ) : (
-                          <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">never sold</span>
+                          <span className="inline-flex items-center justify-center rounded-sm bg-gray-100 px-2.5 py-1 text-[11px] font-medium text-gray-700 ring-1 ring-inset ring-gray-500/15">
+                            Never Sold
+                          </span>
                         )}
                       </td>
                     </tr>
                   );
-                })}
-            </Table>
-          )}
-        </Panel>
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {filtered.length > 0 && (
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="text-gray-900">Total ({filtered.length})</td>
+                  <td />
+                  <td className="text-gray-900">{footerQty}</td>
+                  <td className="text-gray-900">{rs(footerRev)}</td>
+                  <td className="text-gray-500">100%</td>
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
       </div>
     </div>
-  );
-}
-
-/** Tiny helper so the empty-state action stays a house BTN_GHOST. */
-function BtnWiden({ onPick }: { onPick: () => void }) {
-  return (
-    <button type="button" className={BTN_GHOST} onClick={onPick}>
-      Show the full history window
-    </button>
   );
 }

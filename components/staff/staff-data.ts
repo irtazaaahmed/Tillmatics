@@ -1,8 +1,9 @@
-// Shared types, role metadata and realistic mock data for the Staff Management
-// page. Kept in one module so every tab (staff, roles, schedule, attendance,
-// payroll) reads from a single source of truth held in local React state.
+// Shared types, role metadata and validation for the Staff Management page.
+// Kept in one module so every tab (staff, roles, schedule, attendance, payroll)
+// reads from a single source of truth held in local React state.
 
 import { getCurrency } from '@/lib/pos-store';
+import { hasConfiguredPin, verifyPin } from '@/lib/pin-security';
 
 export type RoleKey =
   | 'owner'
@@ -360,21 +361,26 @@ export function initials(s: StaffMember) {
   return `${s.firstName[0] ?? ''}${s.lastName[0] ?? ''}`.toUpperCase();
 }
 
-// The three default accounts, always present in Staff. Every field on them is
-// editable; none of them is deletable (see NO_STAFF_DELETE_ROLES). The PINs
-// mirror the till login codes in app/page.tsx so the record and the keypad
-// agree: cashier 111111, manager 222222, admin 333333.
+// The three default accounts, always present in Staff, exist so the till can be
+// signed into on a fresh device. Every field on them is editable; none of them is
+// deletable (see NO_STAFF_DELETE_ROLES). The PINs mirror the till login codes in
+// app/page.tsx so the record and the keypad agree: cashier 111111, manager
+// 222222, admin 333333.
+//
+// They carry NO invented payroll identity: no email, phone, hire date, salary or
+// rate. Those are blank/zero until the owner fills in the real numbers, so no
+// payslip, tenure or contact in the app ever quotes a figure nobody entered.
 // Owner must stay index 0 — it is the fallback session subject for gating.
 export const INITIAL_STAFF: StaffMember[] = [
   {
     id: 's-admin',
     firstName: 'Admin', lastName: 'User',
     role: 'owner', status: 'active',
-    email: 'admin@brothersfood.pk', phone: '+92 300 0000003',
+    email: '', phone: '',
     shiftStart: '10:00', shiftEnd: '22:00',
     shiftIds: ['sw-morning', 'sw-evening'],
-    employmentType: 'salaried', monthlySalary: 250000, hourlyRate: 1300,
-    hireDate: '2026-01-01',
+    employmentType: 'salaried', monthlySalary: 0, hourlyRate: 0,
+    hireDate: '',
     daysAvailable: [...WEEK_DAYS],
     pin: '333333',
   },
@@ -382,11 +388,11 @@ export const INITIAL_STAFF: StaffMember[] = [
     id: 's-manager',
     firstName: 'Manager', lastName: 'User',
     role: 'manager', status: 'active',
-    email: 'manager@brothersfood.pk', phone: '+92 300 0000002',
+    email: '', phone: '',
     shiftStart: '08:00', shiftEnd: '16:00',
     shiftIds: ['sw-morning'],
-    employmentType: 'salaried', monthlySalary: 120000, hourlyRate: 580,
-    hireDate: '2026-01-01',
+    employmentType: 'salaried', monthlySalary: 0, hourlyRate: 0,
+    hireDate: '',
     daysAvailable: [...WEEK_DAYS],
     pin: '222222',
   },
@@ -394,11 +400,11 @@ export const INITIAL_STAFF: StaffMember[] = [
     id: 's-cashier',
     firstName: 'Cashier', lastName: 'User',
     role: 'cashier', status: 'active',
-    email: 'cashier@brothersfood.pk', phone: '+92 300 0000001',
+    email: '', phone: '',
     shiftStart: '14:00', shiftEnd: '22:00',
     shiftIds: ['sw-evening'],
-    employmentType: 'salaried', monthlySalary: 60000, hourlyRate: 350,
-    hireDate: '2026-01-01',
+    employmentType: 'salaried', monthlySalary: 0, hourlyRate: 0,
+    hireDate: '',
     daysAvailable: [...WEEK_DAYS],
     pin: '111111',
   },
@@ -813,9 +819,10 @@ const PHONE_RE = /^[+()\-\s\d]{7,}$/;
 const normPhone = (p: string) => p.replace(/[^\d]/g, '');
 
 // Only staff with POS/back-office access carry a till login (POS PIN):
-// cashier, manager, and admin (the owner). Every other role has no PIN field.
+// cashier, manager, and admin (the owner). Waiters also carry one — it is the
+// credential the waiter phone app signs in with (6-digit, unique).
 export function roleUsesPin(role: string): boolean {
-  return role === 'cashier' || role === 'manager' || role === 'owner';
+  return role === 'cashier' || role === 'manager' || role === 'owner' || role === 'waiter' || role === 'rider';
 }
 
 /**
@@ -865,9 +872,10 @@ export function validateStaffForm(form: StaffMember, all: StaffMember[]): StaffE
   // it is only required and validated for those roles.
   if (roleUsesPin(form.role)) {
     const pin = (form.pin ?? '').trim();
-    if (!pin) e.pin = 'Password (POS PIN) is required.';
-    else if (!/^\d{6}$/.test(pin)) e.pin = 'PIN must be exactly 6 digits.';
-    else if (all.some((s) => s.id !== form.id && (s.pin ?? '').trim() === pin))
+    const existingHasPin = !!(form.id && all.some((s) => s.id === form.id && hasConfiguredPin(s.pin)));
+    if (!pin && !existingHasPin) e.pin = 'Password (POS PIN) is required.';
+    else if (pin && !/^\d{6}$/.test(pin)) e.pin = 'PIN must be exactly 6 digits.';
+    else if (pin && all.some((s) => s.id !== form.id && verifyPin(pin, s.pin)))
       e.pin = 'This PIN is already used by another staff member.';
   }
 
@@ -881,386 +889,3 @@ export function validateStaffForm(form: StaffMember, all: StaffMember[]): StaffE
   return e;
 }
 
-/* -------------------------------- Demo seed ---------------------------------
- *
- * A profile with only the three default accounts has no rota, no history and no
- * payroll, so every sub-tab reads as empty and cannot be judged. This assembles
- * a working restaurant around them — rota, two months of attendance, leave
- * requests and payroll adjustments — built the day it is asked for, so the
- * screens never show a month nobody is looking at.
- *
- * The rows are generated rather than literal because they have to agree with
- * each other: an attendance day is only priced correctly if it carries the
- * window its member was actually rostered to, and an approved paid leave is only
- * protected if a record exists on those same dates. Writing that by hand rots
- * the first time a date is mistyped.
- */
-
-/** One seeded employee. Pay type comes from the role's default; days available
- *  and shift assignments are derived from `week`, so they cannot drift. */
-interface SeedMember {
-  id: string;
-  first: string;
-  last: string;
-  role: RoleKey;
-  /** Weekday → the shift window worked that day. A missing day is a rest day. */
-  week: Record<string, string>;
-  salary?: number; // Rs/month
-  hourly?: number; // Rs/hour — also the overtime base for every pay type
-  daily?: number; // Rs/day
-  phone: string;
-  hired: string;
-  status?: StaffStatus;
-}
-
-const SHIFT_WINDOWS: Record<string, ShiftTemplate> = INITIAL_SHIFT_TEMPLATES.reduce(
-  (acc, t) => { acc[t.id] = t; return acc; },
-  {} as Record<string, ShiftTemplate>,
-);
-
-// Which service area a role works — labels come from SHIFT_SECTIONS.
-const SECTION_FOR_ROLE: Record<RoleKey, string> = {
-  owner: 'foh',
-  manager: 'foh',
-  'head-chef': 'kitchen',
-  'sous-chef': 'kitchen',
-  'line-cook': 'kitchen',
-  waiter: 'foh',
-  host: 'foh',
-  bartender: 'bar',
-  cashier: 'foh',
-  busser: 'patio',
-  driver: 'foh',
-  rider: 'foh',
-  dishwasher: 'boh',
-  'stock-manager': 'boh',
-};
-
-const SEED_TEAM: SeedMember[] = [
-  {
-    id: 's-chef', first: 'Bilal', last: 'Ahmed', role: 'head-chef',
-    salary: 95000, hourly: 480, phone: '+92 300 1111101', hired: '2024-03-11',
-    week: { Mon: 'sw-morning', Tue: 'sw-morning', Wed: 'sw-morning', Thu: 'sw-morning', Fri: 'sw-evening', Sat: 'sw-evening', Sun: 'sw-evening' },
-  },
-  {
-    id: 's-sous', first: 'Usman', last: 'Tariq', role: 'sous-chef',
-    salary: 64000, hourly: 320, phone: '+92 300 1111102', hired: '2024-09-02',
-    week: { Mon: 'sw-evening', Tue: 'sw-evening', Wed: 'sw-evening', Thu: 'sw-evening', Fri: 'sw-evening', Sat: 'sw-morning', Sun: 'sw-morning' },
-  },
-  {
-    id: 's-cook', first: 'Ayesha', last: 'Khan', role: 'line-cook',
-    salary: 48000, hourly: 250, phone: '+92 301 2221103', hired: '2025-01-20',
-    week: { Mon: 'sw-morning', Tue: 'sw-morning', Thu: 'sw-morning', Fri: 'sw-morning', Sat: 'sw-morning' },
-  },
-  {
-    id: 's-waiter', first: 'Hamza', last: 'Raza', role: 'waiter',
-    hourly: 190, phone: '+92 302 3331104', hired: '2025-06-16',
-    week: { Mon: 'sw-evening', Wed: 'sw-evening', Thu: 'sw-evening', Fri: 'sw-night', Sat: 'sw-night', Sun: 'sw-evening' },
-  },
-  {
-    id: 's-host', first: 'Sana', last: 'Iqbal', role: 'host',
-    hourly: 170, phone: '+92 300 4441106', hired: '2025-02-10',
-    week: { Mon: 'sw-morning', Tue: 'sw-morning', Wed: 'sw-morning', Thu: 'sw-morning', Fri: 'sw-morning', Sat: 'sw-morning' },
-  },
-  {
-    id: 's-bar', first: 'Farhan', last: 'Sheikh', role: 'bartender',
-    hourly: 230, phone: '+92 300 5551107', hired: '2024-07-25', status: 'on-leave',
-    week: { Wed: 'sw-night', Thu: 'sw-night', Fri: 'sw-night', Sat: 'sw-night', Sun: 'sw-night' },
-  },
-  {
-    id: 's-busser', first: 'Talha', last: 'Nadeem', role: 'busser',
-    hourly: 150, phone: '+92 303 6661108', hired: '2026-02-02',
-    week: { Mon: 'sw-evening', Tue: 'sw-evening', Wed: 'sw-evening', Fri: 'sw-evening', Sat: 'sw-evening', Sun: 'sw-evening' },
-  },
-  {
-    id: 's-rider', first: 'Kamran', last: 'Ali', role: 'rider',
-    daily: 2400, hourly: 300, phone: '+92 300 7771109', hired: '2025-04-14',
-    week: { Mon: 'sw-evening', Tue: 'sw-evening', Thu: 'sw-evening', Fri: 'sw-night', Sat: 'sw-night', Sun: 'sw-night' },
-  },
-  {
-    id: 's-driver', first: 'Junaid', last: 'Aslam', role: 'driver',
-    daily: 2000, hourly: 250, phone: '+92 300 8881110', hired: '2025-08-01',
-    week: { Mon: 'sw-own', Tue: 'sw-own', Wed: 'sw-own', Thu: 'sw-own', Fri: 'sw-own', Sat: 'sw-own' },
-  },
-  {
-    id: 's-dish', first: 'Nasir', last: 'Mehmood', role: 'dishwasher',
-    hourly: 130, phone: '+92 311 9991111', hired: '2026-03-09',
-    week: { Mon: 'sw-morning', Tue: 'sw-morning', Wed: 'sw-morning', Thu: 'sw-morning', Fri: 'sw-morning', Sat: 'sw-morning', Sun: 'sw-morning' },
-  },
-  // Off the rota and out of payroll: the row a manager still has to be able to
-  // see, filter and reactivate.
-  {
-    id: 's-stock', first: 'Irfan', last: 'Qureshi', role: 'stock-manager',
-    salary: 56000, hourly: 280, phone: '+92 300 1011112', hired: '2024-05-06',
-    status: 'inactive', week: {},
-  },
-];
-
-// The three default accounts work the rota too, so they are not the empty rows
-// on an otherwise populated screen. Each is rostered only on windows it is
-// already assigned to, and their own records are never rewritten here.
-const CORE_WEEKS: Record<string, Record<string, string>> = {
-  's-admin': { Mon: 'sw-morning', Tue: 'sw-morning', Wed: 'sw-morning', Thu: 'sw-morning', Fri: 'sw-morning', Sat: 'sw-evening' },
-  's-manager': { Mon: 'sw-morning', Tue: 'sw-morning', Wed: 'sw-morning', Thu: 'sw-morning', Fri: 'sw-morning', Sat: 'sw-morning', Sun: 'sw-morning' },
-  's-cashier': { Mon: 'sw-evening', Tue: 'sw-evening', Wed: 'sw-evening', Thu: 'sw-evening', Fri: 'sw-evening', Sat: 'sw-evening', Sun: 'sw-evening' },
-};
-
-// Offsets in days from "today", so the requests are always either recently
-// closed or still live rather than frozen against one calendar.
-interface SeedLeave {
-  staffId: string;
-  type: LeaveType;
-  from: number;
-  to: number;
-  reason: string;
-  status: LeaveStatus;
-  paid: boolean;
-}
-
-const SEED_LEAVE: SeedLeave[] = [
-  { staffId: 's-cook', type: 'annual', from: -9, to: -7, reason: 'Family visit, booked a month ahead', status: 'approved', paid: true },
-  { staffId: 's-sous', type: 'sick', from: -6, to: -5, reason: 'Fever — advised rest by phone', status: 'approved', paid: false },
-  { staffId: 's-bar', type: 'sick', from: -20, to: -14, reason: 'Fractured wrist, cleared to return next week', status: 'approved', paid: true },
-  { staffId: 's-rider', type: 'emergency', from: -12, to: -11, reason: 'Requested at short notice during the dinner rush', status: 'rejected', paid: false },
-  { staffId: 's-waiter', type: 'annual', from: 3, to: 5, reason: 'Wedding in the family', status: 'pending', paid: true },
-  { staffId: 's-cashier', type: 'annual', from: 7, to: 9, reason: 'Visa appointment', status: 'pending', paid: true },
-];
-
-interface SeedAdjustment {
-  staffId: string;
-  type: AdjustmentType;
-  amount: number;
-  note: string;
-  monthsAgo: number;
-}
-
-const SEED_ADJUSTMENTS: SeedAdjustment[] = [
-  { staffId: 's-chef', type: 'bonus', amount: 15000, note: 'Kitchen team incentive', monthsAgo: 0 },
-  { staffId: 's-waiter', type: 'advance', amount: 8000, note: 'Salary advance, recovered next month', monthsAgo: 0 },
-  { staffId: 's-busser', type: 'deduction', amount: 1200, note: 'Broken crockery from the pass', monthsAgo: 0 },
-  { staffId: 's-manager', type: 'bonus', amount: 20000, note: 'Month-close target met', monthsAgo: 0 },
-  { staffId: 's-cook', type: 'bonus', amount: 6000, note: 'Trained two new cooks', monthsAgo: 1 },
-  { staffId: 's-rider', type: 'advance', amount: 5000, note: 'Advance against deliveries', monthsAgo: 1 },
-  { staffId: 's-cashier', type: 'deduction', amount: 1500, note: 'Till shortage at handover', monthsAgo: 1 },
-];
-
-// The day sheet opens on today, so the last day is composed rather than rolled:
-// one rung of the ladder each, and a no-show so the roster reconciliation strip
-// has something to report. Anyone viewing the demo today sees the whole rule
-// spelled out in a single table.
-const TODAY_OUTCOMES: { kind: 'work' | 'half' | 'ot' | 'absent'; late: number }[] = [
-  { kind: 'work', late: 7 },  // inside the grace allowance — costs nothing
-  { kind: 'work', late: 20 }, // ¼ of the day
-  { kind: 'work', late: 45 }, // ½
-  { kind: 'work', late: 85 }, // ¾
-  { kind: 'work', late: 150 }, // a full day
-  { kind: 'work', late: 3 },  // on time
-  { kind: 'half', late: 4 },  // left early
-  { kind: 'ot', late: 0 },    // stayed two hours past the window
-  { kind: 'absent', late: 0 }, // rostered, never arrived
-  { kind: 'work', late: 26 },
-  { kind: 'work', late: 55 },
-];
-
-const pad2 = (n: number) => String(n).padStart(2, '0');
-const toIso = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-const shiftIso = (iso: string, days: number) => {
-  const d = new Date(iso + 'T00:00:00');
-  d.setDate(d.getDate() + days);
-  return toIso(d);
-};
-const toMin = (hhmm: string) => {
-  const [h, m] = hhmm.split(':').map(Number);
-  return (h || 0) * 60 + (m || 0);
-};
-const toHHMM = (min: number) => {
-  const wrapped = ((min % 1440) + 1440) % 1440;
-  return `${pad2(Math.floor(wrapped / 60))}:${pad2(wrapped % 60)}`;
-};
-/** Minutes between two clock readings, forwards across midnight. */
-const spanMin = (from: number, to: number) => (((to - from) % 1440) + 1440) % 1440;
-const round1 = (n: number) => Math.round(n * 10) / 10;
-
-/** FNV-1a. A member-day hashes to the same outcome every time, so the demo does
- *  not reshuffle on each reload of an already-seeded profile. */
-function hash32(key: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i += 1) {
-    h ^= key.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 1;
-}
-
-/** How a rolled day went, spread across every rung of the default ladder. */
-function outcomeFor(roll: number): { kind: 'work' | 'half' | 'ot' | 'absent' | 'holiday'; late: number } {
-  if (roll < 750) return { kind: 'work', late: roll % 9 };           // 0–8 min: grace
-  if (roll < 820) return { kind: 'work', late: 12 + (roll % 18) };  // 11–30: ¼ day
-  if (roll < 875) return { kind: 'work', late: 33 + (roll % 26) };  // 31–60: ½ day
-  if (roll < 915) return { kind: 'work', late: 63 + (roll % 56) };  // 61–120: ¾ day
-  if (roll < 940) return { kind: 'work', late: 125 + (roll % 76) }; // past 120: full day
-  if (roll < 965) return { kind: 'half', late: roll % 6 };
-  if (roll < 985) return { kind: 'ot', late: roll % 5 };
-  if (roll < 998) return { kind: 'absent', late: 0 };
-  return { kind: 'holiday', late: 0 };
-}
-
-function toSeedMember(spec: SeedMember): StaffMember {
-  const days = WEEK_DAYS.filter((d) => spec.week[d]);
-  const primary = SHIFT_WINDOWS[days.length ? spec.week[days[0]] : 'sw-own'];
-  return {
-    id: spec.id,
-    firstName: spec.first,
-    lastName: spec.last,
-    role: spec.role,
-    status: spec.status ?? 'active',
-    email: `${spec.first}.${spec.last}@brothersfood.pk`.toLowerCase(),
-    phone: spec.phone,
-    shiftStart: primary.startTime,
-    shiftEnd: primary.endTime,
-    shiftIds: Array.from(new Set(days.map((d) => spec.week[d]))),
-    employmentType: ROLE_DEFAULT_PAY[spec.role],
-    monthlySalary: spec.salary ?? 0,
-    hourlyRate: spec.hourly ?? 0,
-    dailyRate: spec.daily,
-    hireDate: spec.hired,
-    daysAvailable: days,
-  };
-}
-
-export interface StaffSeed {
-  staff: StaffMember[];
-  shifts: Shift[];
-  attendance: AttendanceRecord[];
-  leave: LeaveRequest[];
-  adjustments: PayrollAdjustment[];
-}
-
-/** The demo team, rota, priced history, leave and adjustments for `today`. */
-export function buildStaffSeed(today: string = todayISO()): StaffSeed {
-  const seeded = SEED_TEAM.map(toSeedMember);
-  const team = [
-    ...SEED_TEAM.map((spec, i) => ({ member: seeded[i], week: spec.week })),
-    ...INITIAL_STAFF.map((m) => ({ member: m, week: CORE_WEEKS[m.id] ?? {} })),
-  ];
-
-  const leave: LeaveRequest[] = SEED_LEAVE.map((l, i) => ({
-    id: `seed-leave-${i + 1}`,
-    staffId: l.staffId,
-    type: l.type,
-    from: shiftIso(today, l.from),
-    to: shiftIso(today, l.to),
-    reason: l.reason,
-    status: l.status,
-    paid: l.paid,
-  }));
-
-  const adjustments: PayrollAdjustment[] = SEED_ADJUSTMENTS.map((a, i) => {
-    const monthStart = new Date(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1 - a.monthsAgo, 1);
-    return {
-      id: `seed-adj-${i + 1}`,
-      staffId: a.staffId,
-      period: toIso(monthStart).slice(0, 7),
-      type: a.type,
-      amount: a.amount,
-      note: a.note,
-    };
-  });
-
-  const shifts: Shift[] = [];
-  for (const { member, week } of team) {
-    for (const day of WEEK_DAYS) {
-      const tpl = SHIFT_WINDOWS[week[day]];
-      if (!tpl) continue;
-      shifts.push({
-        id: `seed-sh-${member.id}-${day}`,
-        staffId: member.id,
-        day,
-        start: tpl.startTime,
-        end: tpl.endTime,
-        templateId: tpl.id,
-        label: tpl.name,
-        section: SECTION_FOR_ROLE[member.role],
-        color: tpl.colorTag,
-        repeatWeekly: true,
-        active: true,
-      });
-    }
-  }
-
-  // Previous month through today: enough history for the month roll-up, the
-  // period selector and the drawer's payroll trend to be real.
-  const cursor = new Date(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 2, 1);
-  const dates: string[] = [];
-  for (;;) {
-    const iso = toIso(cursor);
-    if (iso > today) break;
-    dates.push(iso);
-    cursor.setDate(cursor.getDate() + 1);
-  }
-
-  const approved = leave.filter((l) => l.status === 'approved');
-  const attendance: AttendanceRecord[] = [];
-  let rung = 0;
-  for (const { member, week } of team) {
-    if (member.status === 'inactive') continue;
-    for (const date of dates) {
-      const tpl = SHIFT_WINDOWS[week[weekdayOf(date)]];
-      if (!tpl) continue;
-      const base = {
-        id: `seed-att-${member.id}-${date}`,
-        staffId: member.id,
-        date,
-        windowId: tpl.id,
-        plannedStart: tpl.startTime,
-        plannedEnd: tpl.endTime,
-      };
-      const off = approved.find(
-        (l) => l.staffId === member.id && date >= l.from && date <= l.to,
-      );
-      if (off) {
-        attendance.push({
-          ...base,
-          clockIn: null,
-          clockOut: null,
-          totalHours: 0,
-          status: 'leave',
-          lateMinutes: 0,
-          note: off.paid
-            ? `Approved paid ${LEAVE_TYPE_META[off.type].label.toLowerCase()} leave`
-            : `Approved unpaid ${LEAVE_TYPE_META[off.type].label.toLowerCase()} leave`,
-        });
-        continue;
-      }
-      const forced = date === today ? TODAY_OUTCOMES[rung++ % TODAY_OUTCOMES.length] : null;
-      const { kind, late } = forced ?? outcomeFor(hash32(`${member.id}|${date}`) % 1000);
-      const start = toMin(tpl.startTime);
-      const planned = spanMin(start, toMin(tpl.endTime));
-      if (kind === 'absent' || kind === 'holiday') {
-        attendance.push({
-          ...base,
-          clockIn: null,
-          clockOut: null,
-          totalHours: 0,
-          status: kind,
-          lateMinutes: 0,
-        });
-        continue;
-      }
-      const worked = kind === 'half' ? Math.round(planned / 2) : kind === 'ot' ? planned + 120 : planned;
-      attendance.push({
-        ...base,
-        clockIn: toHHMM(start + late),
-        clockOut: toHHMM(start + late + worked),
-        totalHours: round1(worked / 60),
-        lateMinutes: late,
-        status:
-          kind === 'half' ? 'half-day'
-          : late > DEFAULT_LATENESS_RULE.graceMin ? 'late'
-          : 'on-time',
-      });
-    }
-  }
-
-  return { staff: seeded, shifts, attendance, leave, adjustments };
-}

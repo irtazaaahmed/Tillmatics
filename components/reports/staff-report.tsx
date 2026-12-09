@@ -27,6 +27,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   AXIS_LINE,
   AXIS_TICK,
@@ -56,23 +57,35 @@ import { windowDays } from '@/lib/finance-rollup';
 import { attributedByOperator } from '@/lib/report-queries';
 
 export default function StaffReport({ period = '7d' }: { period?: PeriodId }) {
-  const [range, setRange] = useState<PeriodId>(period);
   const staff = useStaff();
   const attendance = useAttendance();
   const orders = usePosOrders();
   const expenses = useExpenses();
 
+  const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
+
+  const [range, setRange] = useState<PeriodId>(period);
+
   const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
   const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
   const daySet = useMemo(() => new Set(days), [days]);
 
-  const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
   const windowOrders = useMemo(
     () => live.filter((o) => daySet.has(businessDateOf(o.createdAt))),
     [live, daySet],
   );
 
-  const attribution = useMemo(() => attributedByOperator(windowOrders, staff), [windowOrders, staff]);
+  // The window is empty when no clock-in, no attributed ticket and no payroll
+  // run falls inside it — the page then says so instead of printing zeros.
+  const empty =
+    !attendance.some((a) => daySet.has(a.date)) &&
+    windowOrders.length === 0 &&
+    !expenses.some((e) => daySet.has(e.date) && e.description.startsWith(PAYROLL_EXPENSE_PREFIX));
+
+  const attribution = useMemo(
+    () => attributedByOperator(windowOrders, staff),
+    [windowOrders, staff],
+  );
   const byStaff = useMemo(
     () => new Map(attribution.rows.map((r) => [r.staffId, r])),
     [attribution],
@@ -134,18 +147,18 @@ export default function StaffReport({ period = '7d' }: { period?: PeriodId }) {
     .map((r) => ({ name: r.name.split(' ')[0], value: Math.round(r.value) }));
 
   const kpis = [
-    { label: 'On Roster', value: String(rows.length), delta: `${staff.length} total`, positive: true, hint: 'Active staff visible to this report' },
+    { label: 'On Roster', value: String(rows.length), delta: `${staff.length} total`, positive: true, hint: 'Staff visible to this report' },
     { label: 'Days Worked', value: String(totals.days), delta: `${totals.absent} absent`, positive: totals.absent === 0, hint: 'Attendance marked in the window' },
     { label: 'Hours Logged', value: `${Math.round(totals.regularHours + totals.overtimeHours)}h`, delta: `+${Math.round(totals.overtimeHours)}h OT`, positive: true, hint: 'From clock-in/clock-out records' },
-    { label: 'Lateness', value: String(totals.late), delta: `${Math.round(totals.lateMinutes)} min`, positive: totals.late === 0, hint: 'Late arrivals past the grace rule' },
+    { label: 'Lateness', value: String(totals.late), delta: `${Math.round(totals.lateMinutes)} min`, positive: totals.late === 0, hint: 'Late arrivals past grace' },
     { label: 'Payroll Cost', value: currency(payrollInWindow), delta: `${payrollRunsInWindow} run${payrollRunsInWindow === 1 ? '' : 's'}`, positive: true, hint: 'Finalized runs posted in window' },
-    { label: 'Tickets Rung Up', value: String(windowOrders.length), delta: `${attribution.unattributed.tickets} unattributed`, positive: attribution.unattributed.tickets === 0, hint: 'Attributed by the signed-in operator stamp' },
+    { label: 'Tickets Rung Up', value: String(windowOrders.length), delta: `${attribution.unattributed.tickets} unattributed`, positive: attribution.unattributed.tickets === 0, hint: 'By signed-in operator stamp' },
   ];
 
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {kpis.map((c) => (
             <StatCard key={c.label} {...c} />
           ))}
@@ -158,6 +171,15 @@ export default function StaffReport({ period = '7d' }: { period?: PeriodId }) {
         onPeriodChange={setRange}
       />
 
+      {empty ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
+          <p className="text-sm font-semibold text-gray-900">No data yet</p>
+          <p className="max-w-md text-xs leading-relaxed text-gray-500">
+            Once staff clock in or ring up tickets in this window, their hours and sales appear here.
+          </p>
+        </div>
+      ) : (
+        <>
       <Panel
         title="Order Value by Operator"
         subtitle="Settled orders attributed to the name the till stamped at checkout"
@@ -187,14 +209,8 @@ export default function StaffReport({ period = '7d' }: { period?: PeriodId }) {
         title="Staff Record"
         subtitle="Attendance stats from the clock · order value from the cashier stamp · no figures are estimated"
       >
-        {noAttendance && attribution.rows.length === 0 ? (
-          <p className="py-10 text-center text-sm text-gray-400">
-            Nothing to show yet: no attendance marked and no orders attributed in this window. Clock staff
-            in on the Attendance tab and sign in on the till, and their real figures will appear here.
-          </p>
-        ) : (
           <div className="-mx-1 overflow-x-auto">
-            <table className="w-full min-w-[720px] border-collapse text-sm">
+            <table data-erp-table="true" className="w-full min-w-[720px] border-collapse text-sm">
               <thead>
                 <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
                   <th className="px-3 py-2.5 text-left">Staff</th>
@@ -208,6 +224,14 @@ export default function StaffReport({ period = '7d' }: { period?: PeriodId }) {
                 </tr>
               </thead>
               <tbody>
+                {noAttendance && attribution.rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="Nothing to show yet: no attendance marked and no orders attributed in this window." />
+                    </td>
+                  </tr>
+                ) : (
+                  <>
                 {rows.map((r) => (
                   <tr key={r.member.id} className="border-b border-gray-100 hover:bg-gray-50">
                     <td className="px-3 py-2.5 text-left font-semibold text-gray-900">
@@ -246,6 +270,8 @@ export default function StaffReport({ period = '7d' }: { period?: PeriodId }) {
                     <td className="px-3 py-2.5 text-right tabular-nums text-gray-900">{currency(attribution.unattributed.value)}</td>
                   </tr>
                 )}
+                  </>
+                )}
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
@@ -260,13 +286,14 @@ export default function StaffReport({ period = '7d' }: { period?: PeriodId }) {
               </tfoot>
             </table>
           </div>
-        )}
         <p className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-400">
           <span className="inline-flex items-center gap-1"><Clock className="h-3.5 w-3.5" /> Hours are clock-in to clock-out; the first {STANDARD_DAY_HOURS}h a day counts as regular, the rest as OT.</span>
           <span className="inline-flex items-center gap-1"><Timer className="h-3.5 w-3.5" /> "Late" applies the venue's grace rule at punch time.</span>
           <span className="inline-flex items-center gap-1"><UserCheck className="h-3.5 w-3.5" /> Payroll only counts FINALIZED runs — nothing here projects a salary.</span>
         </p>
       </Panel>
+        </>
+      )}
 
       {payrollInWindow === 0 && (
         <p className="flex items-center gap-2 text-xs text-gray-500">

@@ -13,12 +13,14 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { usedBytes } from '@/lib/backup-store';
 import { allowanceLeft, allowancePercent, CLOUD_ALLOWANCE_LABEL, dialFillPercent, formatBytes } from '@/lib/storage-figures';
 import { ARC, DIAL, arcSectorPath, dialPillAt, isDialFilled } from '@/lib/gauge-geometry';
-import { businessDateOf, formatMoney, orderTypeIconSrc, usePosHeldOrders, usePosTables, type PosNotification, type PosOrder } from '@/lib/pos-store';
+import { businessDateOf, formatMoney, usePosHeldOrders, usePosTables, type PosNotification, type PosOrder } from '@/lib/pos-store';
 import { resolveKind, type NotificationPriority } from '@/lib/notifications';
+import { OverviewTabLink, CardFrame } from './shell';
 import { relativeTime } from '@/lib/pos-analytics';
 import type { InventoryItem } from '@/lib/inventory-store';
 import { lowStockRows, movementDirection, movementLocation, recentMovements } from '@/lib/overview-stock-cards';
-import { effectiveKitchenStatus, ORDER_TYPE_LABEL } from '@/components/operations/operations-ui';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
+import { effectiveKitchenStatus } from '@/components/operations/operations-ui';
 
 /** The 270° dial arc the card below the strip uses: 30 capsules — round at the hub, nearly
  *  square at the rim — with the value printed inside the ring. Angles, the path, the fill rule and
@@ -28,7 +30,7 @@ export function DialArc({ value, label, children }: { value: number; label: stri
   const pills = useMemo(() => Array.from({ length: DIAL.segments }, (_, i) => dialPillAt(i)), []);
 
   return (
-    <div className="relative mx-auto h-[238.3px] w-[283.3px] translate-y-[11.1px]">
+    <div className="relative mx-auto aspect-[283.3/238.3] w-full max-w-[283.3px] translate-y-[11.1px]">
       <svg
         viewBox="-8.8651 21.649 217.7302 183.1454"
         role="img"
@@ -73,7 +75,7 @@ export function DialCard({
           that is what lets twMerge drop it and keeps the padding symmetric. */}
       <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
         <div className="grid gap-1.5">
-          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">{title}</CardTitle>
+          <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white"><OverviewTabLink tab="settings">{title}</OverviewTabLink></CardTitle>
           <span className="text-[11px] text-gray-400">{sub}</span>
         </div>
       </CardHeader>
@@ -104,8 +106,8 @@ export function StorageDial({ used, className }: { used?: number | null; classNa
       title="Data Storage"
       sub={
         value === null
-          ? `Reading local dataset · ${CLOUD_ALLOWANCE_LABEL} allowance`
-          : `${formatBytes(value)} local · ${CLOUD_ALLOWANCE_LABEL} allowance`
+          ? 'Reading storage'
+          : `${formatBytes(value)} of ${CLOUD_ALLOWANCE_LABEL}`
       }
       className={className}
     >
@@ -121,54 +123,31 @@ export function StorageDial({ used, className }: { used?: number | null; classNa
   );
 }
 
-export function ChannelCounts({
-  orders,
-  inWindow,
+export function ServiceFloorCard({
   className = 'col-span-12 md:col-span-6 xl:col-span-4',
 }: {
-  orders: PosOrder[];
-  inWindow: Set<string>;
   className?: string;
 }) {
   const tables = usePosTables();
   const heldOrders = usePosHeldOrders();
-  const activeTables = tables.filter((table) => table.isActive).sort((a, b) => a.sortOrder - b.sortOrder).slice(0, 10);
+  const activeTables = tables.filter((table) => table.isActive).sort((a, b) => a.sortOrder - b.sortOrder);
   const occupiedTables = new Set(heldOrders.map((order) => order.tableNumber));
-  const counts = useMemo(() => {
-    const c: Record<PosOrder['orderType'], number> = { 'dine-in': 0, takeaway: 0, delivery: 0 };
-    for (const o of orders) {
-      if (!inWindow.has(businessDateOf(o.createdAt))) continue;
-      c[o.orderType] += 1;
-    }
-    return c;
-  }, [orders, inWindow]);
 
   return (
-    <div className={`grid min-h-[300.7px] grid-cols-3 grid-rows-[auto_minmax(0,1fr)] gap-2 self-stretch ${className}`}>
-      {(Object.keys(ORDER_TYPE_LABEL) as Array<PosOrder['orderType']>).map((key) => (
-        <Card key={key} className="flex aspect-[1/0.65] flex-col items-center justify-center gap-2 pt-0 pb-0">
-          {/* The app's own channel art — the same hosted PNGs `orderTypeIconSrc` gives the
-              cashier's order-type selector, and `mix-blend-multiply` for the same reason it
-              does: the glyphs are dark on transparent, and on a white card a plain render shows
-              a halo. Decorative, because the label underneath already names the channel. */}
-          <img src={orderTypeIconSrc(key)} alt="" className="h-7 w-7 mix-blend-multiply" />
-          <span className="text-xl font-bold tabular-nums text-red-600">{String(counts[key]).padStart(2, '0')}</span>
-          <span className="text-[11px] font-semibold text-black dark:text-white">{ORDER_TYPE_LABEL[key]}</span>
-        </Card>
-      ))}
-      <Card aria-label="Live table occupancy" className="col-span-3 grid min-h-0 grid-cols-5 grid-rows-2 gap-1 overflow-auto bg-white p-2">
+    <CardFrame title={<OverviewTabLink tab="tables">Service floor</OverviewTabLink>} sub="Live tables" className={className} bodyClassName="@container px-4 py-3">
+      <div role="group" aria-label="Live tables" className="grid auto-rows-[112px] grid-cols-[repeat(auto-fit,minmax(min(100%,140px),1fr))] gap-2">
         {activeTables.map((table) => {
           const occupied = occupiedTables.has(table.name);
           return (
-            <div key={table.id} title={`${table.name} · ${table.seats} seats · ${table.area}`} className={`flex min-h-0 min-w-0 flex-col items-center justify-center gap-1 rounded-md border px-1 py-1 ${occupied ? 'border-black bg-black text-white' : 'border-gray-200 bg-white text-black'}`}>
-              <img src="/icons/overview-table.png" alt="" className={`h-7 w-7 shrink-0 object-contain ${occupied ? 'invert' : ''}`} />
-              <span className="w-full truncate text-center text-[10px] font-semibold">{table.name}</span>
+            <div key={table.id} title={`${table.name} · ${table.seats} seats · ${table.area}`} className={`flex min-h-0 min-w-0 flex-col items-center justify-center gap-1 rounded-md border px-1 py-2 ${occupied ? 'border-black bg-black text-white' : 'border-gray-200 bg-white text-black'}`}>
+              <img src="/icons/overview-table.png" alt="" className={`h-9 w-9 shrink-0 object-contain ${occupied ? 'invert' : 'dark:invert'}`} />
+              <span className="w-full truncate text-center text-[11px] font-semibold">{table.name}</span>
             </div>
           );
         })}
-        {!activeTables.length && <p className="col-span-5 self-center text-center text-[11px] text-gray-400">No active tables</p>}
-      </Card>
-    </div>
+        {!activeTables.length && <p className="col-span-full py-3 text-center text-xs text-muted-foreground">No active tables</p>}
+      </div>
+    </CardFrame>
   );
 }
 
@@ -196,24 +175,24 @@ export function OrderStatusCard({
   }, [orders, inWindow]);
   const total = counts.reduce((sum, count) => sum + count, 0);
   const statuses = [
-    { label: 'Completed', color: 'light-dark(#171717, #e5e5e5)', tint: 'light-dark(#e5e5e5, #262626)', detail: 'Served or closed orders' },
-    { label: 'Preparing', color: 'light-dark(#404040, #d4d4d4)', tint: 'light-dark(#ebebeb, #2a2a2a)', detail: 'In the kitchen or preparing' },
-    { label: 'Pending', color: 'light-dark(#737373, #a3a3a3)', tint: 'light-dark(#f0f0f0, #2e2e2e)', detail: 'New orders or ready to be served' },
-    { label: 'Cancelled', color: '#a3a3a3', tint: 'light-dark(#f2f2f2, #303030)', detail: 'Cancelled orders' },
+    { label: 'Completed', color: 'light-dark(#171717, #e5e5e5)', detail: 'Served or closed orders' },
+    { label: 'Preparing', color: 'light-dark(#404040, #d4d4d4)', detail: 'In the kitchen or preparing' },
+    { label: 'Pending', color: 'light-dark(#737373, #a3a3a3)', detail: 'New orders or ready to be served' },
+    { label: 'Cancelled', color: '#a3a3a3', detail: 'Cancelled orders' },
   ];
   let offset = 0;
 
   return (
-    <Card className={`h-[300.7px] gap-3 pt-0 pb-0 ${className}`}>
+    <Card className={`min-h-[300.7px] gap-3 pt-0 pb-0 ${className}`}>
       <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
         <div className="grid gap-1.5">
-          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">Order Status</CardTitle>
-          <span className="text-[11px] text-gray-400">Orders by current status</span>
+          <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white"><OverviewTabLink tab="live-orders">Order Status</OverviewTabLink></CardTitle>
+          <span className="text-[11px] text-gray-400">Current order status</span>
         </div>
       </CardHeader>
-      <CardContent className="px-3 pb-3">
-        <svg viewBox="0 0 200 104" role="img" aria-label={`Order status distribution, ${total} orders`} className="mx-auto block w-full max-w-[260px]">
-          <path d={arcSectorPath(Math.PI, 2 * Math.PI)} fill="#ebebeb" />
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-2 px-3 pb-3">
+        <svg viewBox="0 0 200 104" preserveAspectRatio="xMidYMax meet" role="img" aria-label={`Order status distribution, ${total} orders`} className="mx-auto block min-h-24 w-full max-w-[260px] flex-1">
+          <path d={arcSectorPath(Math.PI, 2 * Math.PI)} className="fill-[#EBEBEB] dark:fill-neutral-700" />
           {statuses.map((status, index) => {
             const fraction = total ? counts[index] / total : 0;
             const start = Math.PI + offset * Math.PI;
@@ -225,15 +204,15 @@ export function OrderStatusCard({
             return <path key={status.label} d={arcSectorPath(start, end)} fill={status.color} />;
           })}
         </svg>
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid shrink-0 grid-cols-4 gap-1">
           {statuses.map((status, index) => (
-            <div key={status.label} title={status.detail} className="flex min-w-0 flex-col items-center gap-2 rounded-md px-0.5 py-2.5" style={{ backgroundColor: status.tint }}>
+            <div key={status.label} title={status.detail} className="flex min-h-28 min-w-0 flex-col items-center justify-between gap-2 rounded-md border border-gray-200 px-0.5 py-3">
               <span className="flex items-center gap-1 text-[11px] font-bold tabular-nums" style={{ color: index === 3 ? 'light-dark(#525252, #a3a3a3)' : status.color }}>
                 <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: status.color }} />
                 {total ? Math.round(counts[index] / total * 100) : 0}%
               </span>
               <span className="text-[13px] font-bold tabular-nums text-black">{counts[index]}</span>
-              <span className="text-[9px] font-semibold text-black">{status.label}</span>
+              <span className="break-words text-center text-[9px] font-semibold text-black">{status.label}</span>
             </div>
           ))}
         </div>
@@ -265,12 +244,12 @@ export function StockMovementsCard({
     <Card className={`h-[300.7px] gap-0 pt-0 pb-0 ${className}`}>
       <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
         <div className="grid gap-1.5">
-          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">Stock Movements</CardTitle>
-          <span className="text-[11px] text-gray-400">Latest inventory in and out</span>
+          <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white">Stock Movements</CardTitle>
+          <span className="text-[11px] text-gray-400">Recent stock activity</span>
         </div>
       </CardHeader>
       <CardContent className="px-0 pb-0">
-        <table className="w-full">
+        <table data-erp-table="true" className="w-full">
           <thead>
             <tr className="border-b border-gray-100 text-left text-[11px] font-semibold text-gray-500 dark:text-gray-400">
               <th className="px-4 py-2">Date</th>
@@ -304,8 +283,8 @@ export function StockMovementsCard({
             })}
             {!rows.length && (
               <tr>
-                <td colSpan={5} className="px-4 py-6 text-center text-[11px] text-gray-400">
-                  No stock movements in this period
+                <td colSpan={5} className="px-3 py-0 align-middle">
+                  <EmptyPanel row title="No stock movements in this period" />
                 </td>
               </tr>
             )}
@@ -327,66 +306,61 @@ export function StockMovementsCard({
  */
 export function ReorderQueueCard({
   items,
-  suppliers,
   className = 'col-span-12 md:col-span-6 xl:col-span-4',
 }: {
   items: InventoryItem[];
-  suppliers: { id: number; name: string }[];
   className?: string;
 }) {
-  const rows = useMemo(() => lowStockRows(items), [items]);
+  const rows = useMemo(() => lowStockRows(items, items.length), [items]);
   return (
-    <Card className={`h-[300.7px] gap-0 pt-0 pb-0 ${className}`}>
-      <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
+    <Card className={`gap-0 pt-0 pb-0 ${className}`}>
+      <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-3.5 [.border-b]:pb-2.5">
         <div className="grid gap-1.5">
-          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">Reorder Queue</CardTitle>
-          <span className="text-[11px] text-gray-400">Items at or under their reorder point</span>
+          <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white"><OverviewTabLink tab="purchase-orders">Reorder Queue</OverviewTabLink></CardTitle>
+          <span className="text-[11px] text-gray-400">Items needing restock</span>
         </div>
       </CardHeader>
-      <CardContent className="px-0 pb-0">
-        {/* table-fixed plus a percentage budget: without it a long supplier name wraps to three
-            lines and the five rows measure 358px against the card's 240px of content. */}
-        <table className="w-full table-fixed">
-          <thead>
-            <tr className="border-b border-gray-100 text-left text-[11px] font-semibold text-gray-500 dark:text-gray-400">
-              <th className="w-[27%] px-4 py-2">Item</th>
-              <th className="w-[13%] px-3 py-2 text-right">On hand</th>
-              <th className="w-[9%] px-3 py-2 text-right">Par</th>
-              <th className="w-[25%] px-3 py-2">Supplier</th>
-              <th className="w-[13%] px-3 py-2 text-right">Order qty</th>
-              <th className="w-[13%] px-4 py-2 text-right">Est. cost</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((i) => {
-              const orderQty = Math.max(0, i.parLevel - i.currentStock);
-              const supplier = suppliers.find((s) => s.id === i.preferredSupplierId)?.name ?? '—';
-              return (
-                <tr key={i.id} className="border-b border-gray-100 text-[12px] text-gray-700 last:border-0 dark:text-gray-300">
-                  <td className="truncate px-4 py-2 font-medium text-black dark:text-white" title={i.name}>{i.name}</td>
-                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
-                    {i.currentStock}
-                    <span className="ml-1 text-gray-400">{i.unit}</span>
-                  </td>
-                  <td className="px-3 py-2 text-right tabular-nums text-gray-500">{i.parLevel}</td>
-                  <td className="truncate px-3 py-2" title={supplier}>{supplier}</td>
-                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
-                    {orderQty}
-                    <span className="ml-1 text-gray-400">{i.unit}</span>
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-2 text-right tabular-nums">{formatMoney(orderQty * i.unitCost)}</td>
-                </tr>
-              );
-            })}
-            {!rows.length && (
-              <tr>
-                <td colSpan={6} className="px-4 py-6 text-center text-[11px] text-gray-400">
-                  Nothing below its reorder level
-                </td>
+      <CardContent className="flex min-h-0 flex-1 flex-col px-4 py-3">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto overscroll-contain rounded-lg border border-border bg-background" tabIndex={0} role="region" aria-label="Reorder Queue items">
+          <table data-erp-table="true" className={`w-full table-auto border-collapse text-[11px]${!rows.length ? ' h-full' : ''}`}>
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm dark:border-gray-200 dark:bg-white dark:bg-none dark:text-black [&_th]:font-normal [&_th]:whitespace-nowrap">
+                <th className="px-4 py-3 text-left">Item</th>
+                <th className="px-4 py-3 text-left">On hand</th>
+                <th className="px-4 py-3 text-left">Par</th>
+                <th className="px-4 py-3 text-left">Order qty</th>
+                <th className="w-px px-4 py-3 text-left">Cost</th>
               </tr>
-            )}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((i) => {
+                const orderQty = Math.max(0, i.parLevel - i.currentStock);
+                return (
+                  <tr key={i.id} className="border-b border-gray-100 text-[11px] text-gray-700 transition-colors last:border-0 hover:bg-gray-50 dark:border-neutral-800 dark:text-gray-300 dark:hover:bg-neutral-900">
+                    <td className="truncate px-4 py-3 text-left font-normal text-black dark:text-white" title={i.name}>{i.name}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-left tabular-nums">
+                      <span className={i.currentStock === 0 ? "text-red-500" : i.currentStock <= i.reorderPoint ? "text-amber-500" : "text-emerald-600"}>{i.currentStock}</span>
+                      <span className="ml-1 text-gray-400">{i.unit}</span>
+                    </td>
+                    <td className="px-4 py-3 text-left tabular-nums text-gray-500">{i.parLevel}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-left tabular-nums">
+                      {orderQty}
+                      <span className="ml-1 text-gray-400">{i.unit}</span>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-left tabular-nums">{formatMoney(orderQty * i.unitCost)}</td>
+                  </tr>
+                );
+              })}
+              {!rows.length && (
+                <tr>
+                  <td colSpan={5} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="Nothing below its reorder level" />
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </CardContent>
     </Card>
   );
@@ -416,33 +390,39 @@ export function NotificationsCard({
   const rows = useMemo(() => [...notifications].sort((a, b) => b.timestamp - a.timestamp), [notifications]);
   const unread = useMemo(() => rows.filter((n) => !n.read).length, [rows]);
   return (
-    <Card className={`h-[300.7px] gap-0 pt-0 pb-0 ${className}`}>
-      <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
+    <Card className={`gap-0 pt-0 pb-0 ${className}`}>
+      <CardHeader className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 border-b border-border px-4 py-3.5 [.border-b]:pb-3.5">
         <div className="grid gap-1.5">
-          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">Notifications</CardTitle>
-          <span className="text-[11px] text-gray-400">Alerts raised by the system, newest first</span>
+          <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white"><OverviewTabLink tab="notifications">Notifications</OverviewTabLink></CardTitle>
+          <span className="text-xs leading-snug text-muted-foreground">Recent alerts</span>
         </div>
         {unread > 0 && (
-          <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-600">
+          <span className="rounded-sm bg-gradient-to-b from-neutral-900 to-black px-2.5 py-1 text-[11px] font-semibold text-white">
             {unread} new
           </span>
         )}
       </CardHeader>
-      <CardContent className="min-h-0 flex-1 overflow-y-auto px-0 pb-0">
-        <ul>
+      <CardContent className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
+        <ul className="space-y-2">
           {rows.map((n) => {
             const kind = resolveKind(n.type);
             return (
-              <li key={n.id} className="flex items-start gap-2.5 border-b border-gray-100 px-4 py-2 last:border-0">
-                <span className={`mt-[6px] h-2 w-2 shrink-0 rounded-full ${PRIORITY_DOT[kind.priority]}`} />
+              <li key={n.id} className={`flex items-start gap-2.5 rounded-r-lg border-l-[3px] bg-background p-3 shadow-sm ring-1 ring-border/60 transition-colors hover:bg-muted/40 ${
+                kind.priority === 'critical'
+                  ? 'border-l-red-400 dark:border-l-red-500'
+                  : kind.priority === 'warning'
+                    ? 'border-l-amber-400 dark:border-l-amber-500'
+                    : kind.priority === 'success' ? 'border-l-emerald-400' : 'border-l-blue-400'
+              }`}>
+                <span className={`mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_DOT[kind.priority]}`} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2">
-                    <p className={`truncate text-[12px] ${n.read ? 'font-semibold text-gray-600 dark:text-gray-300' : 'font-bold text-gray-900 dark:text-white'}`}>
-                      {n.title}
+                    <p className={`truncate text-[12px] ${n.read ? 'font-semibold text-gray-600 dark:text-gray-300' : 'font-semibold text-gray-900 dark:text-white'}`}>
+                      <OverviewTabLink tab={kind.tab}>{n.title}</OverviewTabLink>
                     </p>
-                    <span className="ml-auto shrink-0 text-[11px] tabular-nums text-gray-400">{relativeTime(n.timestamp)}</span>
+                    <span className="ml-auto shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">{relativeTime(n.timestamp)}</span>
                   </div>
-                  <p className="mt-0.5 truncate text-[11px] text-gray-500">{n.message}</p>
+                  <p className="mt-1 truncate text-[11px] leading-relaxed text-muted-foreground" title={n.message}>{n.message}</p>
                 </div>
               </li>
             );

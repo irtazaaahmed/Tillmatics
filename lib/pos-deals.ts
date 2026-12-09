@@ -16,7 +16,7 @@
 // each unit of a choice item (× qty) becomes one picker at the till.
 
 import { useSyncExternalStore } from 'react';
-import { POS_PRODUCTS, catalogProductsSnapshot, type PosProduct } from '@/lib/pos-products';
+import { catalogProductsSnapshot, type PosProduct } from '@/lib/pos-products';
 
 export type DealItem = {
   qty: number;
@@ -84,35 +84,14 @@ export interface PosDeal {
 // a convenient preset in the admin editor.
 export const PIZZA_OPTION_CATEGORIES = ['regular pizza', 'special pizza'];
 
-// Seed contents for the deals that ship with the app (keyed by product id).
-// Pizzas are modelled as generic choice items sourced from the pizza categories,
-// proving the logic is not pizza-specific — swap the categories/options and the
-// same machinery drives drinks, sides, sauces, anything.
-const SEED_DEAL_ITEMS: Record<number, DealItem[]> = {
-  41: [{ qty: 1, label: 'Zinger Burger' }, { qty: 1, label: 'Pizza', choice: true, optionCategories: PIZZA_OPTION_CATEGORIES, size: 'S' }, { qty: 1, label: 'Cola Next (500ml)' }],
-  42: [{ qty: 2, label: 'Zinger Burger' }, { qty: 1, label: 'Pizza', choice: true, optionCategories: PIZZA_OPTION_CATEGORIES, size: 'M' }, { qty: 1, label: 'Cola Next (1.5L)' }],
-  43: [{ qty: 2, label: 'Zinger Burger' }, { qty: 1, label: 'Pizza', choice: true, optionCategories: PIZZA_OPTION_CATEGORIES, size: 'L' }, { qty: 1, label: 'Cola Next (1.5L)' }],
-  44: [{ qty: 1, label: 'Zinger Burger' }, { qty: 2, label: 'Pizza', choice: true, optionCategories: PIZZA_OPTION_CATEGORIES, size: 'M' }, { qty: 1, label: 'Cola Next (1.5L)' }],
-  45: [{ qty: 1, label: 'Zinger Burger' }, { qty: 1, label: 'Pizza', choice: true, optionCategories: PIZZA_OPTION_CATEGORIES, size: 'XL' }, { qty: 5, label: 'Wings' }, { qty: 1, label: 'Cola Next (1.5L)' }],
-};
-
 // Sizes an admin can attach to a choice item (kept generic; not pizza-specific).
 export const DEAL_SIZES = ['S', 'M', 'L', 'XL'] as const;
 /** @deprecated Use DEAL_SIZES. Kept for backwards compatibility. */
 export const DEAL_PIZZA_SIZES = DEAL_SIZES;
 
-// Deals that ship with the app, built from the shared POS catalog + seed items.
-const DEFAULT_DEALS: PosDeal[] = POS_PRODUCTS.filter((p) => p.category === 'deals').map(
-  (p, index) => ({
-    id: p.id,
-    code: `D-${String(index + 1).padStart(2, '0')}`,
-    name: p.name,
-    price: p.price,
-    description: p.description ?? '',
-    items: SEED_DEAL_ITEMS[p.id] ?? [],
-    image: `/products/p${p.id}.png?v=11`,
-  }),
-);
+// No deals ship with the app. The Combos screen starts empty and the till sells
+// only combos the owner actually creates.
+const DEFAULT_DEALS: PosDeal[] = [];
 
 /* ---------------------------- Normalization ------------------------------- */
 

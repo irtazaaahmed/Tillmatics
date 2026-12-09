@@ -36,6 +36,7 @@ import {
 import { windowDays } from '@/lib/finance-rollup';
 import { changeVs } from '@/lib/report-queries';
 import { cn } from '@/lib/utils';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   currency,
   Panel,
@@ -61,15 +62,6 @@ const money = (n: number) => (n ? currency(n) : <span className="text-gray-300">
 const hrs = (n: number) => (n ? `${Math.round(n * 10) / 10} h` : <span className="text-gray-300">—</span>);
 
 export default function LabourReport({ period = '7d' }: { period?: PeriodId }) {
-  const [range, setRange] = useState<PeriodId>(period);
-  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
-  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
-  const daySet = useMemo(() => new Set(days), [days]);
-  const prevDays = useMemo(() => {
-    const span = days.length;
-    return windowDays(opt.startOffset + span, opt.endOffset + span);
-  }, [days.length, opt.startOffset, opt.endOffset]);
-
   const staff = useStaff();
   const attendance = useAttendance();
   const adjustments = useAdjustments();
@@ -78,11 +70,28 @@ export default function LabourReport({ period = '7d' }: { period?: PeriodId }) {
   const runs = usePayrollRuns();
   const expenses = useExpenses();
 
+  const [range, setRange] = useState<PeriodId>(period);
+
+  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
+  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
+  const daySet = useMemo(() => new Set(days), [days]);
+  const prevDays = useMemo(() => {
+    const span = days.length;
+    return windowDays(opt.startOffset + span, opt.endOffset + span);
+  }, [days.length, opt.startOffset, opt.endOffset]);
+
   const windowAttendance = useMemo(() => attendance.filter((a) => daySet.has(a.date)), [attendance, daySet]);
   const prevWindowAttendance = useMemo(() => {
     const prevSet = new Set(prevDays);
     return attendance.filter((a) => prevSet.has(a.date));
   }, [attendance, prevDays]);
+
+  // The window is empty when no clock-in, no finalized run and no booked
+  // payroll falls inside it — the page then says so instead of printing zeros.
+  const empty =
+    !attendance.some((a) => daySet.has(a.date)) &&
+    !Object.values(runs).some((r) => daySet.has(businessDateOf(r.finalizedAt))) &&
+    !expenses.some((e) => daySet.has(e.date) && e.description.startsWith(PAYROLL_EXPENSE_PREFIX));
 
   /* ---- per-staff hours, same rollup as the Staff tab ---- */
 
@@ -170,21 +179,21 @@ export default function LabourReport({ period = '7d' }: { period?: PeriodId }) {
       value: totals.totalHours ? `${Math.round(totals.totalHours * 10) / 10} h` : '—',
       delta: hoursChange.delta,
       positive: hoursChange.pct === null || hoursChange.pct >= 0,
-      hint: `${roster.length} person${roster.length === 1 ? '' : 's'} with attendance in the window`,
+      hint: `${roster.length} person${roster.length === 1 ? '' : 's'} with attendance`,
     },
     {
       label: 'Overtime hours',
       value: totals.overtimeHours ? `${Math.round(totals.overtimeHours * 10) / 10} h` : '—',
       delta: `${totals.totalHours ? Math.round((totals.overtimeHours / totals.totalHours) * 100) : 0}% of hours`,
       positive: totals.overtimeHours <= totals.totalHours * 0.15,
-      hint: 'Beyond the 8-hour standard day — same split the payroll engine uses',
+      hint: 'Beyond the 8-hour standard day',
     },
     {
       label: 'Booked labour cost',
       value: bookedCost ? currency(bookedCost) : '—',
       delta: costChange.delta,
       positive: costChange.pct === null || costChange.pct <= 0,
-      hint: 'Finalized payroll runs dated into this window — the Financial tab’s number',
+      hint: 'Finalized payroll runs in window',
     },
     {
       label: 'Working days',
@@ -198,14 +207,14 @@ export default function LabourReport({ period = '7d' }: { period?: PeriodId }) {
       value: totals.lateMinutes ? `${Math.round(totals.lateMinutes / 6) / 10} h` : '—',
       delta: `${totals.late} late arrival${totals.late === 1 ? '' : 's'}`,
       positive: totals.late === 0,
-      hint: 'Minutes the clock recorded against shift start',
+      hint: 'Minutes against shift start',
     },
     {
       label: 'Absences & leave',
       value: `${totals.absent}/${totals.leaveDays}/${totals.holidayDays}`,
       delta: 'days',
       positive: totals.absent === 0,
-      hint: 'Absent · on leave · holiday, as the register marked them',
+      hint: 'Absent · on leave · holiday',
     },
   ];
 
@@ -220,7 +229,7 @@ export default function LabourReport({ period = '7d' }: { period?: PeriodId }) {
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {kpis.map((c) => (
             <StatCard key={c.label} {...c} />
           ))}
@@ -233,36 +242,49 @@ export default function LabourReport({ period = '7d' }: { period?: PeriodId }) {
         onPeriodChange={setRange}
       />
 
+      {empty ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
+          <p className="text-sm font-semibold text-gray-900">No data yet</p>
+          <p className="max-w-md text-xs leading-relaxed text-gray-500">
+            Once staff clock in or a payroll run is finalized in this window, the labour figures appear here.
+          </p>
+        </div>
+      ) : (
+        <>
       <Panel title="Hours worked" subtitle={`${opt.label} · the same statsForAttendance rollup the Staff tab prints — hours agree or both screens are broken`}>
-        {roster.length === 0 ? (
-          <p className="py-10 text-center text-sm text-gray-400">No attendance was recorded for anyone in this window.</p>
-        ) : (
-          <div className="min-h-0 max-h-[480px] overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
-            <table className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: ROSTER_MIN_W }}>
-              <colgroup>
-                <col style={{ width: NAME_COL_W }} />
-                <col style={{ width: ROLE_COL_W }} />
-                <col style={{ width: NUM_COL_W }} />
-                <col style={{ width: NUM_COL_W }} />
-                <col style={{ width: HRS_COL_W }} />
-                <col style={{ width: HRS_COL_W }} />
-                <col style={{ width: HRS_COL_W }} />
-                <col style={{ width: HRS_COL_W }} />
-              </colgroup>
-              <thead className="sticky top-0 z-10">
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                  <th className="px-3 py-3 text-left font-normal">Person</th>
-                  <th className="px-3 py-3 text-left font-normal">Role</th>
-                  <th className="px-3 py-3 text-center font-normal">Days late</th>
-                  <th className="px-3 py-3 text-center font-normal">Late min</th>
-                  <th className="px-3 py-3 text-right font-normal">Regular</th>
-                  <th className="px-3 py-3 text-right font-normal">Overtime</th>
-                  <th className="px-3 py-3 text-right font-normal">Total</th>
-                  <th className="px-3 py-3 text-center font-normal">Absent / leave / hol</th>
+        <div className="min-h-0 max-h-[480px] overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
+          <table data-erp-table="true" className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: ROSTER_MIN_W }}>
+            <colgroup>
+              <col style={{ width: NAME_COL_W }} />
+              <col style={{ width: ROLE_COL_W }} />
+              <col style={{ width: NUM_COL_W }} />
+              <col style={{ width: NUM_COL_W }} />
+              <col style={{ width: HRS_COL_W }} />
+              <col style={{ width: HRS_COL_W }} />
+              <col style={{ width: HRS_COL_W }} />
+              <col style={{ width: HRS_COL_W }} />
+            </colgroup>
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="px-3 py-3 text-left font-normal">Person</th>
+                <th className="px-3 py-3 text-left font-normal">Role</th>
+                <th className="px-3 py-3 text-center font-normal">Days late</th>
+                <th className="px-3 py-3 text-center font-normal">Late min</th>
+                <th className="px-3 py-3 text-right font-normal">Regular</th>
+                <th className="px-3 py-3 text-right font-normal">Overtime</th>
+                <th className="px-3 py-3 text-right font-normal">Total</th>
+                <th className="px-3 py-3 text-center font-normal">Absent / leave / hol</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {roster.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No attendance was recorded for anyone in this window" />
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {roster.map((r) => (
+              ) : (
+                roster.map((r) => (
                   <tr key={r.member.id} className="group transition-colors hover:bg-gray-100">
                     <td className="px-3 py-3 text-left font-medium text-gray-900">
                       {r.member.firstName} {r.member.lastName}
@@ -278,58 +300,66 @@ export default function LabourReport({ period = '7d' }: { period?: PeriodId }) {
                       {r.stats.absent} / {r.stats.leaveDays} / {r.stats.holidayDays}
                     </td>
                   </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t-2 border-gray-300 bg-gray-50">
-                  <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">Window total</td>
-                  <td />
-                  <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">{totals.late}</td>
-                  <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">{totals.lateMinutes}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{Math.round(totals.regularHours * 10) / 10} h</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{Math.round(totals.overtimeHours * 10) / 10} h</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{Math.round(totals.totalHours * 10) / 10} h</td>
-                  <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-600">
-                    {totals.absent} / {totals.leaveDays} / {totals.holidayDays}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        )}
+                ))
+              )}
+            </tbody>
+            <tfoot>
+              <tr className="border-t-2 border-gray-300 bg-gray-50">
+                <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">Window total</td>
+                <td />
+                <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">{totals.late}</td>
+                <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">{totals.lateMinutes}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{Math.round(totals.regularHours * 10) / 10} h</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{Math.round(totals.overtimeHours * 10) / 10} h</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{Math.round(totals.totalHours * 10) / 10} h</td>
+                <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-600">
+                  {totals.absent} / {totals.leaveDays} / {totals.holidayDays}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
       </Panel>
 
       <Panel
         title="Booked payroll runs"
         subtitle="Finalized runs whose finalize-day is in the window · the expense lines are dated to each run's period end, which can sit outside the window — the KPI above follows the expense date, this table the click"
       >
-        {nothing ? (
-          <p className="py-10 text-center text-sm text-gray-400">No attendance, no finalized runs and no payroll cost inside this window.</p>
-        ) : runsInWindow.length === 0 ? (
-          <p className="py-10 text-center text-sm text-gray-400">No payroll run was finalized inside this window.</p>
-        ) : (
-          <div className="min-h-0 overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
-            <table className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: 860 }}>
-              <colgroup>
-                <col style={{ width: NAME_COL_W + 60 }} />
-                <col style={{ width: 150 }} />
-                <col style={{ width: NUM_COL_W }} />
-                <col style={{ width: NUM_COL_W }} />
-                <col style={{ width: MONEY_COL_W }} />
-                <col style={{ width: MONEY_COL_W }} />
-              </colgroup>
-              <thead className="sticky top-0 z-10">
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                  <th className="px-3 py-3 text-left font-normal">Run</th>
-                  <th className="px-3 py-3 text-left font-normal">Finalized</th>
-                  <th className="px-3 py-3 text-center font-normal">Lines</th>
-                  <th className="px-3 py-3 text-center font-normal">Paid</th>
-                  <th className="px-3 py-3 text-right font-normal">Σ net pay</th>
-                  <th className="px-3 py-3 text-right font-normal">Expense posted</th>
+        <div className="min-h-0 overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
+          <table data-erp-table="true" className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: 860 }}>
+            <colgroup>
+              <col style={{ width: NAME_COL_W + 60 }} />
+              <col style={{ width: 150 }} />
+              <col style={{ width: NUM_COL_W }} />
+              <col style={{ width: NUM_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+            </colgroup>
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="px-3 py-3 text-left font-normal">Run</th>
+                <th className="px-3 py-3 text-left font-normal">Finalized</th>
+                <th className="px-3 py-3 text-center font-normal">Lines</th>
+                <th className="px-3 py-3 text-center font-normal">Paid</th>
+                <th className="px-3 py-3 text-right font-normal">Σ net pay</th>
+                <th className="px-3 py-3 text-right font-normal">Expense posted</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {nothing ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No attendance, no finalized runs and no payroll cost inside this window" />
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {runsInWindow.map(({ run, netSum, paidCount }) => {
+              ) : runsInWindow.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No payroll run was finalized inside this window" />
+                  </td>
+                </tr>
+              ) : (
+                runsInWindow.map(({ run, netSum, paidCount }) => {
                   // The run posted exactly one expense line under its label; its date
                   // is the run's PERIOD END, which is why the KPI (dated by expense)
                   // and this table (dated by click) can window differently.
@@ -344,44 +374,48 @@ export default function LabourReport({ period = '7d' }: { period?: PeriodId }) {
                       <td className="px-3 py-3 text-right tabular-nums text-gray-500">{exp ? currency(exp.amount) : <span className="text-gray-300">—</span>}</td>
                     </tr>
                   );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </Panel>
 
       <Panel
         title="Live payslip estimate"
         subtitle={`What the payroll engine computes for ${scope.label} right now — NOT finalized, nothing was paid against it`}
       >
-        {preview.length === 0 ? (
-          <p className="py-10 text-center text-sm text-gray-400">No one has attendance in this window, so there is nothing to price.</p>
-        ) : (
-          <div className="min-h-0 max-h-[420px] overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
-            <table className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: 760 }}>
-              <colgroup>
-                <col style={{ width: NAME_COL_W }} />
-                <col style={{ width: ROLE_COL_W }} />
-                <col style={{ width: HRS_COL_W }} />
-                <col style={{ width: HRS_COL_W }} />
-                <col style={{ width: MONEY_COL_W }} />
-                <col style={{ width: MONEY_COL_W }} />
-                <col style={{ width: MONEY_COL_W }} />
-              </colgroup>
-              <thead className="sticky top-0 z-10">
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                  <th className="px-3 py-3 text-left font-normal">Person</th>
-                  <th className="px-3 py-3 text-left font-normal">Role</th>
-                  <th className="px-3 py-3 text-right font-normal">Regular h</th>
-                  <th className="px-3 py-3 text-right font-normal">OT h</th>
-                  <th className="px-3 py-3 text-right font-normal">OT pay</th>
-                  <th className="px-3 py-3 text-right font-normal">Gross</th>
-                  <th className="px-3 py-3 text-right font-normal">Net</th>
+        <div className="min-h-0 max-h-[420px] overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
+          <table data-erp-table="true" className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: 760 }}>
+            <colgroup>
+              <col style={{ width: NAME_COL_W }} />
+              <col style={{ width: ROLE_COL_W }} />
+              <col style={{ width: HRS_COL_W }} />
+              <col style={{ width: HRS_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+            </colgroup>
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="px-3 py-3 text-left font-normal">Person</th>
+                <th className="px-3 py-3 text-left font-normal">Role</th>
+                <th className="px-3 py-3 text-right font-normal">Regular h</th>
+                <th className="px-3 py-3 text-right font-normal">OT h</th>
+                <th className="px-3 py-3 text-right font-normal">OT pay</th>
+                <th className="px-3 py-3 text-right font-normal">Gross</th>
+                <th className="px-3 py-3 text-right font-normal">Net</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {preview.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No one has attendance in this window, so there is nothing to price" />
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {preview.map((p) => (
+              ) : (
+                preview.map((p) => (
                   <tr key={p.name} className="group transition-colors hover:bg-gray-100">
                     <td className="px-3 py-3 text-left font-medium text-gray-900">{p.name}</td>
                     <td className="px-3 py-3 text-left text-gray-500">{p.role}</td>
@@ -391,20 +425,20 @@ export default function LabourReport({ period = '7d' }: { period?: PeriodId }) {
                     <td className="px-3 py-3 text-right tabular-nums text-gray-700">{money(p.line.gross)}</td>
                     <td className="px-3 py-3 text-right tabular-nums font-medium text-gray-900">{currency(p.line.net)}</td>
                   </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t-2 border-gray-300 bg-gray-50">
-                  <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">If finalized now</td>
-                  <td colSpan={3} />
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(previewOt)}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(previewGross)}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(previewNet)}</td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        )}
+                ))
+              )}
+            </tbody>
+            <tfoot>
+              <tr className="border-t-2 border-gray-300 bg-gray-50">
+                <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">If finalized now</td>
+                <td colSpan={3} />
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(previewOt)}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(previewGross)}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(previewNet)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
         <p className="mt-3 text-[11px] leading-4 text-gray-400">
           Priced with the rules in force today (overtime multiplier, lateness ladder, leave allowances, salary history per day). It differs
           from &quot;Booked labour cost&quot; whenever a run was finalized for another period, or rates changed after the window — that gap
@@ -412,6 +446,8 @@ export default function LabourReport({ period = '7d' }: { period?: PeriodId }) {
           with the other.
         </p>
       </Panel>
+        </>
+      )}
 
       {(windowHolidays.length > 0 || approvedLeave.length > 0) && (
         <Panel title="Calendar in the window" subtitle="Holidays marked in the overtime rules and leave requests the store has approved">

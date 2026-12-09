@@ -11,7 +11,7 @@
  * What the screen used to print is gone: a fixed seven-day fixture array scaled
  * by the length of the period, invented +% deltas, an "Online" order channel the
  * till never records (it stores dine-in / takeaway / delivery), and a weekday
- * grid relabelled with this week's dates. A quiet period now reads as quiet.
+ * grid relabelled with this week's dates.
  */
 
 import { useMemo, useState } from 'react';
@@ -79,18 +79,25 @@ const longDay = (iso: string) =>
 /* ------------------------------ Component -------------------------------- */
 
 export default function SalesReport({ period = '7d' }: { period?: PeriodId }) {
-  // The admin shell hands down an opening period; switching buckets re-reads the
-  // live orders — it no longer re-scales a baseline.
-  const [range, setRange] = useState<PeriodId>(period);
   const orders = usePosOrders();
-
-  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
-  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
-  const inWindow = useMemo(() => new Set(days), [days]);
 
   // Cancelled tickets are dropped exactly as Financials and the dashboard drop
   // them, so no two screens disagree about what a sale was worth.
   const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
+
+  // The admin shell hands down an opening period; switching buckets re-reads
+  // the live orders.
+  const [range, setRange] = useState<PeriodId>(period);
+  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
+  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
+  const inWindow = useMemo(() => new Set(days), [days]);
+
+  // The window is empty when no settled ticket falls inside it — the page then
+  // says so instead of drawing charts over zeros.
+  const empty = useMemo(
+    () => !live.some((o) => inWindow.has(businessDateOf(o.createdAt))),
+    [live, inWindow],
+  );
 
   const rows = useMemo(() => salesByDay(days, live), [days, live]);
   const totals = useMemo(() => sumSalesRows(rows), [rows]);
@@ -110,31 +117,28 @@ export default function SalesReport({ period = '7d' }: { period?: PeriodId }) {
   const typeMix = useMemo(() => orderTypeSplit(windowOrders), [windowOrders]);
   const chart = useMemo(() => rows.map((r) => ({ ...r, label: shortDay(r.day) })), [rows]);
 
-  const empty = totals.tickets === 0;
-  const emptyNote = `No tickets were settled in the ${opt.label.toLowerCase()} window. Close a sale on the till and this screen fills in from it — nothing here is simulated.`;
-
   const kpis = [
     {
       label: 'Gross Sales',
       value: currency(totals.gross),
       ...periodChange(totals.gross, previous.gross),
-      hint: 'Items before discounts · excludes cancelled',
+      hint: 'Pre-discount, cancels excluded',
     },
     {
       label: 'Net Sales',
       value: currency(totals.net),
       ...periodChange(totals.net, previous.net),
-      hint: 'Ticket totals — after discounts, GST included',
+      hint: 'After discounts, GST included',
     },
     {
       label: 'Orders',
       value: totals.tickets.toLocaleString(),
       ...periodChange(totals.tickets, previous.tickets),
-      hint: `Live tickets settled in the window`,
+      hint: 'Settled tickets in window',
     },
     {
       label: 'Avg Order Value',
-      value: empty ? '—' : formatMoney(totals.aov),
+      value: formatMoney(totals.aov),
       ...periodChange(totals.aov, previous.aov),
       hint: 'Net sales per order',
     },
@@ -144,20 +148,20 @@ export default function SalesReport({ period = '7d' }: { period?: PeriodId }) {
       ...periodChange(totals.givenBack, previous.givenBack),
       // Money going back out is not a gain.
       positive: totals.givenBack <= previous.givenBack,
-      hint: 'Give-backs recorded on these tickets',
+      hint: 'Give-backs on these tickets',
     },
     {
       label: 'Tax Collected',
       value: currency(totals.tax),
       ...periodChange(totals.tax, previous.tax),
-      hint: 'GST the till stamped at checkout',
+      hint: 'GST stamped at checkout',
     },
   ];
 
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {kpis.map((card) => (
             <StatCard key={card.label} {...card} />
           ))}
@@ -170,11 +174,17 @@ export default function SalesReport({ period = '7d' }: { period?: PeriodId }) {
         onPeriodChange={setRange}
       />
 
+      {empty ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
+          <p className="text-sm font-semibold text-gray-900">No data yet</p>
+          <p className="max-w-md text-xs leading-relaxed text-gray-500">
+            Once tickets are rung up in this window, the sales breakdown appears here.
+          </p>
+        </div>
+      ) : (
+        <>
       <Panel title="Sales Trend" subtitle="Net sales and ticket volume per business day">
-        {empty ? (
-          <p className="py-10 text-center text-sm text-gray-400">{emptyNote}</p>
-        ) : (
-          <div className="h-[300px] w-full">
+        <div className="h-[300px] w-full">
             <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <ComposedChart data={chart} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
@@ -212,11 +222,9 @@ export default function SalesReport({ period = '7d' }: { period?: PeriodId }) {
               </ComposedChart>
             </ResponsiveContainer>
           </div>
-        )}
       </Panel>
 
-      {!empty && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Panel title="Sales by Order Type" subtitle="Net sales by the channel the ticket was rung up on">
             <div className="h-[260px] w-full">
               <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
@@ -264,15 +272,11 @@ export default function SalesReport({ period = '7d' }: { period?: PeriodId }) {
               Change given back is not counted as tender; &quot;On account&quot; is credit still owed to you.
             </p>
           </Panel>
-        </div>
-      )}
+      </div>
 
       <Panel title="Daily Sales Breakdown" subtitle="Gross, deductions, tax and net per business day">
-        {empty ? (
-          <p className="py-10 text-center text-sm text-gray-400">{emptyNote}</p>
-        ) : (
-          <div className="-mx-1 overflow-x-auto">
-            <table className="w-full min-w-[720px] border-collapse text-sm [&_td]:text-center [&_th]:text-center">
+        <div className="-mx-1 overflow-x-auto">
+            <table data-erp-table="true" className="w-full min-w-[720px] border-collapse text-sm [&_td]:text-center [&_th]:text-center">
               <thead>
                 <tr className="border-b border-gray-200 bg-black text-xs font-bold uppercase tracking-wide text-gray-100">
                   <th className="px-3 py-2.5">Date</th>
@@ -327,8 +331,9 @@ export default function SalesReport({ period = '7d' }: { period?: PeriodId }) {
               </tfoot>
             </table>
           </div>
-        )}
       </Panel>
+        </>
+      )}
     </div>
   );
 }

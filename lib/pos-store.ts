@@ -880,17 +880,29 @@ const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
  * host machine's zone, so a venue's day is correct regardless of where the
  * server or browser runs.
  *
+ * A timestamp that does not resolve to a real instant returns `UNDATED` instead
+ * of throwing: `Intl` rejects an Invalid Date with a RangeError, and one such row
+ * — restored from a backup, or written by an older build — would blank every
+ * dashboard and report that buckets orders by day. No window contains `UNDATED`,
+ * so callers that filter on it drop the row rather than invent a day for it.
+ *
  * Unit-test-style examples (timezone "America/New_York", dayCutoffMin = 300 / 5am):
  *   computeBusinessDate(<Mon 2024-06-10 16:30 ET>) -> "2024-06-10"  (after cutoff)
  *   computeBusinessDate(<Tue 2024-06-11 01:00 ET>) -> "2024-06-10"  (before 5am -> prev day)
  *   computeBusinessDate(<Tue 2024-06-11 06:00 ET>) -> "2024-06-11"  (after cutoff)
  *   computeBusinessDate(<Tue 2024-06-11 05:00 ET>) -> "2024-06-11"  (exactly at cutoff = current day)
  */
+/** What `computeBusinessDate` returns for a timestamp that is not a real instant.
+ *  Not a valid ISO date, so no day window can ever match it. */
+const UNDATED = '0000-00-00';
+
 export function computeBusinessDate(
   timestampMs: number,
   settings: BusinessSettings = getBusinessSettings(),
 ): string {
   const { dayCutoffMin, timezone } = settings;
+  const at = new Date(timestampMs);
+  if (Number.isNaN(at.getTime())) return UNDATED;
   // Wall-clock Y/M/D/H/M in the configured timezone (en-CA -> ISO-ordered, 24h).
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone,
@@ -900,7 +912,7 @@ export function computeBusinessDate(
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).formatToParts(new Date(timestampMs));
+  }).formatToParts(at);
   const part = (t: string) => parts.find((p) => p.type === t)?.value ?? '0';
   let year = Number(part('year'));
   let month = Number(part('month'));
@@ -1043,23 +1055,12 @@ const BUSINESS_SETTINGS_KEY = 'pos:business-settings';
 /** One-shot: this profile has already been cleared of the deleted demo seeder's tickets. */
 const LEGACY_SEED_PURGE_KEY = 'pos:orders-purged-legacy-seed-v1';
 
-const DAY_MS = 86_400_000;
-const isoDate = (offsetDays = 0) =>
-  new Date(Date.now() + offsetDays * DAY_MS).toISOString().slice(0, 10);
-
 /**
- * Seed discount rules used the first time the app runs on a device. After that
- * the managed list in localStorage wins, so admin edits persist. These mirror
- * the kinds of rules a real till carries: an always-on staff discount, a
- * date-bound promo, a category rule and a capped manager-gated rule.
+ * Discount rules start empty the first time the app runs on a device. After that
+ * the managed list in localStorage wins, so admin edits persist. A till sells no
+ * promotions until the owner creates them in Discounts.
  */
-const DEFAULT_DISCOUNTS: PosDiscount[] = [
-  { id: 'DISC-1', name: 'Staff Meal 20%', type: 'percentage', value: 20, scope: 'all', requiresManagerApproval: true, usedCount: 12, active: true, archived: false, createdAt: Date.now() - 40 * DAY_MS },
-  { id: 'DISC-2', name: 'Rs 100 Off (Rs 1000+)', type: 'fixed', value: 100, scope: 'all', minOrderAmount: 1000, requiresManagerApproval: false, usedCount: 34, active: true, archived: false, createdAt: Date.now() - 30 * DAY_MS },
-  { id: 'DISC-3', name: 'Weekend Pizza 15%', type: 'percentage', value: 15, scope: 'category', scopeRef: 'regular pizza', startDate: isoDate(-2), endDate: isoDate(12), requiresManagerApproval: false, maxUses: 200, usedCount: 58, active: true, archived: false, createdAt: Date.now() - 12 * DAY_MS },
-  { id: 'DISC-4', name: 'Buy 1 Get 1 Roll', type: 'bogo', value: 0, scope: 'item', scopeRef: 'Spin Roll', requiresManagerApproval: false, maxUses: 50, usedCount: 7, active: true, archived: false, createdAt: Date.now() - 6 * DAY_MS },
-  { id: 'DISC-5', name: 'Grand Opening 25%', type: 'percentage', value: 25, scope: 'all', startDate: isoDate(-60), endDate: isoDate(-40), requiresManagerApproval: true, maxUses: 100, usedCount: 100, active: false, archived: true, createdAt: Date.now() - 60 * DAY_MS },
-];
+const DEFAULT_DISCOUNTS: PosDiscount[] = [];
 
 /**
  * Whether a discount rule is currently applicable at checkout, per the spec:
@@ -1076,17 +1077,18 @@ export function isDiscountAvailable(d: PosDiscount, now: number = Date.now()): b
 }
 
 /**
- * Seed counters used the first time the app runs on a device. After that the
- * managed list in localStorage wins, so admin edits (add / rename / deactivate)
- * persist. Names intentionally match the labels other screens shipped with so
- * existing held orders keep resolving after this becomes the source of truth.
+ * The single till record, created empty of invented activity the first time the
+ * app runs on a device. After that the managed list in localStorage wins, so
+ * admin edits (add / rename / deactivate) persist. Nothing here claims a cashier
+ * is signed in or that the device recently reported a heartbeat — both fields
+ * start at their honest "never used" values and are only set by real logins.
  */
 // Single-till model: the whole POS runs on ONE till, so there is exactly one
 // counter record. It stays in the store purely as internal plumbing that
 // shared lookups (cashier attribution) resolve against — there is no
 // terminal/counter management surface anywhere in the app.
 const DEFAULT_COUNTERS: PosCounter[] = [
-  { id: 'C-1', name: 'Main Till', locationNote: 'Front Desk', status: 'In Use', isActive: true, assignedCashier: 'R. Mehta', lastActiveAt: Date.now(), defaultOrderType: 'dine-in' },
+  { id: 'C-1', name: 'Main Till', status: 'Offline', isActive: true, assignedCashier: null, lastActiveAt: 0, defaultOrderType: 'dine-in' },
 ];
 
 /**
@@ -1099,43 +1101,18 @@ const DEFAULT_TERMINALS: Terminal[] = [
 ];
 
 /**
- * Seed categories used the first time the app runs on a device. Names match the
- * cashier's product `category` values so the till's tabs and its product filter
- * line up exactly; after first run the managed list in localStorage wins, so
- * admin edits (add / rename / reorder / deactivate) persist and flow to the till.
+ * Categories start empty the first time the app runs on a device. The till's tabs
+ * are built from what the owner creates in Catalog → Categories; until then the
+ * cashier shows an honest "no menu yet" state rather than a fabricated one.
  */
-const DEFAULT_CATEGORIES: PosCategory[] = [
-  { id: 'CAT-1', name: 'Regular Pizza', parentId: null, sortOrder: 1, isActive: true, channel: 'both', productCount: 5, icon: 'Pizza' },
-  { id: 'CAT-2', name: 'Special Pizza', parentId: 'CAT-1', sortOrder: 2, isActive: true, channel: 'both', productCount: 7, icon: 'Pizza' },
-  { id: 'CAT-3', name: 'Burger', parentId: null, sortOrder: 3, isActive: true, channel: 'both', productCount: 4, icon: 'Beef' },
-  { id: 'CAT-4', name: 'Shawarma', parentId: null, sortOrder: 4, isActive: true, channel: 'both', productCount: 4, icon: 'Sandwich' },
-  { id: 'CAT-5', name: 'Paratha', parentId: null, sortOrder: 5, isActive: true, channel: 'pos', productCount: 2, icon: 'Wheat' },
-  { id: 'CAT-6', name: 'Platter', parentId: null, sortOrder: 6, isActive: true, channel: 'both', productCount: 2, icon: 'UtensilsCrossed' },
-  { id: 'CAT-7', name: 'Appetizer', parentId: null, sortOrder: 7, isActive: true, channel: 'both', productCount: 4, icon: 'Drumstick' },
-  { id: 'CAT-8', name: 'Fries', parentId: null, sortOrder: 8, isActive: true, channel: 'both', productCount: 3, icon: 'Cookie' },
-  { id: 'CAT-9', name: 'Sandwich', parentId: null, sortOrder: 9, isActive: true, channel: 'online', productCount: 2, icon: 'Sandwich' },
-  { id: 'CAT-10', name: 'Pasta', parentId: null, sortOrder: 10, isActive: true, channel: 'both', productCount: 4, icon: 'Soup' },
-  { id: 'CAT-11', name: 'Roll', parentId: null, sortOrder: 11, isActive: true, channel: 'both', productCount: 3, icon: 'Croissant' },
-];
+const DEFAULT_CATEGORIES: PosCategory[] = [];
 
 /**
- * Seed floor plan for the first run on a device. This reproduces EXACTLY the
- * table set the cashier dropdown used to hardcode (10 tables; 1–8 = 2 seats in
- * the Main Hall, 9–10 = 4 seats in the Family Area) so existing dine-in flows
- * and any parked orders keyed to "Table N" line up unchanged. After first run
- * the managed list in localStorage wins, so admin edits persist.
+ * The floor plan starts empty on a fresh device. Tables are the venue's real
+ * furniture, so they come from Floor Plan → add table; nothing is invented and
+ * the dine-in picker simply has no options until the owner builds the plan.
  */
-const DEFAULT_TABLES: PosTable[] = Array.from({ length: 10 }, (_, i) => {
-  const n = i + 1;
-  return {
-    id: `TBL-${n}`,
-    name: `Table ${n}`,
-    seats: n <= 8 ? 2 : 4,
-    area: n <= 8 ? 'Main Hall' : 'Family Area',
-    isActive: true,
-    sortOrder: n,
-  };
-});
+const DEFAULT_TABLES: PosTable[] = [];
 
 let orders: PosOrder[] = [];
 let notifications: PosNotification[] = [];
@@ -1492,6 +1469,10 @@ const resolve = <T,>(u: Updater<T>, prev: T): T =>
 /* --------------------------------- Actions -------------------------------- */
 
 export function setOrders(u: Updater<PosOrder[]>) {
+  // Same guard as setNotifications(): a writer that runs before the first
+  // subscribe would resolve against the empty built-in array and persist THAT
+  // over the stored book — a silent order wipe.
+  hydrate();
   orders = resolve(u, orders);
   persistOrders();
   emit();

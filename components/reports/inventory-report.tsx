@@ -24,6 +24,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   AXIS_LINE,
   AXIS_TICK,
@@ -48,33 +49,70 @@ import {
   useSupplierPayments,
   useTransactions,
   useWastage,
+  type InventoryTransaction,
+  type SupplierPayment,
+  type WastageLog,
 } from '@/lib/inventory-store';
 import { windowDays } from '@/lib/finance-rollup';
-import { movementRows, stockExposure, wastageSummary } from '@/lib/report-queries';
+import { localDayOf, movementRows, stockExposure, wastageSummary } from '@/lib/report-queries';
 
 function dayLabel(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' });
 }
 
+/** The ledger kinds that count as movement, plus where each windowed source
+ *  records its day — one shared predicate drives both the ladder gate and the
+ *  window gate. */
+const MOVEMENT_TXNS = new Set<InventoryTransaction['type']>([
+  'PURCHASE_RECEIPT',
+  'SALE_CONSUMPTION',
+  'RECIPE_CONSUMPTION',
+]);
+
+function realActivityIn(
+  daySet: Set<string>,
+  txns: InventoryTransaction[],
+  logs: WastageLog[],
+  payments: SupplierPayment[],
+): boolean {
+  return (
+    txns.some((t) => {
+      const day = localDayOf(t.timestamp);
+      return day !== null && MOVEMENT_TXNS.has(t.type) && daySet.has(day);
+    }) ||
+    logs.some((l) => daySet.has(l.date)) ||
+    payments.some((p) => daySet.has(p.date))
+  );
+}
+
 export default function InventoryReport({ period = '7d' }: { period?: PeriodId }) {
-  const [range, setRange] = useState<PeriodId>(period);
   const items = useInventoryItems();
   const batches = useBatches();
-  const wastageLogs = useWastage();
-  const transactions = useTransactions();
-  const payments = useSupplierPayments();
+  const liveLogs = useWastage();
+  const liveTxns = useTransactions();
+  const livePayments = useSupplierPayments();
 
+  const [range, setRange] = useState<PeriodId>(period);
   const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
   const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
   const daySet = useMemo(() => new Set(days), [days]);
 
+  // The window is empty when it holds no real inventory activity — no
+  // receipts/consumption in the ledger, no wastage entries, no supplier
+  // payments. Stock and batch positions are never windowed, so they always
+  // read the live stores.
+  const empty = useMemo(
+    () => !realActivityIn(daySet, liveTxns, liveLogs, livePayments),
+    [daySet, liveTxns, liveLogs, livePayments],
+  );
+
   // Same valuation as components/inventory/batches.tsx: open lots at landed
   // unit cost, banded by expiryBucket — one rule, two screens, no drift.
   const exposure = useMemo(() => stockExposure(batches), [batches]);
-  const wastage = useMemo(() => wastageSummary(wastageLogs, daySet), [wastageLogs, daySet]);
+  const wastage = useMemo(() => wastageSummary(liveLogs, daySet), [liveLogs, daySet]);
   const movement = useMemo(
-    () => movementRows(transactions, days).map((m) => ({ ...m, label: dayLabel(m.day) })),
-    [transactions, days],
+    () => movementRows(liveTxns, days).map((m) => ({ ...m, label: dayLabel(m.day) })),
+    [liveTxns, days],
   );
   const hasMovement = movement.some((m) => m.received > 0 || m.consumed > 0);
 
@@ -86,7 +124,7 @@ export default function InventoryReport({ period = '7d' }: { period?: PeriodId }
     [items],
   );
 
-  const windowPayments = useMemo(() => payments.filter((p) => daySet.has(p.date)), [payments, daySet]);
+  const windowPayments = useMemo(() => livePayments.filter((p) => daySet.has(p.date)), [livePayments, daySet]);
   const supplierCash = windowPayments.reduce((s, p) => s + p.amount, 0);
 
   const dueSoonValue =
@@ -94,9 +132,9 @@ export default function InventoryReport({ period = '7d' }: { period?: PeriodId }
     exposure.buckets.find((b) => b.bucket === 'Due ≤7 days')!.value;
 
   const kpis = [
-    { label: 'Stock Value', value: currency(exposure.value), delta: `${exposure.lots} lots`, positive: true, hint: 'qty remaining × landed unit cost, as on the Batches tab', icon: Warehouse },
-    { label: 'Expiry Exposure', value: currency(dueSoonValue), delta: `${exposure.buckets.find((b) => b.bucket === 'Expired')!.lots} expired`, positive: dueSoonValue === 0, hint: 'Lots already past or due within 7 days', icon: CalendarClock },
-    { label: 'Wastage', value: currency(wastage.cost), delta: `${wastage.entries} entries`, positive: wastage.entries === 0, hint: `${currency(wastage.comped)} staff meals/comps tracked apart`, icon: Trash2 },
+    { label: 'Stock Value', value: currency(exposure.value), delta: `${exposure.lots} lots`, positive: true, hint: 'Qty remaining × landed unit cost', icon: Warehouse },
+    { label: 'Expiry Exposure', value: currency(dueSoonValue), delta: `${exposure.buckets.find((b) => b.bucket === 'Expired')!.lots} expired`, positive: dueSoonValue === 0, hint: 'Past or due within 7 days', icon: CalendarClock },
+    { label: 'Wastage', value: currency(wastage.cost), delta: `${wastage.entries} entries`, positive: wastage.entries === 0, hint: `${currency(wastage.comped)} staff meals/comps apart`, icon: Trash2 },
     { label: 'Low / Out of Stock', value: String(attention.length), delta: `${items.length} SKUs`, positive: attention.length === 0, hint: 'Current status, not windowed', icon: AlertTriangle },
     { label: 'SKUs Tracked', value: String(items.length), delta: `${batches.length} lots`, positive: true, hint: 'Items on the inventory register', icon: PackageCheck },
     { label: 'Supplier Cash', value: currency(supplierCash), delta: `${windowPayments.length} payments`, positive: true, hint: 'Paid to vendors in the window', icon: Truck },
@@ -105,7 +143,7 @@ export default function InventoryReport({ period = '7d' }: { period?: PeriodId }
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {kpis.map((c) => (
             <StatCard key={c.label} {...c} />
           ))}
@@ -118,6 +156,14 @@ export default function InventoryReport({ period = '7d' }: { period?: PeriodId }
         onPeriodChange={setRange}
       />
 
+      {empty ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
+          <p className="text-sm font-semibold text-gray-900">No data yet</p>
+          <p className="max-w-md text-xs leading-relaxed text-gray-500">
+            Once stock is received, consumed or written off in this window, the movement picture appears here.
+          </p>
+        </div>
+      ) : (
       <Panel
         title="Stock Movement"
         subtitle="Goods received vs recipe/sale consumption, at the FIFO costs the ledger recorded"
@@ -147,79 +193,84 @@ export default function InventoryReport({ period = '7d' }: { period?: PeriodId }
           a sale of an unmapped item books no draw and shows as zero cost.
         </p>
       </Panel>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel title="Shelf-life Exposure" subtitle="Open lots and their value at cost, per expiry band">
-          {exposure.lots === 0 ? (
-            <p className="py-10 text-center text-sm text-gray-400">
-              No open lots on hand. Receive stock against a purchase order and valuation starts here.
-            </p>
-          ) : (
-            <div className="-mx-1 overflow-x-auto">
-              <table className="w-full min-w-[360px] border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
-                    <th className="px-3 py-2.5">Band</th>
-                    <th className="px-3 py-2.5 text-right">Lots</th>
-                    <th className="px-3 py-2.5 text-right">Value at cost</th>
+          <div className="-mx-1 overflow-x-auto">
+            <table data-erp-table="true" className="w-full min-w-[360px] border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
+                  <th className="px-3 py-2.5">Band</th>
+                  <th className="px-3 py-2.5 text-right">Lots</th>
+                  <th className="px-3 py-2.5 text-right">Value at cost</th>
+                </tr>
+              </thead>
+              <tbody>
+                {exposure.lots === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No open lots on hand" />
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {exposure.buckets.map((b) => (
+                ) : (
+                  exposure.buckets.map((b) => (
                     <tr key={b.bucket} className="border-b border-gray-100 hover:bg-gray-50">
                       <td className="px-3 py-2.5 font-semibold text-gray-900">{b.bucket}</td>
                       <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{b.lots || <span className="text-gray-300">—</span>}</td>
                       <td className="px-3 py-2.5 text-right tabular-nums text-gray-900">{b.value ? currency(b.value) : <span className="text-gray-300">—</span>}</td>
                     </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
-                    <td className="px-3 py-3">Total on hand</td>
-                    <td className="px-3 py-3 text-right tabular-nums">{exposure.lots}</td>
-                    <td className="px-3 py-3 text-right tabular-nums">{currency(exposure.value)}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          )}
+                  ))
+                )}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
+                  <td className="px-3 py-3">Total on hand</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{exposure.lots}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{currency(exposure.value)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
         </Panel>
 
         <Panel title={`Wastage · ${opt.label}`} subtitle="Cost impact recorded in the wastage log, by reason">
-          {wastage.entries === 0 ? (
-            <p className="py-10 text-center text-sm text-gray-400">
-              No wastage logged in this window. Entries on Inventory ▸ Wastage appear here.
-            </p>
-          ) : (
-            <div className="-mx-1 overflow-x-auto">
-              <table className="w-full min-w-[360px] border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
-                    <th className="px-3 py-2.5">Reason</th>
-                    <th className="px-3 py-2.5 text-right">Cost</th>
+          <div className="-mx-1 overflow-x-auto">
+            <table data-erp-table="true" className="w-full min-w-[360px] border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
+                  <th className="px-3 py-2.5">Reason</th>
+                  <th className="px-3 py-2.5 text-right">Cost</th>
+                </tr>
+              </thead>
+              <tbody>
+                {wastage.entries === 0 ? (
+                  <tr>
+                    <td colSpan={2} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No wastage logged in this window" />
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {wastage.reasons.map((r) => (
+                ) : (
+                  wastage.reasons.map((r) => (
                     <tr key={r.reason} className="border-b border-gray-100 hover:bg-gray-50">
                       <td className="px-3 py-2.5 font-semibold text-gray-900">{r.reason}</td>
                       <td className="px-3 py-2.5 text-right tabular-nums text-gray-900">{currency(r.cost)}</td>
                     </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
-                    <td className="px-3 py-3">Wastage total</td>
-                    <td className="px-3 py-3 text-right tabular-nums">{currency(wastage.cost)}</td>
-                  </tr>
-                  <tr className="text-gray-500">
-                    <td className="px-3 py-2 text-left text-xs">Staff meals / comps (excluded above)</td>
-                    <td className="px-3 py-2 text-right text-xs tabular-nums">{currency(wastage.comped)}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          )}
+                  ))
+                )}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-gray-900 font-bold text-gray-900">
+                  <td className="px-3 py-3">Wastage total</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{currency(wastage.cost)}</td>
+                </tr>
+                <tr className="text-gray-500">
+                  <td className="px-3 py-2 text-left text-xs">Staff meals / comps (excluded above)</td>
+                  <td className="px-3 py-2 text-right text-xs tabular-nums">{currency(wastage.comped)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
         </Panel>
       </div>
 
@@ -227,26 +278,28 @@ export default function InventoryReport({ period = '7d' }: { period?: PeriodId }
         title="Needs Reordering"
         subtitle="Items currently flagged Low Stock or Out of Stock against their reorder point"
       >
-        {attention.length === 0 ? (
-          <p className="py-10 text-center text-sm text-gray-400">
-            Nothing is below its reorder point right now.
-          </p>
-        ) : (
-          <div className="-mx-1 overflow-x-auto">
-            <table className="w-full min-w-[640px] border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
-                  <th className="px-3 py-2.5 text-left">Item</th>
-                  <th className="px-3 py-2.5 text-right">On hand</th>
-                  <th className="px-3 py-2.5 text-right">Available</th>
-                  <th className="px-3 py-2.5 text-right">Reorder pt</th>
-                  <th className="px-3 py-2.5 text-right">Par</th>
-                  <th className="px-3 py-2.5 text-right">Value at cost</th>
-                  <th className="px-3 py-2.5">Status</th>
+        <div className="-mx-1 overflow-x-auto">
+          <table data-erp-table="true" className="w-full min-w-[640px] border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
+                <th className="px-3 py-2.5 text-left">Item</th>
+                <th className="px-3 py-2.5 text-right">On hand</th>
+                <th className="px-3 py-2.5 text-right">Available</th>
+                <th className="px-3 py-2.5 text-right">Reorder pt</th>
+                <th className="px-3 py-2.5 text-right">Par</th>
+                <th className="px-3 py-2.5 text-right">Value at cost</th>
+                <th className="px-3 py-2.5">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {attention.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="Nothing is below its reorder point right now" />
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {attention.map((i) => (
+              ) : (
+                attention.map((i) => (
                   <tr key={i.id} className="border-b border-gray-100 hover:bg-gray-50">
                     <td className="px-3 py-2.5 text-left">
                       <p className="font-semibold text-gray-900" title={i.name}>{i.name}</p>
@@ -268,11 +321,11 @@ export default function InventoryReport({ period = '7d' }: { period?: PeriodId }
                       </span>
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
         <p className="mt-3 text-[11px] text-gray-400">
           Status is the store's live flag; “value at cost” uses the item's last recorded unit cost.
           Lot-level valuation lives above — this column is an item-level convenience, not a second ledger.

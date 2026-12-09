@@ -20,14 +20,14 @@
  * total rather than a guessed one.
  */
 
-import { useMemo } from 'react';
-import { Printer, ReceiptText, ShieldAlert, Tickets } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Printer, ReceiptText, Search, ShieldAlert, Tickets } from 'lucide-react';
+import { FloatingSelect } from '@/components/cashier/floating-select';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   BTN_GHOST,
-  EmptyState,
   Metric,
   Panel,
-  Scroll,
   StatusChip,
   Table,
   type TableColumn,
@@ -48,13 +48,13 @@ import { cn } from '@/lib/utils';
 const COLUMNS: TableColumn[] = [
   { label: 'When', width: 168 },
   { label: 'Ticket', width: 190 },
-  { label: 'What printed', width: 150 },
-  { label: 'Print #', width: 116 },
-  { label: 'By', width: 150 },
-  { label: 'Sheets', width: 84, align: 'right' },
-  { label: 'Order total', width: 130, align: 'right' },
+  { label: 'What printed', width: 150, align: 'center' },
+  { label: 'Print #', width: 120, align: 'center' },
+  { label: 'By', width: 140, align: 'center' },
+  { label: 'Sheets', width: 84, align: 'center' },
+  { label: 'Order total', width: 130, align: 'center' },
   { label: 'Reason', width: 200 },
-  { label: 'Order', width: 118 },
+  { label: 'Order', width: 96, align: 'center' },
 ];
 
 function when(ts: number): string {
@@ -77,6 +77,8 @@ export default function ReprintLogScreen({
 }) {
   const { entries } = useReprintLog();
   const orders = usePosOrders();
+  const [query, setQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState('all');
 
   const priced = useMemo(() => {
     const m = new Map<number, number>();
@@ -93,6 +95,11 @@ export default function ReprintLogScreen({
     [all, win],
   );
   const summary = useMemo(() => summarisePrints(rows), [rows]);
+  const visibleRows = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return rows.filter((row) => (kindFilter === 'all' || row.kind === kindFilter) &&
+      (!needle || [row.invoiceNo, String(row.orderNumber), row.actor, row.reason ?? '', row.orderType, REPRINT_KIND_LABEL[row.kind]].some((text) => text.toLowerCase().includes(needle))));
+  }, [rows, query, kindFilter]);
 
   const openOrder = () => {
     if (onOpen) onOpen('order-history');
@@ -102,33 +109,41 @@ export default function ReprintLogScreen({
   const cell = (r: PrintRow) => {
     const total = priced.get(r.orderNumber);
     return (
-      <tr key={r.id} className={TABLE_ROW}>
+      <tr key={r.id} className={cn(TABLE_ROW, 'even:bg-gray-50/40 hover:bg-gray-50/90 transition-colors', r.reprint && 'bg-red-50/30 hover:bg-red-50/60')}>
         <td className={cn(TABLE_CELL, 'whitespace-nowrap tabular-nums text-muted-foreground')}>{when(r.ts)}</td>
         <td className={cn(TABLE_CELL, 'font-semibold text-foreground')}>
           <div className="flex flex-col leading-tight">
             <span className="tabular-nums">{r.invoiceNo}</span>
-            <span className="text-[10.5px] font-normal capitalize text-muted-foreground">
+            <span className="mt-0.5 text-[11px] font-normal capitalize text-muted-foreground">
               {r.orderType}
               {r.tokenNumber ? ` · token ${r.tokenNumber}` : ''}
             </span>
           </div>
         </td>
-        <td className={cn(TABLE_CELL, 'text-foreground')}>{REPRINT_KIND_LABEL[r.kind]}</td>
-        <td className={cn(TABLE_CELL, 'pr-4')}>
-          <StatusChip
-            tone={r.reprint ? 'bad' : 'idle'}
-            label={r.reprint ? `Reprint ${r.printNo - 1}` : 'First print'}
-          />
+        <td className={cn(TABLE_CELL, 'text-center text-foreground')}>
+          <span className="inline-flex items-center justify-center rounded-md bg-gray-100 px-2.5 py-1 text-[12px] font-normal text-gray-600 dark:bg-muted dark:text-muted-foreground">
+            {REPRINT_KIND_LABEL[r.kind]}
+          </span>
         </td>
-        <td className={cn(TABLE_CELL, 'text-foreground')}>{r.actor}</td>
-        <td className={cn(TABLE_CELL, 'text-right tabular-nums')}>{r.tickets}</td>
-        <td className={cn(TABLE_CELL, 'text-right tabular-nums text-foreground')}>
+        <td className={cn(TABLE_CELL, 'text-center')}>
+          <span
+            className={cn(
+              'inline-flex w-24 items-center justify-center rounded-md px-2.5 py-1 text-[12px] font-normal',
+              r.reprint ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-600 dark:bg-muted dark:text-muted-foreground',
+            )}
+          >
+            {r.reprint ? `Reprint ${r.printNo - 1}` : 'First print'}
+          </span>
+        </td>
+        <td className={cn(TABLE_CELL, 'text-center text-foreground')}>{r.actor}</td>
+        <td className={cn(TABLE_CELL, 'text-center tabular-nums text-foreground')}>{r.tickets}</td>
+        <td className={cn(TABLE_CELL, 'text-center font-semibold tabular-nums text-foreground')}>
           {total !== undefined ? formatMoney(total) : '—'}
         </td>
         <td className={cn(TABLE_CELL, 'text-muted-foreground')}>{r.reason ?? '—'}</td>
-        <td className={cn(TABLE_CELL, 'pr-2')}>
-          <button type="button" onClick={openOrder} className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')} title="Find this ticket in Order History">
-            Open
+        <td className={cn(TABLE_CELL, 'text-center')}>
+          <button type="button" onClick={openOrder} className={cn(BTN_GHOST, 'mx-auto h-7 w-7 justify-center px-0 text-[11px]')} title="Open Order History" aria-label={`Open Order History for ${r.invoiceNo}`}>
+            <img src="/link.png" alt="" aria-hidden="true" className="h-4 w-4 object-contain" />
           </button>
         </td>
       </tr>
@@ -136,61 +151,28 @@ export default function ReprintLogScreen({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric
-          label="Print events"
-          value={summary.events}
-          hint={win ? 'Recorded prints inside the open period' : 'Every recorded print since the log began'}
-          icon={Printer}
-        />
-        <Metric
-          label="Reprints"
-          value={summary.reprints}
-          hint={
-            summary.reprints
-              ? 'Second or later sheet for the same ticket — the ones to cross-check against Order History'
-              : 'No ticket has hit the paper twice in this view'
-          }
-          icon={ShieldAlert}
-          tone={summary.reprints > 0 ? 'bad' : 'good'}
-        />
-        <Metric
-          label="Invoices touched"
-          value={summary.invoices}
-          hint="Distinct printed invoice labels among these rows"
-          icon={ReceiptText}
-        />
-        <Metric
-          label="Sheets on paper"
-          value={summary.sheets}
-          hint="One token batch prints a ticket per routed category — counted as its own rows"
-          icon={Tickets}
-        />
+    <div className="dashboard-subpage flex h-full min-h-0 min-w-0 flex-col gap-3">
+      <div className="grid shrink-0 grid-cols-2 gap-3 xl:grid-cols-4">
+        <Metric label="Print events" value={summary.events} hint={win ? 'Inside the selected period' : 'All recorded prints'} icon={Printer} />
+        <Metric label="Reprints" value={summary.reprints} hint="Repeat prints of an existing ticket" icon={ShieldAlert} tone={summary.reprints ? 'bad' : 'neutral'} />
+        <Metric label="Invoices printed" value={summary.invoices} hint="Distinct invoice labels" icon={ReceiptText} />
+        <Metric label="Printed sheets" value={summary.sheets} hint="Across recorded print events" icon={Tickets} />
       </div>
-
-      <Panel
-        className="min-h-0 flex-1"
-        title="Reprint ledger"
-        subtitle="Written by the till's own print buttons — a row appears the moment paper comes out, and nothing edits it afterwards."
-      >
-        {all.length === 0 ? (
-          <EmptyState
-            icon={Printer}
-            title="The log begins with this build"
-            description="Nothing has been recorded yet because nothing recorded this before the print path was wired: slips reprinted earlier are genuinely unknown, and this screen will not guess at them. Two honest gaps to know about — KDS reprints come from a screen outside this build's reach and are not logged yet, and the till never asks for a reason, so the Reason column stays empty until a reason prompt is built."
-          />
-        ) : rows.length === 0 ? (
-          <EmptyState
-            icon={ReceiptText}
-            title="No prints in this period"
-            description="The ledger has rows, but none fall inside the open period. Switch the header range to All time to see the whole log."
-          />
-        ) : (
-          <Scroll className="min-h-0 flex-1">
-            <Table columns={COLUMNS} caption="Reprint ledger" ariaLabel="Recorded reprints">{rows.map(cell)}</Table>
-          </Scroll>
-        )}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3 shadow-sm">
+        <div className="relative min-w-0 flex-1 basis-56"><Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><input aria-label="Search print log" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search invoice, staff or reason..." className="w-full rounded-lg border border-border bg-background py-2.5 pl-9 pr-3 text-sm outline-none focus:border-foreground" /></div>
+        <span className="inline-flex w-full shrink-0 sm:w-44"><FloatingSelect value={kindFilter} placeholder="All print types" ariaLabel="Filter by print type" hideCheck liveOrdersTrigger options={[{ value: 'all', label: 'All print types' }, ...Object.entries(REPRINT_KIND_LABEL).map(([value, label]) => ({ value, label }))]} onChange={setKindFilter} /></span>
+      </div>
+      <Panel className="min-h-0 flex-1 rounded-2xl shadow-sm" bodyClassName="flex min-h-0 flex-col">
+        <Table columns={COLUMNS} caption="Recorded print events" ariaLabel="Recorded reprints" empty={visibleRows.length === 0} className="[&>table>thead>tr]:border-white/10 [&>table>thead>tr]:bg-gradient-to-b [&>table>thead>tr]:from-neutral-900 [&>table>thead>tr]:to-black [&>table>thead>tr]:text-[12px] [&>table>thead>tr]:font-normal [&>table>thead>tr]:normal-case [&>table>thead>tr]:tracking-normal [&>table>thead>tr]:text-white/90 [&>table>thead>tr]:shadow-sm [&_tbody_td]:border-r [&_tbody_td]:border-gray-100/80 [&_tbody_td:last-child]:border-r-0 [&_tbody_td]:text-[12px] [&_tbody_td]:font-normal">
+          {visibleRows.length === 0 && (
+            <tr>
+              <td colSpan={COLUMNS.length} className="px-3 py-0 align-middle">
+                <EmptyPanel row title={all.length ? 'No matching print events' : 'No prints recorded yet'} />
+              </td>
+            </tr>
+          )}
+          {visibleRows.map(cell)}
+        </Table>
       </Panel>
     </div>
   );

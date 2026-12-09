@@ -29,7 +29,6 @@ import {
   WORKING_DAYS_PER_MONTH,
   DEFAULT_LATENESS_RULE,
   DEFAULT_ATTENDANCE_POLICY,
-  buildStaffSeed,
   periodOf,
   periodLabel,
   staffShiftIds,
@@ -80,6 +79,18 @@ import {
   type OvertimeRule,
 } from '@/lib/overtime-rule';
 import { readStored, wrap } from '@/lib/staff-storage';
+import { hashPin, isHashedPin } from '@/lib/pin-security';
+
+function normalizeStaffPins(list: StaffMember[]): { list: StaffMember[]; changed: boolean } {
+  let changed = false;
+  const next = list.map((m) => {
+    const raw = (m.pin ?? '').trim();
+    if (!raw || isHashedPin(raw) || !/^\d{6}$/.test(raw)) return m;
+    changed = true;
+    return { ...m, pin: hashPin(raw) };
+  });
+  return { list: changed ? next : list, changed };
+}
 
 type Updater<T> = T | ((prev: T) => T);
 const resolve = <T,>(u: Updater<T>, prev: T): T =>
@@ -161,10 +172,6 @@ const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
 const STAFF_PURGE_KEY = 'rms:staff-purged-dummy-v1';
-// One-shot demo seeding, separate from the purge above: a profile that already
-// has data still gets a team, a rota and a priced history to look at, while a
-// demo row the manager deletes stays deleted (no by-id merge here).
-const DEMO_SEED_KEY = 'rms:staff-demo-seeded-v1';
 
 let hydrated = false;
 function hydrate() {
@@ -190,11 +197,14 @@ function hydrate() {
     }
     // Every read goes through the versioned envelope: a value saved before
     // versioning existed arrives un-wrapped and is migrated rather than dropped.
-    staff = readStored(window.localStorage.getItem(STAFF_KEY), staff);
+    const loadedStaff = readStored(window.localStorage.getItem(STAFF_KEY), staff);
     // A profile that saved its roster before these defaults existed must still
     // show them. Matching on id means an edited default is never overwritten.
-    const missing = INITIAL_STAFF.filter((d) => !staff.some((m) => m.id === d.id));
-    if (missing.length) staff = [...staff, ...missing];
+    const missing = INITIAL_STAFF.filter((d) => !loadedStaff.some((m) => m.id === d.id));
+    const combined = missing.length ? [...loadedStaff, ...missing] : loadedStaff;
+    const normalized = normalizeStaffPins(combined);
+    staff = normalized.list;
+    if (normalized.changed) persist(STAFF_KEY, staff);
     permissions = readStored(window.localStorage.getItem(PERMS_KEY), permissions);
     shifts = readStored(window.localStorage.getItem(SHIFTS_KEY), shifts);
     attendance = readStored(window.localStorage.getItem(ATT_KEY), attendance);
@@ -214,23 +224,6 @@ function hydrate() {
     overtimeRule = sanitizeOvertimeRule(readStored(window.localStorage.getItem(OT_RULE_KEY), null));
     overtimeRequests = readStored(window.localStorage.getItem(OT_REQ_KEY), overtimeRequests);
     holidays = readStored(window.localStorage.getItem(HOLIDAYS_KEY), holidays);
-
-    if (window.localStorage.getItem(DEMO_SEED_KEY) !== 'done') {
-      window.localStorage.setItem(DEMO_SEED_KEY, 'done');
-      const seed = buildStaffSeed();
-      const fresh = <T extends { id: string }>(next: T[], into: T[]) =>
-        next.filter((n) => !into.some((x) => x.id === n.id));
-      staff = [...staff, ...fresh(seed.staff, staff)];
-      shifts = [...shifts, ...fresh(seed.shifts, shifts)];
-      attendance = [...attendance, ...fresh(seed.attendance, attendance)];
-      leave = [...leave, ...fresh(seed.leave, leave)];
-      adjustments = [...adjustments, ...fresh(seed.adjustments, adjustments)];
-      persist(STAFF_KEY, staff);
-      persist(SHIFTS_KEY, shifts);
-      persist(ATT_KEY, attendance);
-      persist(LEAVE_KEY, leave);
-      persist(ADJ_KEY, adjustments);
-    }
   } catch {
     /* ignore parse / privacy-mode errors */
   }
@@ -238,7 +231,7 @@ function hydrate() {
   // Live-sync across browser tabs.
   window.addEventListener('storage', (e) => {
     try {
-      if (e.key === STAFF_KEY && e.newValue) staff = readStored(e.newValue, staff);
+      if (e.key === STAFF_KEY && e.newValue) staff = normalizeStaffPins(readStored(e.newValue, staff)).list;
       else if (e.key === PERMS_KEY && e.newValue) permissions = readStored(e.newValue, permissions);
       else if (e.key === SHIFTS_KEY && e.newValue) shifts = readStored(e.newValue, shifts);
       else if (e.key === ATT_KEY && e.newValue) attendance = readStored(e.newValue, attendance);
@@ -332,7 +325,7 @@ function subscribe(cb: () => void) {
 /* --------------------------------- Actions -------------------------------- */
 
 export function setStaff(u: Updater<StaffMember[]>) {
-  staff = resolve(u, staff);
+  staff = normalizeStaffPins(resolve(u, staff)).list;
   persist(STAFF_KEY, staff);
   emit();
 }

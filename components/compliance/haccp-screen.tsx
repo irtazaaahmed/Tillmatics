@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { Activity, AlertTriangle, ClipboardList, ShieldCheck, Thermometer } from 'lucide-react';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   BTN_GHOST,
   BTN_PRIMARY,
@@ -183,7 +184,7 @@ export default function HaccpScreen() {
         <Metric
           label="Open non-conformances"
           value={openDeviations.length}
-          hint={openDeviations.length ? 'Each needs a corrective action before an inspection' : 'Every deviation is closed out'}
+          hint={openDeviations.length ? 'Each needs a corrective action' : 'Every deviation is closed out'}
           icon={AlertTriangle}
           tone={openDeviations.length ? 'bad' : 'good'}
         />
@@ -261,16 +262,17 @@ export default function HaccpScreen() {
               </div>
             }
             className="min-h-0 flex-1"
+            bodyClassName="flex flex-col"
           >
-            {trail.length === 0 ? (
-              <EmptyState
-                icon={ClipboardList}
-                title={`Nothing logged in the last ${WINDOWS.find((w) => w.id === windowId)!.label.toLowerCase()}`}
-                description="Temperatures appear here as soon as they are recorded. Widen the window if you are looking for an older check."
-              />
-            ) : (
-              <Table columns={trailColumns} caption="HACCP temperature readings" ariaLabel="Reading trail">
-                {trail.map((r) => {
+            <Table columns={trailColumns} caption="HACCP temperature readings" ariaLabel="Reading trail" empty={trail.length === 0}>
+              {trail.length === 0 && (
+                <tr>
+                  <td colSpan={trailColumns.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title={`Nothing logged in the last ${WINDOWS.find((w) => w.id === windowId)!.label.toLowerCase()}`} />
+                  </td>
+                </tr>
+              )}
+              {trail.map((r) => {
                   const p = points.find((x) => x.id === r.pointId);
                   return (
                     <tr key={r.id} className={TABLE_ROW}>
@@ -305,8 +307,7 @@ export default function HaccpScreen() {
                     </tr>
                   );
                 })}
-              </Table>
-            )}
+            </Table>
           </Panel>
         </div>
 

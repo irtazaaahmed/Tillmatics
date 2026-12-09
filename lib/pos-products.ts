@@ -4,16 +4,13 @@
 //
 // Single source of truth for the products sold at the till. Both the Cashier
 // screen (which renders these as the product tiles) and the admin Catalog →
-// Products screen read from this exact list, so the two never drift: the
+// Products screen read from the same live store, so the two never drift: the
 // categories and products shown in the catalog are the same ones the cashier
 // actually sells.
 //
-// `POS_PRODUCTS` below is the immutable SEED. The live, editable catalog lives
-// in the store at the bottom of this file (`usePosCatalogProducts`): the admin
-// Products screen writes to it and the cashier reads Active products from it,
-// so a product added, edited, priced or deactivated in admin flows to the till
-// live (persisted to localStorage, synced across tabs) — exactly like the
-// shared categories and deals stores work.
+// There is no shipped menu. The store starts empty on a fresh device and stays
+// empty until the owner adds products in Catalog → Products; the till then sells
+// exactly what was entered — no invented items, prices, variants or photos.
 
 import { useSyncExternalStore } from 'react';
 
@@ -31,62 +28,6 @@ export interface PosProduct {
   variants?: PosProductVariant[];
 }
 
-export const POS_PRODUCTS: PosProduct[] = [
-  // Pizzas (size variants)
-  { id: 1, name: 'Chicken Tikka', category: 'regular pizza', price: 399, description: 'Spicy tikka chicken  |  Onion & capsicum  |  Mozzarella blend', variants: [{ label: 'Small', price: 399 }, { label: 'Medium', price: 799 }, { label: 'Large', price: 1149 }, { label: 'X-Large', price: 1599 }] },
-  { id: 2, name: 'Chicken Fajita', category: 'regular pizza', price: 399, description: 'Fajita-marinated chicken  |  Bell peppers  |  Tangy pizza sauce', variants: [{ label: 'Small', price: 399 }, { label: 'Medium', price: 799 }, { label: 'Large', price: 1149 }, { label: 'X-Large', price: 1599 }] },
-  { id: 3, name: 'Chicken Supreme', category: 'regular pizza', price: 399, description: 'Loaded chicken & veg  |  Olives & mushrooms  |  Extra cheese', variants: [{ label: 'Small', price: 399 }, { label: 'Medium', price: 799 }, { label: 'Large', price: 1149 }, { label: 'X-Large', price: 1599 }] },
-  { id: 4, name: 'Cheese Lover', category: 'regular pizza', price: 399, description: 'Triple cheese layers  |  Creamy mozzarella  |  Golden baked crust', variants: [{ label: 'Small', price: 399 }, { label: 'Medium', price: 799 }, { label: 'Large', price: 1149 }, { label: 'X-Large', price: 1599 }] },
-  { id: 5, name: 'Vegi Lover', category: 'regular pizza', price: 399, description: 'Fresh garden veggies  |  Corn & olives  |  Light cheese topping', variants: [{ label: 'Small', price: 399 }, { label: 'Medium', price: 799 }, { label: 'Large', price: 1149 }, { label: 'X-Large', price: 1599 }] },
-  { id: 6, name: 'Malai Boti', category: 'special pizza', price: 449, description: 'Creamy malai boti  |  Rich white sauce  |  Coriander finish', variants: [{ label: 'Small', price: 449 }, { label: 'Medium', price: 899 }, { label: 'Large', price: 1349 }, { label: 'X-Large', price: 1950 }] },
-  { id: 7, name: 'Behari Kabab', category: 'special pizza', price: 449, description: 'Smoky behari kabab  |  Spiced onions  |  Melted cheese top', variants: [{ label: 'Small', price: 449 }, { label: 'Medium', price: 899 }, { label: 'Large', price: 1349 }, { label: 'X-Large', price: 1999 }] },
-  { id: 8, name: 'Chicken Cheese Stuffer', category: 'special pizza', price: 999, description: 'Cheese-stuffed crust  |  Tender chicken  |  Double mozzarella', variants: [{ label: 'Medium', price: 999 }, { label: 'Large', price: 1449 }, { label: 'X-Large', price: 2099 }] },
-  { id: 9, name: 'Kabab Stuffer', category: 'special pizza', price: 999, description: 'Kabab-filled crust  |  Bold spices  |  Gooey cheese center', variants: [{ label: 'Medium', price: 999 }, { label: 'Large', price: 1449 }, { label: 'X-Large', price: 2099 }] },
-  { id: 10, name: 'Brothers Special', category: 'special pizza', price: 449, description: 'Signature meat mix  |  House special sauce  |  Loaded cheese', variants: [{ label: 'Small', price: 449 }, { label: 'Medium', price: 999 }, { label: 'Large', price: 1449 }, { label: 'X-Large', price: 2099 }] },
-  { id: 11, name: 'Crown Crust', category: 'special pizza', price: 999, description: 'Crown ring crust  |  Chicken & cheese pockets  |  Rich toppings', variants: [{ label: 'Medium', price: 999 }, { label: 'Large', price: 1449 }, { label: 'X-Large', price: 2099 }] },
-  { id: 12, name: 'Shaigas', category: 'special pizza', price: 1099, description: 'Premium loaded pizza  |  Mixed toppings  |  Extra cheese overload', variants: [{ label: 'Medium', price: 1099 }, { label: 'Large', price: 1599 }, { label: 'X-Large', price: 2299 }] },
-  // Burgers
-  { id: 13, name: 'Zinger Burger', category: 'burger', price: 299, description: 'Crispy zinger fillet  |  Fresh lettuce  |  Creamy mayo bun' },
-  { id: 14, name: 'Petty Burger', category: 'burger', price: 249, description: 'Juicy chicken patty  |  Classic sauces  |  Soft toasted bun' },
-  { id: 15, name: 'Tower Burger', category: 'burger', price: 499, description: 'Double stacked fillets  |  Cheese & hash brown  |  Loaded tower' },
-  { id: 16, name: 'Jambo Burger', category: 'burger', price: 399, description: 'Extra large patty  |  Melting cheese  |  Signature sauce' },
-  // Shawarmas
-  { id: 17, name: 'Chicken Shawarma', category: 'shawarma', price: 189, description: 'Shredded chicken  |  Garlic mayo  |  Wrapped in pita' },
-  { id: 18, name: 'Zinger Shawarma', category: 'shawarma', price: 249, description: 'Crispy zinger strips  |  Spicy sauce  |  Soft rumali wrap' },
-  { id: 19, name: 'Malai Boti Shawarma', category: 'shawarma', price: 299, description: 'Creamy malai boti  |  Fresh salad  |  Garlic drizzle' },
-  { id: 20, name: 'Pizza Shawarma', category: 'shawarma', price: 299, description: 'Cheesy pizza filling  |  Chicken & sauce  |  Grilled wrap' },
-  { id: 21, name: 'Chicken Paratha', category: 'paratha', price: 249, description: 'Chicken chunks  |  Flaky paratha roll  |  Tangy chutney' },
-  { id: 22, name: 'Zinger Paratha', category: 'paratha', price: 299, description: 'Zinger fillet  |  Crispy paratha  |  Creamy sauce' },
-  { id: 23, name: 'Zinger Platter', category: 'platter', price: 399, description: 'Zinger pieces  |  Fries & bun  |  Dips on the side' },
-  { id: 24, name: 'Chicken Platter', category: 'platter', price: 299, description: 'Grilled chicken  |  Rice or fries  |  Salad & sauce' },
-  // Appetizers (piece variants)
-  { id: 25, name: 'Hot & Crispy Wings', category: 'appetizer', price: 299, description: 'Fiery crispy wings  |  Bold spice coating  |  Served hot', variants: [{ label: '5 piece', price: 299 }, { label: '10 piece', price: 599 }] },
-  { id: 26, name: 'Oven Baked Wings', category: 'appetizer', price: 299, description: 'Oven-roasted wings  |  Smoky glaze  |  Lighter & juicy', variants: [{ label: '5 piece', price: 299 }, { label: '10 piece', price: 599 }] },
-  { id: 27, name: 'Nuggets', category: 'appetizer', price: 249, description: 'Golden chicken bites  |  Crunchy coating  |  Dip friendly', variants: [{ label: '5 piece', price: 249 }, { label: '10 piece', price: 449 }] },
-  { id: 28, name: 'Hot Shots', category: 'appetizer', price: 299, description: 'Spicy chicken shots  |  Crisp fried  |  Extra kick', variants: [{ label: '5 piece', price: 299 }, { label: '10 piece', price: 599 }] },
-  // Fries (portion variants)
-  { id: 29, name: 'Regular Fries', category: 'fries', price: 150, description: 'Classic crispy fries  |  Lightly salted  |  Golden & hot', variants: [{ label: 'Half', price: 150 }, { label: 'Full', price: 250 }] },
-  { id: 30, name: 'Loaded Fries', category: 'fries', price: 299, description: 'Fries topped high  |  Cheese & chicken  |  Drizzled sauces', variants: [{ label: 'Half', price: 299 }, { label: 'Full', price: 499 }] },
-  { id: 31, name: 'Mayo Fries', category: 'fries', price: 199, description: 'Crispy fries  |  Creamy mayo coating  |  Herb sprinkle', variants: [{ label: 'Half', price: 199 }, { label: 'Full', price: 299 }] },
-  // Sandwiches
-  { id: 32, name: 'Mali Botti', category: 'sandwich', price: 599, description: 'Creamy malai boti  |  Toasted bread  |  Fresh veggies' },
-  { id: 33, name: 'Brothers Special Sandwich', category: 'sandwich', price: 649, description: 'Signature filling  |  Grilled & cheesy  |  House sauce' },
-  // Pastas (F1 / F2 variants)
-  { id: 34, name: 'Creamy Pasta', category: 'pasta', price: 399, description: 'Rich white sauce  |  Tender chicken  |  Herb seasoning', variants: [{ label: 'F1', price: 399 }, { label: 'F2', price: 549 }] },
-  { id: 35, name: 'Flaming Pasta', category: 'pasta', price: 399, description: 'Spicy red sauce  |  Bold chili kick  |  Chicken chunks', variants: [{ label: 'F1', price: 399 }, { label: 'F2', price: 549 }] },
-  { id: 36, name: 'Crunchy Pasta', category: 'pasta', price: 449, description: 'Creamy pasta base  |  Crispy chicken topping  |  Cheesy finish', variants: [{ label: 'F1', price: 449 }, { label: 'F2', price: 599 }] },
-  { id: 37, name: 'Kabab Pasta', category: 'pasta', price: 449, description: 'Smoky kabab pieces  |  Creamy sauce  |  Fusion flavor', variants: [{ label: 'F1', price: 449 }, { label: 'F2', price: 599 }] },
-  // Rolls
-  { id: 38, name: 'Spin Roll', category: 'roll', price: 449, description: 'Crispy chicken spin  |  Rolled in paratha  |  Zesty sauce' },
-  { id: 39, name: 'Kabab Roll', category: 'roll', price: 449, description: 'Seekh kabab  |  Onions & chutney  |  Soft paratha wrap' },
-  { id: 40, name: 'Spin Roll Platter', category: 'roll', price: 799, description: 'Two spin rolls  |  Fries & dips  |  Full meal platter' },
-  // Deals
-  { id: 41, name: 'Deal # 1', category: 'deals', price: 849, description: '1 Small pizza  |  1 Zinger burger  |  1 Drink' },
-  { id: 42, name: 'Deal # 2', category: 'deals', price: 1249, description: '1 Medium pizza  |  2 Burgers  |  1.5L Drink' },
-  { id: 43, name: 'Deal # 3', category: 'deals', price: 1449, description: '1 Large pizza  |  5 Wings  |  1.5L Drink' },
-  { id: 44, name: 'Deal # 4', category: 'deals', price: 1749, description: '2 Medium pizzas  |  Loaded fries  |  1.5L Drink' },
-  { id: 45, name: 'Deal # 5', category: 'deals', price: 2349, description: '1 X-Large pizza  |  2 Burgers  |  10 Wings & Drink' },
-];
 
 /**
  * The distinct variant labels offered by the products in the given categories,
@@ -161,10 +102,10 @@ export function getCategoryProductCounts(
 /* ---------------------- Live, editable catalog store ---------------------- */
 //
 // The single source of truth for the products the admin manages and the till
-// sells. Seeded from POS_PRODUCTS (deals excluded — those are bundles managed
-// on the Combos screen and live in the deals store), then persisted so admin
-// edits win after first run. Same tiny external-store shape as the deals and
-// categories stores, consumed through `useSyncExternalStore`.
+// sells. Starts empty on a fresh device and is written only by real entries in
+// Catalog → Products, then persisted so those edits win on every later load.
+// Same tiny external-store shape as the deals and categories stores, consumed
+// through `useSyncExternalStore`.
 
 export type CatalogVariant = { label: string; price: number };
 export type CatalogStock = 'In Stock' | 'Low' | 'Out';
@@ -183,6 +124,8 @@ export interface CatalogProduct {
   stock: CatalogStock;
   status: CatalogStatus;
   description: string;
+  /** Undefined means not reviewed; an empty array is an explicitly reviewed list. */
+  allergenNames?: string[];
   variants: CatalogVariant[];
   image: string;
   /**
@@ -194,24 +137,8 @@ export interface CatalogProduct {
   purchasable: boolean;
 }
 
-// First-run seed: every shipped non-deal product, mapped to the managed shape.
-const DEFAULT_CATALOG_PRODUCTS: CatalogProduct[] = POS_PRODUCTS.filter(
-  (p) => p.category !== 'deals',
-).map((p) => ({
-  id: `P-${String(p.id).padStart(4, '0')}`,
-  name: p.name,
-  category: p.category,
-  price: p.price,
-  cost: Math.round(p.price * 0.6),
-  stock: 'In Stock',
-  status: 'Active',
-  description: p.description ?? '',
-  variants: (p.variants ?? []).map((v) => ({ ...v })),
-  image: `/products/p${p.id}.png?v=11`,
-  // Every shipped product is cooked to order; drinks/finished goods can be
-  // flipped to purchasable in the admin Products screen.
-  purchasable: false,
-}));
+// An empty till by design: nothing is sold until the owner enters their menu.
+const DEFAULT_CATALOG_PRODUCTS: CatalogProduct[] = [];
 
 const CATALOG_PRODUCTS_KEY = 'pos:catalog-products';
 type ProductUpdater<T> = T | ((prev: T) => T);
@@ -229,7 +156,8 @@ function hydrateProducts() {
     if (raw) {
       catalogProducts = JSON.parse(raw);
     } else {
-      // First run on this device: persist the seed so it becomes the managed list.
+      // First run on this device: persist the (empty) managed list so later
+      // writes are the only things that ever populate it.
       window.localStorage.setItem(CATALOG_PRODUCTS_KEY, JSON.stringify(catalogProducts));
     }
   } catch {

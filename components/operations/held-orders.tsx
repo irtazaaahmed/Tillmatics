@@ -8,8 +8,13 @@ import {
   Loader2,
   AlertTriangle,
   Pause,
+  Search,
+  Clock,
+  Wallet,
+  ShoppingBag,
 } from 'lucide-react';
-import { currency } from '@/components/reports/report-ui';
+import { StatCard, currency } from '@/components/reports/report-ui';
+import { FloatingSelect } from '@/components/cashier/floating-select';
 import {
   usePosHeldOrders,
   setHeldOrders,
@@ -181,7 +186,7 @@ function HeldRow({
   };
 
   return (
-    <li className={`border-b border-gray-200 last:border-b-0 ${stale ? 'bg-gray-50' : 'bg-white'}`}>
+    <li className={`border-b border-gray-100 transition-colors last:border-b-0 ${stale ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'bg-white even:bg-gray-50/40 hover:bg-gray-50/90'}`}>
       <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
         {/* Identity + meta (click to expand) */}
         <button
@@ -193,18 +198,21 @@ function HeldRow({
         >
           <ChevronRight
             className={`h-4 w-4 shrink-0 text-gray-400 transition-transform duration-200 ${
-              open ? 'rotate-90' : ''
+              open ? 'rotate-90 text-gray-900' : ''
             }`}
             aria-hidden
           />
           <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-2">
-              <span className="truncate text-[12px] font-semibold text-gray-900">{orderNo(order)}</span>
-              <span className="inline-flex items-center rounded-sm border border-gray-300 bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-700">
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="truncate text-[13px] font-semibold tabular-nums text-gray-900">{orderNo(order)}</span>
+              <span className="inline-flex items-center justify-center rounded-md bg-gray-100 px-2.5 py-0.5 text-[11px] font-medium text-gray-700">
                 {orderTypeLabel(order)}
               </span>
+              <span className="inline-flex items-center justify-center rounded-md bg-gray-100 px-2 py-0.5 text-[11px] font-normal tabular-nums text-gray-600">
+                {items.length} {items.length === 1 ? 'item' : 'items'}
+              </span>
               {stale && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-gray-900 bg-gray-900 px-2 py-0.5 text-[11px] font-semibold text-white">
+                <span className="inline-flex items-center gap-1 rounded-md bg-red-600 px-2 py-0.5 text-[11px] font-medium text-white">
                   <AlertTriangle className="h-3 w-3" aria-hidden />
                   Stale
                 </span>
@@ -213,7 +221,7 @@ function HeldRow({
             <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-gray-500">
               <span className="inline-flex items-center gap-1.5">
                 {heldSince(order)}
-                <span className={stale ? 'font-semibold text-gray-900' : ''}>· {elapsedLabel((order.heldAt as number) || order.createdAt || Date.now())} ago</span>
+                <span className={stale ? 'font-semibold text-red-600' : ''}>· {elapsedLabel((order.heldAt as number) || order.createdAt || Date.now())} ago</span>
               </span>
               <span aria-hidden>·</span>
               <span className="inline-flex items-center gap-1.5">{heldBy(order)}</span>
@@ -222,7 +230,7 @@ function HeldRow({
         </button>
 
         {/* Total */}
-        <span className="shrink-0 text-[12px] font-semibold tabular-nums text-gray-900 sm:w-28 sm:text-right">
+        <span className="shrink-0 text-[13px] font-semibold tabular-nums text-gray-900 sm:w-28 sm:text-right">
           {currency(order.total || 0)}
         </span>
 
@@ -232,15 +240,15 @@ function HeldRow({
             type="button"
             onClick={handleResume}
             disabled={resuming}
-            className="inline-flex min-h-[32px] items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-3.5 text-[12px] font-semibold text-white transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg bg-black px-3.5 text-[12px] font-semibold text-white shadow-xs transition-all hover:bg-neutral-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {resuming && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+            {resuming && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />}
             Resume
           </button>
           <button
             type="button"
             onClick={onCancel}
-            className="inline-flex min-h-[32px] items-center justify-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 text-[12px] font-semibold text-gray-700 transition-colors hover:border-gray-900 hover:text-gray-900"
+            className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 text-[12px] font-medium text-gray-700 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700"
           >
             Cancel
           </button>
@@ -298,6 +306,8 @@ export default function HeldOrders({ range }: { range?: RangeId }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<PosHeldOrder | null>(null);
   const [reason, setReason] = useState<CancelReason>('Customer left');
+  const [query, setQuery] = useState('');
+  const [staleFilter, setStaleFilter] = useState<'all' | 'stale'>('all');
 
   // Live clock so elapsed labels and stale flags stay fresh.
   const [, setNow] = useState(() => Date.now());
@@ -352,6 +362,19 @@ export default function HeldOrders({ range }: { range?: RangeId }) {
   );
 
   const staleCount = useMemo(() => sorted.filter((o) => ageOf(o) >= AGING_THRESHOLD).length, [sorted]);
+  const totalValue = useMemo(() => sorted.reduce((sum, o) => sum + (o.total || 0), 0), [sorted]);
+  const totalItems = useMemo(
+    () => sorted.reduce((sum, o) => sum + (o.orderItems || []).reduce((n, i) => n + (i.quantity || 1), 0), 0),
+    [sorted],
+  );
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return sorted.filter((o) => {
+      if (staleFilter === 'stale' && ageOf(o) < AGING_THRESHOLD) return false;
+      if (!q) return true;
+      return [orderNo(o), orderTypeLabel(o), heldBy(o)].some((s) => s.toLowerCase().includes(q));
+    });
+  }, [sorted, query, staleFilter]);
 
   // One-time stale alert to the manager's notification feed as holds age past
   // the threshold. A ref guards against re-alerting the same order every tick.
@@ -385,29 +408,71 @@ export default function HeldOrders({ range }: { range?: RangeId }) {
   };
 
   return (
-    <>
-      {/* Stale summary (shown only when relevant) */}
-      {staleCount > 0 && (
-        <p className="mb-4 flex items-center gap-1.5 text-[13px] font-semibold text-gray-900">
-          <AlertTriangle className="h-4 w-4" aria-hidden />
-          {staleCount} stale
-        </p>
-      )}
+    <div className="flex h-full flex-col gap-4">
+      {/* KPI Strip — matches Live & Order History */}
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard label="Held Orders" value={String(sorted.length)} delta="" positive hint="Paused active sessions" icon={Pause} />
+        <StatCard label={`Stale >${AGING_THRESHOLD}m`} value={String(staleCount)} delta="" positive={staleCount === 0} hint={staleCount > 0 ? 'Needs immediate follow-up' : 'All holds fresh'} icon={Clock} />
+        <StatCard label="Parked Value" value={currency(totalValue)} delta="" positive hint="Pending checkout total" icon={Wallet} />
+        <StatCard label="Items on Hold" value={String(totalItems)} delta="" positive hint="Across held tickets" icon={ShoppingBag} />
+      </div>
 
-      {sorted.length === 0 ? (
-          <div className="flex h-full w-full flex-col items-center justify-center rounded-xl border border-gray-200 bg-white py-16 text-center shadow-sm">
-            <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center mb-3 mt-2">
-              <Pause className="w-6 h-6 fill-gray-900 text-gray-900 dark:fill-white dark:text-white" aria-hidden />
+      {/* Filter toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search held order #, table, or cashier..."
+            className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+        <span className="inline-flex w-full shrink-0 sm:w-44">
+          <FloatingSelect
+            value={staleFilter}
+            ariaLabel="Filter held orders"
+            placeholder="All holds"
+            hideCheck
+            liveOrdersTrigger
+            options={[
+              { value: 'all', label: 'All holds' },
+              { value: 'stale', label: `Stale (>${AGING_THRESHOLD}m)` },
+            ]}
+            onChange={(v) => setStaleFilter(v as 'all' | 'stale')}
+          />
+        </span>
+      </div>
+
+      {/* Main held sessions card */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+        <div className="flex shrink-0 items-center justify-between border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black px-5 py-3 text-[12px] text-white/90 shadow-sm">
+          <span className="font-normal">Held Sessions</span>
+          <span className="tabular-nums text-white/70">
+            {visible.length} {visible.length === 1 ? 'session' : 'sessions'}
+            {staleCount > 0 ? ` · ${staleCount} stale` : ''}
+          </span>
+        </div>
+
+        {visible.length === 0 ? (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+            <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-xl bg-gradient-to-br from-slate-100 to-slate-200">
+              <Pause className="h-6 w-6 fill-gray-900 text-gray-900 dark:fill-white dark:text-white" aria-hidden />
             </div>
-            <h3 className="text-[16px] font-bold text-slate-900 mb-2">No held orders yet</h3>
-            <p className="text-[13px] text-slate-600 leading-relaxed max-w-md">
-              Pause table orders and save them as active sessions.
+            <h3 className="mb-1.5 text-[15px] font-bold text-slate-900">
+              {sorted.length > 0 ? 'No matching held orders' : 'No held orders yet'}
+            </h3>
+            <p className="max-w-md text-[13px] leading-relaxed text-slate-500">
+              {sorted.length > 0
+                ? 'Try clearing your search or status filter.'
+                : 'Pause table orders on the cashier till to save them as active sessions here.'}
             </p>
           </div>
         ) : (
-          <div className="scrollbar-hide h-full w-full overflow-y-auto rounded-xl border border-gray-200 bg-white">
+          <div className="scrollbar-hide min-h-0 flex-1 overflow-y-auto">
             <ul>
-              {sorted.map((o) => (
+              {visible.map((o) => (
                 <HeldRow
                   key={o.id}
                   order={o}
@@ -422,11 +487,12 @@ export default function HeldOrders({ range }: { range?: RangeId }) {
             </ul>
           </div>
         )}
+      </div>
 
       {/* Cancel dialog */}
       {cancelTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="cancel-hold-title"
@@ -454,7 +520,7 @@ export default function HeldOrders({ range }: { range?: RangeId }) {
               <button
                 type="button"
                 onClick={confirmCancel}
-                className="inline-flex min-h-[38px] items-center rounded-lg bg-gray-900 px-4 text-[13px] font-semibold text-white transition-colors hover:bg-gray-800"
+                className="inline-flex min-h-[38px] items-center rounded-lg bg-black px-4 text-[13px] font-semibold text-white transition-colors hover:bg-neutral-800"
               >
                 Cancel Order
               </button>
@@ -462,6 +528,6 @@ export default function HeldOrders({ range }: { range?: RangeId }) {
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }

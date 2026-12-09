@@ -1,40 +1,32 @@
 'use client';
 
-// Stock Transfer (Multi-Location).
+// Stock Transfer (Multi-Location) — rebuilt cleanly from scratch.
 //
-// Move stock between physical locations through a controlled workflow:
-// Draft -> Pending -> Approved -> In Transit -> Completed (with Cancel available
-// any time before completion). A transfer only touches the ledger when it is
-// COMPLETED, posting one TRANSFER_OUT (source) and one TRANSFER_IN (destination)
-// per line through the shared audit ledger (see lib/inventory-store.ts). A move
-// is net-zero on item totals, so it can never double-count on-hand stock, and
-// batch identity is preserved (batches are never mutated by a move). This screen
-// only reads/writes the shared store.
+// Workflow: Draft -> Pending -> Approved -> In Transit -> Completed (or Cancelled).
+// Completion posts one TRANSFER_OUT (source) and one TRANSFER_IN (destination)
+// per line through the shared inventory store, preserving net-zero on-hand totals.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
-  Plus,
-  Trash2,
-  MapPin,
-  Layers,
   ArrowRight,
-  ShieldCheck,
-  Truck,
-  PackageCheck,
   Ban,
-  Search,
-  Warehouse,
-  Send,
   CheckCircle2,
-  X,
+  ChevronDown,
+  Minus,
+  PackageCheck,
+  Plus,
+  Search,
+  Send,
+  ShieldCheck,
+  Trash2,
+  Truck,
+  Warehouse,
 } from 'lucide-react';
-
 import {
   useStockTransfers,
   useInventoryLocations,
   useInventoryItems,
-  useBatches,
   createStockTransfer,
   submitStockTransfer,
   approveStockTransfer,
@@ -48,28 +40,36 @@ import {
   type StockTransfer,
   type TransferStatus,
   type CreateTransferLineInput,
-  type InventoryLocation,
   type LocationType,
 } from '@/lib/inventory-store';
+import { registerExportProvider } from '@/lib/csv-export';
 import {
   Button,
   Card,
-  SummaryCard,
-  Badge,
-  Input,
-  Textarea,
-  Select,
-  Modal,
   EmptyPanel,
-  Toggle,
   FieldLabel,
-  useToast,
+  Input,
+  Modal,
+  Toggle,
   money,
   moneyExact,
+  useToast,
 } from '@/components/inventory/inventory-ui';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import ManagerPinDialog from '@/components/operations/manager-pin-dialog';
 
 /* --------------------------------- Helpers -------------------------------- */
+
+const STATUS_OPTIONS: { key: string; label: string }[] = [
+  { key: 'all', label: 'All Statuses' },
+  { key: 'Draft', label: 'Draft' },
+  { key: 'Pending', label: 'Pending' },
+  { key: 'Approved', label: 'Approved' },
+  { key: 'In Transit', label: 'In Transit' },
+  { key: 'Completed', label: 'Completed' },
+  { key: 'Cancelled', label: 'Cancelled' },
+];
 
 const STATUS_BADGE: Record<TransferStatus, string> = {
   Draft: 'bg-gray-100 text-gray-600',
@@ -80,14 +80,18 @@ const STATUS_BADGE: Record<TransferStatus, string> = {
   Cancelled: 'bg-gray-100 text-gray-400',
 };
 
-const ALL_STATUSES: TransferStatus[] = [
-  'Draft',
-  'Pending',
-  'Approved',
-  'In Transit',
-  'Completed',
-  'Cancelled',
-];
+const TRF_COL_WIDTHS = [155, 250, 115, 75, 115, 140, 110, 80];
+const TRF_TABLE_MIN_W = TRF_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function TransferColGroup() {
+  return (
+    <colgroup>
+      {TRF_COL_WIDTHS.map((w, i) => (
+        <col key={i} style={{ width: w }} />
+      ))}
+    </colgroup>
+  );
+}
 
 function fmtDate(iso: string | null): string {
   if (!iso) return '—';
@@ -104,7 +108,7 @@ function transferValue(t: StockTransfer): number {
   return +t.lines.reduce((s, l) => s + l.qty * l.unitCost, 0).toFixed(2);
 }
 
-/* -------------------------------- Component ------------------------------- */
+/* ---------------------------------- Root ---------------------------------- */
 
 export default function StockTransferTab() {
   const transfers = useStockTransfers();
@@ -115,29 +119,40 @@ export default function StockTransferTab() {
   const [openId, setOpenId] = useState<number | null>(null);
   const [showLocations, setShowLocations] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [locationFilter, setLocationFilter] = useState<string>('all');
+  const [locationOpen, setLocationOpen] = useState(false);
   const [search, setSearch] = useState('');
 
+  useEffect(() => {
+    const onNew = () => setCreating(true);
+    const onLocs = () => setShowLocations(true);
+    window.addEventListener('pos:new-transfer', onNew as EventListener);
+    window.addEventListener('pos:transfer-locations', onLocs as EventListener);
+    return () => {
+      window.removeEventListener('pos:new-transfer', onNew as EventListener);
+      window.removeEventListener('pos:transfer-locations', onLocs as EventListener);
+    };
+  }, []);
+
   const locName = useMemo(() => {
-    const m = new Map(locations.map((l) => [l.id, l]));
-    return (id: string) => m.get(id)?.name ?? id;
+    const map = new Map(locations.map((l) => [l.id, l.name]));
+    return (id: string) => map.get(id) ?? id;
   }, [locations]);
 
   const open = transfers.find((t) => t.id === openId) ?? null;
-
-  const stats = useMemo(() => {
-    const pending = transfers.filter((t) => t.status === 'Pending').length;
-    const inTransit = transfers.filter((t) => t.status === 'In Transit').length;
-    const completed = transfers.filter((t) => t.status === 'Completed').length;
-    const activeValue = transfers
-      .filter((t) => t.status === 'Pending' || t.status === 'Approved' || t.status === 'In Transit')
-      .reduce((s, t) => s + transferValue(t), 0);
-    return { pending, inTransit, completed, activeValue: +activeValue.toFixed(2) };
-  }, [transfers]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return transfers.filter((t) => {
       if (statusFilter !== 'all' && t.status !== statusFilter) return false;
+      if (
+        locationFilter !== 'all' &&
+        t.sourceLocationId !== locationFilter &&
+        t.destinationLocationId !== locationFilter
+      ) {
+        return false;
+      }
       if (q) {
         const hay = [
           t.transferNumber,
@@ -145,6 +160,7 @@ export default function StockTransferTab() {
           locName(t.destinationLocationId),
           t.requestedBy,
           t.reason,
+          t.notes,
           ...t.lines.map((l) => l.itemName),
         ]
           .join(' ')
@@ -153,129 +169,268 @@ export default function StockTransferTab() {
       }
       return true;
     });
-  }, [transfers, statusFilter, search, locName]);
+  }, [transfers, statusFilter, locationFilter, search, locName]);
+
+  const stats = useMemo(() => {
+    const pending = filtered.filter((t) => t.status === 'Pending').length;
+    const inTransit = filtered.filter((t) => t.status === 'In Transit').length;
+    const completed = filtered.filter((t) => t.status === 'Completed').length;
+    const activeValue = filtered
+      .filter((t) => t.status === 'Pending' || t.status === 'Approved' || t.status === 'In Transit')
+      .reduce((s, t) => s + transferValue(t), 0);
+    return { pending, inTransit, completed, activeValue: +activeValue.toFixed(2) };
+  }, [filtered]);
+
+  useEffect(
+    () =>
+      registerExportProvider('stock-transfer', () => ({
+        filename: 'stock-transfers',
+        headers: ['Transfer No', 'From', 'To', 'Status', 'Lines', 'Qty', 'Value', 'Requested By', 'Created'],
+        rows: filtered.map((t) => [
+          t.transferNumber,
+          locName(t.sourceLocationId),
+          locName(t.destinationLocationId),
+          t.status,
+          t.lines.length,
+          transferQty(t),
+          transferValue(t),
+          t.requestedBy,
+          fmtDate(t.createdAt),
+        ]),
+      })),
+    [filtered, locName],
+  );
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="sticky top-0 z-20 -mb-4 flex flex-col gap-4 bg-gray-50 pb-4">
-      {/* SUMMARY */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <SummaryCard label="Pending Approval" value={stats.pending} hint="awaiting sign-off" icon={ShieldCheck} />
-        <SummaryCard label="In Transit" value={stats.inTransit} hint="moving between sites" icon={Truck} />
-        <SummaryCard label="Completed" value={stats.completed} hint="posted to ledger" icon={PackageCheck} />
-        <SummaryCard label="In-Flight Value" value={money(stats.activeValue)} hint="not yet completed" icon={ArrowLeftRight} />
-      </div>
-
-      {/* TOOLBAR */}
-      <Card className="p-3">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search transfer no., location, item, staff…"
-              className="pl-9"
-              aria-label="Search transfers"
-            />
-          </div>
-          <div className="flex items-center gap-2">
-            <Select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label="Filter by status"
-              className="w-40"
-            >
-              <option value="all">All Statuses</option>
-              {ALL_STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </Select>
-            <Button variant="secondary" onClick={() => setShowLocations(true)}>
-              <Warehouse className="h-4 w-4" />
-              Locations
-            </Button>
-            <Button onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" />
-              New Transfer
-            </Button>
-          </div>
-        </div>
-      </Card>
-      </div>
-
-      {/* LIST / HISTORY */}
-      {filtered.length === 0 ? (
-        <EmptyPanel
-          icon={ArrowLeftRight}
-          title={transfers.length === 0 ? 'No stock transfers yet' : 'No transfers match your filters'}
-          hint={
-            transfers.length === 0
-              ? 'Move stock between locations with a controlled workflow. Completed transfers post to the ledger and update per-location stock.'
-              : 'Try clearing the search or status filter.'
-          }
+    <div className="flex h-full min-h-0 flex-col gap-5">
+      {/* KPI Summary */}
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard
+          label="Pending Approval"
+          value={String(stats.pending)}
+          delta=""
+          positive={stats.pending === 0}
+          hint="Awaiting authorization"
+          icon={ShieldCheck}
         />
-      ) : (
-        <Card className="overflow-hidden">
-          <div className="inv-no-scrollbar overflow-x-auto">
-            <table className="w-full min-w-[950px] table-fixed border-collapse text-left">
-              <colgroup>
-                {[150, 200, 110, 70, 100, 120, 110, 90].map((w, i) => (
-                  <col key={i} style={{ width: w }} />
-                ))}
-              </colgroup>
-              <thead>
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[13px] text-white/90 shadow-sm">
-                  <th className="text-[11px] px-3 py-3 font-normal">Transfer</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Route</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Status</th>
-                  <th className="text-[11px] px-3 py-3 text-right font-normal">Items</th>
-                  <th className="text-[11px] px-3 py-3 text-right font-normal">Value</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Requested</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Created</th>
-                  <th className="text-[11px] font-normal px-3 py-3" />
-                </tr>
-              </thead>
+        <StatCard
+          label="In Transit"
+          value={String(stats.inTransit)}
+          delta=""
+          positive
+          hint="Dispatched between stores"
+          icon={Truck}
+        />
+        <StatCard
+          label="Completed"
+          value={String(stats.completed)}
+          delta=""
+          positive
+          hint="Posted to ledger"
+          icon={PackageCheck}
+        />
+        <StatCard
+          label="Active Value"
+          value={money(stats.activeValue)}
+          delta=""
+          positive
+          hint="Pending, approved & in transit"
+          icon={ArrowLeftRight}
+        />
+      </div>
+
+      {/* Search & Filters */}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search transfer no., item, location or staff..."
+            aria-label="Search stock transfers"
+            className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-[13px] text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+
+        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Filter by status"
+              className="relative w-auto min-w-[9.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+            >
+              {STATUS_OPTIONS.find((o) => o.key === statusFilter)?.label ?? 'All Statuses'}
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            align="start"
+            side="bottom"
+            sideOffset={4}
+          >
+            {STATUS_OPTIONS.map((o) => (
+              <button
+                key={o.key}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(o.key);
+                  setStatusOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  statusFilter === o.key ? 'font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {o.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        <Popover open={locationOpen} onOpenChange={setLocationOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Filter by location"
+              className="relative w-auto min-w-[9.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+            >
+              {locationFilter === 'all' ? 'All Locations' : locName(locationFilter)}
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            align="end"
+            side="bottom"
+            sideOffset={4}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setLocationFilter('all');
+                setLocationOpen(false);
+              }}
+              className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                locationFilter === 'all' ? 'font-semibold text-gray-900' : 'text-gray-700'
+              }`}
+            >
+              All Locations
+            </button>
+            {locations.map((loc) => (
+              <button
+                key={loc.id}
+                type="button"
+                onClick={() => {
+                  setLocationFilter(loc.id);
+                  setLocationOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  locationFilter === loc.id ? 'font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {loc.name}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      {/* Fixed-height ERP Table */}
+      <Card className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg">
+        <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-hidden">
+          <table
+            data-erp-table="true"
+            className="w-full table-fixed border-collapse text-[12px]"
+            style={{ minWidth: TRF_TABLE_MIN_W }}
+          >
+            <TransferColGroup />
+            <thead>
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[12px] font-normal text-white/90 shadow-sm">
+                <th className="px-3 py-3 text-[11px] font-normal">Transfer</th>
+                <th className="px-3 py-3 text-[11px] font-normal">Route</th>
+                <th className="px-3 py-3 text-[11px] font-normal">Status</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Lines</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Value</th>
+                <th className="px-3 py-3 text-[11px] font-normal">Requested By</th>
+                <th className="px-3 py-3 text-[11px] font-normal">Created</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Actions</th>
+              </tr>
+            </thead>
+          </table>
+          <div
+            className="inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+            style={{ minWidth: TRF_TABLE_MIN_W }}
+          >
+            <table
+              data-erp-table="true"
+              className={`w-full table-fixed border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+              style={{ minWidth: TRF_TABLE_MIN_W }}
+            >
+              <TransferColGroup />
               <tbody className="divide-y divide-gray-100">
-                {filtered.map((t) => (
-                  <tr key={t.id} className="text-[13px] text-gray-700 transition-colors hover:bg-gray-50">
-                    <td className="text-[13px] font-normal px-3 py-2.5">
-                      <div className="font-mono text-[13px] font-normal text-gray-900">{t.transferNumber}</div>
-                      <div className="text-[13px] text-gray-400">
-                        {t.lines.length} line{t.lines.length === 1 ? '' : 's'} · {transferQty(t)} units
-                      </div>
+                {filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={TRF_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title={transfers.length === 0 ? 'No stock transfers yet' : 'No transfers match your filters'} />
                     </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5">
-                      <span className="inline-flex items-center gap-1.5 text-gray-600">
-                        <MapPin className="h-3.5 w-3.5 text-gray-400" />
-                        {locName(t.sourceLocationId)}
-                        <ArrowRight className="h-3.5 w-3.5 text-gray-400" />
-                        {locName(t.destinationLocationId)}
+                  </tr>
+                )}
+                {filtered.map((t) => (
+                  <tr key={t.id} className="group text-[12px] text-gray-700 transition-colors hover:bg-gray-50">
+                    <td className="px-3 py-3 font-normal">
+                      <div className="font-mono font-medium text-gray-900">{t.transferNumber}</div>
+                      {t.reason && (
+                        <div className="truncate text-gray-400" title={t.reason}>
+                          {t.reason}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-3 font-normal text-gray-800">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="truncate">{locName(t.sourceLocationId)}</span>
+                        <ArrowRight className="h-3 w-3 shrink-0 text-gray-400" />
+                        <span className="truncate font-medium text-gray-900">{locName(t.destinationLocationId)}</span>
                       </span>
                     </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5">
-                      <Badge className={STATUS_BADGE[t.status]}>{t.status}</Badge>
+                    <td className="px-3 py-3 font-normal">
+                      <span
+                        className={`inline-flex w-[86px] items-center justify-center rounded-sm px-2.5 py-1 text-[10.5px] font-medium ${STATUS_BADGE[t.status]}`}
+                      >
+                        {t.status}
+                      </span>
                     </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-right tabular-nums text-gray-500">{t.lines.length}</td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-right tabular-nums text-gray-900">
+                    <td className="px-3 py-3 text-right font-normal tabular-nums text-gray-600">
+                      {t.lines.length}
+                    </td>
+                    <td className="px-3 py-3 text-right font-normal tabular-nums text-gray-900">
                       {money(transferValue(t))}
                     </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-gray-600">{t.requestedBy}</td>
-                    <td className="text-[13px] font-normal whitespace-nowrap px-3 py-2.5 text-gray-500">{fmtDate(t.createdAt)}</td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-right">
-                      <Button variant="secondary" onClick={() => setOpenId(t.id)}>
-                        Open
-                      </Button>
+                    <td className="truncate px-3 py-3 font-normal text-gray-700">{t.requestedBy}</td>
+                    <td className="whitespace-nowrap px-3 py-3 font-normal tabular-nums text-gray-500">
+                      {fmtDate(t.createdAt)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-normal">
+                      <span className="inline-flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setOpenId(t.id)}
+                          title={`Open ${t.transferNumber}`}
+                          aria-label={`Open ${t.transferNumber}`}
+                          className="rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src="/link.png" alt="" aria-hidden="true" className="h-4 w-4 object-contain" />
+                        </button>
+                      </span>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </Card>
-      )}
+        </div>
+      </Card>
 
       {creating && (
         <NewTransferModal
@@ -283,25 +438,19 @@ export default function StockTransferTab() {
           onCreated={(t) => {
             setCreating(false);
             setOpenId(t.id);
-            push(`Created ${t.transferNumber} with ${t.lines.length} line(s)`, 'success');
+            push(`Created ${t.transferNumber} (${t.lines.length} line${t.lines.length === 1 ? '' : 's'})`, 'success');
           }}
         />
       )}
 
-      {open && <TransferDetail transfer={open} onClose={() => setOpenId(null)} />}
+      {open && <TransferDetailModal transfer={open} locName={locName} onClose={() => setOpenId(null)} />}
 
       {showLocations && <LocationsModal onClose={() => setShowLocations(false)} />}
     </div>
   );
 }
 
-/* ------------------------------ Create wizard ----------------------------- */
-
-interface DraftLine {
-  itemId: number;
-  qty: string;
-  batchId: number | null;
-}
+/* ----------------------------- New Transfer Modal ------------------------- */
 
 function NewTransferModal({
   onClose,
@@ -310,114 +459,85 @@ function NewTransferModal({
   onClose: () => void;
   onCreated: (t: StockTransfer) => void;
 }) {
-  const locations = useInventoryLocations();
+  const locations = useInventoryLocations().filter((l) => l.active);
   const items = useInventoryItems();
-  const batches = useBatches();
   const transfers = useStockTransfers();
   const { push } = useToast();
 
-  const activeLocations = useMemo(() => locations.filter((l) => l.active), [locations]);
-
-  const [sourceId, setSourceId] = useState<string>(activeLocations[0]?.id ?? '');
-  const [destId, setDestId] = useState<string>(activeLocations[1]?.id ?? '');
-  const [batchLevel, setBatchLevel] = useState(false);
+  const [sourceId, setSourceId] = useState<string>(locations[0]?.id ?? '');
+  const [destId, setDestId] = useState<string>(locations[1]?.id ?? locations[0]?.id ?? '');
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const [destOpen, setDestOpen] = useState(false);
   const [reason, setReason] = useState('');
-  const [requestedBy, setRequestedBy] = useState('');
   const [notes, setNotes] = useState('');
-  const [lines, setLines] = useState<DraftLine[]>([]);
+  const [itemSearch, setItemSearch] = useState('');
+  const [lines, setLines] = useState<{ itemId: number; qty: number }[]>([]);
 
-  // Items that hold stock at the chosen source location.
-  const sourceItems = useMemo(() => {
-    if (!sourceId) return [];
+  const locName = (id: string) => locations.find((l) => l.id === id)?.name ?? 'Select location';
+
+  const availableItems = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
     return items
-      .map((i) => ({ item: i, avail: itemStockAtLocation(i, sourceId, transfers) }))
-      .filter((x) => x.avail > 0);
-  }, [items, sourceId, transfers]);
+      .map((it) => ({ item: it, available: sourceId ? itemStockAtLocation(it, sourceId, transfers) : 0 }))
+      .filter(({ item, available }) => {
+        if (available <= 0) return false;
+        if (lines.some((l) => l.itemId === item.id)) return false;
+        if (!q) return true;
+        return item.name.toLowerCase().includes(q) || (item.sku || '').toLowerCase().includes(q);
+      })
+      .slice(0, 6);
+  }, [items, sourceId, transfers, itemSearch, lines]);
 
-  const availById = useMemo(() => {
-    const m = new Map<number, number>();
-    for (const s of sourceItems) m.set(s.item.id, s.avail);
-    return m;
-  }, [sourceItems]);
-
-  const addLine = () => {
-    const first = sourceItems.find((s) => !lines.some((l) => l.itemId === s.item.id));
-    if (!first) {
-      push('No more items available at this source', 'info');
-      return;
-    }
-    setLines((prev) => [...prev, { itemId: first.item.id, qty: '', batchId: null }]);
-  };
-
-  const removeLine = (idx: number) => setLines((prev) => prev.filter((_, i) => i !== idx));
-
-  const patchLine = (idx: number, patch: Partial<DraftLine>) =>
-    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
-
-  // Reset lines when the source changes (availability is source-specific).
-  const changeSource = (id: string) => {
-    setSourceId(id);
+  const handleSourceChange = (nextId: string) => {
+    setSourceId(nextId);
+    setSourceOpen(false);
     setLines([]);
-    if (id === destId) setDestId(activeLocations.find((l) => l.id !== id)?.id ?? '');
+    if (nextId === destId) {
+      const alt = locations.find((l) => l.id !== nextId);
+      if (alt) setDestId(alt.id);
+    }
   };
 
-  const lineErrors = useMemo(
-    () =>
-      lines.map((l) => {
-        const qty = Number(l.qty);
-        const avail = availById.get(l.itemId) ?? 0;
-        if (!l.qty || !Number.isFinite(qty) || qty <= 0) return 'Enter a quantity';
-        if (qty > avail) return `Only ${avail} available`;
-        if (batchLevel && l.batchId != null) {
-          const b = batches.find((x) => x.id === l.batchId);
-          if (b && qty > b.qtyRemaining) return `Lot has ${b.qtyRemaining}`;
-        }
-        return '';
-      }),
-    [lines, availById, batchLevel, batches],
-  );
+  const addLine = (itemId: number) => {
+    setLines((prev) => [...prev, { itemId, qty: 1 }]);
+    setItemSearch('');
+  };
+
+  const setQty = (itemId: number, max: number, next: number) => {
+    const clamped = Math.max(0, Math.min(max, +next.toFixed(2)));
+    setLines((prev) => prev.map((l) => (l.itemId === itemId ? { ...l, qty: clamped } : l)));
+  };
+
+  const totalValue = lines.reduce((sum, l) => {
+    const it = items.find((i) => i.id === l.itemId);
+    return sum + (it ? l.qty * it.unitCost : 0);
+  }, 0);
 
   const valid =
-    sourceId !== '' &&
-    destId !== '' &&
+    !!sourceId &&
+    !!destId &&
     sourceId !== destId &&
     lines.length > 0 &&
-    lineErrors.every((e) => e === '');
+    lines.every((l) => l.qty > 0);
 
-  const totalValue = useMemo(
-    () =>
-      lines.reduce((s, l) => {
-        const item = items.find((i) => i.id === l.itemId);
-        const b = l.batchId != null ? batches.find((x) => x.id === l.batchId) : null;
-        const unitCost = b ? b.unitCost : item?.unitCost ?? 0;
-        return s + (Number(l.qty) || 0) * unitCost;
-      }, 0),
-    [lines, items, batches],
-  );
-
-  const submit = () => {
-    if (!valid) {
-      push('Fix the highlighted lines before creating', 'error');
-      return;
-    }
-    const payload: CreateTransferLineInput[] = lines.map((l) => ({
-      itemId: l.itemId,
-      qty: Number(l.qty),
-      batchId: batchLevel ? l.batchId : null,
-    }));
-    const t = createStockTransfer({
+  const handleCreate = (andSubmit: boolean) => {
+    if (!valid) return;
+    const payload: CreateTransferLineInput[] = lines
+      .filter((l) => l.qty > 0)
+      .map((l) => ({ itemId: l.itemId, batchId: null, qty: l.qty }));
+    const created = createStockTransfer({
       sourceLocationId: sourceId,
       destinationLocationId: destId,
+      reason: reason.trim(),
+      notes: notes.trim(),
       lines: payload,
-      reason: reason.trim() || undefined,
-      requestedBy: requestedBy.trim() || undefined,
-      notes: notes.trim() || undefined,
     });
-    if (!t) {
-      push('Could not create transfer', 'error');
+    if (!created) {
+      push('Could not create transfer — verify source stock and locations.', 'error');
       return;
     }
-    onCreated(t);
+    if (andSubmit) submitStockTransfer(created.id);
+    onCreated(created);
   };
 
   return (
@@ -425,288 +545,235 @@ function NewTransferModal({
       open
       onClose={onClose}
       title="New Stock Transfer"
-      subtitle="Move stock from one location to another"
+      subtitle="Move available inventory between storage locations"
       icon={<ArrowLeftRight className="h-5 w-5" />}
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={submit} disabled={!valid}>
-            Create Transfer{lines.length > 0 ? ` · ${money(totalValue)}` : ''}
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-5">
-        {/* Route */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto_1fr] sm:items-end">
-          <div>
-            <FieldLabel>Source Location</FieldLabel>
-            <Select value={sourceId} onChange={(e) => changeSource(e.target.value)}>
-              <option value="">Select source…</option>
-              {activeLocations.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name} ({l.code})
-                </option>
-              ))}
-            </Select>
-          </div>
-          <div className="hidden pb-2.5 sm:block">
-            <ArrowRight className="h-5 w-5 text-gray-400" />
-          </div>
-          <div>
-            <FieldLabel>Destination Location</FieldLabel>
-            <Select value={destId} onChange={(e) => setDestId(e.target.value)}>
-              <option value="">Select destination…</option>
-              {activeLocations
-                .filter((l) => l.id !== sourceId)
-                .map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name} ({l.code})
-                  </option>
-                ))}
-            </Select>
-          </div>
-        </div>
-
-        {/* Batch-level */}
-        <div className="flex items-center justify-between rounded-xl border border-gray-200 px-3 py-2.5">
-          <div>
-            <div className="flex items-center gap-1.5 text-[13px] font-normal text-gray-800">
-              <Layers className="h-4 w-4 text-gray-400" />
-              Batch-specific transfer
-            </div>
-            <div className="text-[13px] text-gray-400">Move a specific lot so its cost and expiry travel with it</div>
-          </div>
-          <Toggle checked={batchLevel} onChange={setBatchLevel} label="Batch-specific transfer" />
-        </div>
-
-        {/* Lines */}
-        <div>
-          <div className="mb-2 flex items-center justify-between">
-            <FieldLabel>Items to Transfer</FieldLabel>
-            <Button variant="secondary" onClick={addLine} disabled={!sourceId}>
-              <Plus className="h-4 w-4" />
-              Add Item
+        <div className="flex w-full items-center justify-between gap-2">
+          <span className="text-[12px] tabular-nums text-gray-500">
+            {lines.length} item{lines.length === 1 ? '' : 's'} · <strong className="text-gray-900">{money(totalValue)}</strong>
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button variant="secondary" onClick={() => handleCreate(false)} disabled={!valid}>
+              Save Draft
+            </Button>
+            <Button onClick={() => handleCreate(true)} disabled={!valid}>
+              Create &amp; Submit
             </Button>
           </div>
-
-          {!sourceId ? (
-            <div className="rounded-xl border border-dashed border-gray-200 px-3 py-6 text-center text-[13px] text-gray-400">
-              Select a source location to pick items.
-            </div>
-          ) : lines.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-gray-200 px-3 py-6 text-center text-[13px] text-gray-400">
-              {sourceItems.length === 0
-                ? 'No stock available at this location.'
-                : 'Add one or more items to transfer.'}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2">
-              {lines.map((l, idx) => {
-                const item = items.find((i) => i.id === l.itemId);
-                const avail = availById.get(l.itemId) ?? 0;
-                const openBatches = batches.filter((b) => b.itemId === l.itemId && b.qtyRemaining > 0);
-                const err = lineErrors[idx];
-                return (
-                  <div key={idx} className="rounded-xl border border-gray-200 p-2.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Select
-                        value={String(l.itemId)}
-                        onChange={(e) => patchLine(idx, { itemId: Number(e.target.value), batchId: null })}
-                        className="min-w-[160px] flex-1"
-                        aria-label="Item"
-                      >
-                        {sourceItems.map((s) => (
-                          <option
-                            key={s.item.id}
-                            value={s.item.id}
-                            disabled={lines.some((x, i) => i !== idx && x.itemId === s.item.id)}
-                          >
-                            {s.item.name}
-                          </option>
-                        ))}
-                      </Select>
-                      <div className="w-28">
-                        <Input
-                          type="number"
-                          step="any"
-                          min={0}
-                          value={l.qty}
-                          onChange={(e) => patchLine(idx, { qty: e.target.value })}
-                          placeholder={`Max ${avail}`}
-                          aria-label="Quantity"
-                          className="text-right tabular-nums"
-                        />
-                      </div>
-                      <span className="w-10 text-[13px] text-gray-400">{item?.unit}</span>
-                      {batchLevel && (
-                        <Select
-                          value={l.batchId == null ? '' : String(l.batchId)}
-                          onChange={(e) => patchLine(idx, { batchId: e.target.value ? Number(e.target.value) : null })}
-                          className="min-w-[150px]"
-                          aria-label="Batch/lot"
-                        >
-                          <option value="">Any lot (FIFO)</option>
-                          {openBatches.map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {b.batchNo} · {b.qtyRemaining} left
-                            </option>
-                          ))}
-                        </Select>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => removeLine(idx)}
-                        aria-label="Remove item"
-                        className="ml-auto rounded-lg p-2 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between px-1 text-[13px]">
-                      <span className="text-gray-400">
-                        Available at source: <span className="tabular-nums text-gray-600">{avail} {item?.unit}</span>
-                      </span>
-                      {err ? (
-                        <span className="font-normal text-red-600">{err}</span>
-                      ) : (
-                        <span className="tabular-nums text-gray-500">
-                          {moneyExact((Number(l.qty) || 0) * (l.batchId != null ? openBatches.find((b) => b.id === l.batchId)?.unitCost ?? item?.unitCost ?? 0 : item?.unitCost ?? 0))}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </div>
-
-        {/* Meta */}
+      }
+    >
+      <div className="flex flex-col gap-4">
+        {/* Route */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <FieldLabel>Requested By</FieldLabel>
-            <Input value={requestedBy} onChange={(e) => setRequestedBy(e.target.value)} placeholder="Staff member" />
+            <FieldLabel>From Location</FieldLabel>
+            <Popover open={sourceOpen} onOpenChange={setSourceOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="relative w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-[12px] font-normal text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+                >
+                  {locName(sourceId)}
+                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[140] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                {locations.map((l) => (
+                  <button
+                    key={l.id}
+                    type="button"
+                    onClick={() => handleSourceChange(l.id)}
+                    className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-[12px] transition-colors hover:bg-gray-100 ${
+                      sourceId === l.id ? 'font-semibold text-gray-900' : 'font-normal text-gray-700'
+                    }`}
+                  >
+                    {l.name}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
           </div>
+
           <div>
-            <FieldLabel>Reason</FieldLabel>
-            <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Restock the bar" />
+            <FieldLabel>To Location</FieldLabel>
+            <Popover open={destOpen} onOpenChange={setDestOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="relative w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-[12px] font-normal text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+                >
+                  {locName(destId)}
+                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[140] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                {locations
+                  .filter((l) => l.id !== sourceId)
+                  .map((l) => (
+                    <button
+                      key={l.id}
+                      type="button"
+                      onClick={() => {
+                        setDestId(l.id);
+                        setDestOpen(false);
+                      }}
+                      className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-[12px] transition-colors hover:bg-gray-100 ${
+                        destId === l.id ? 'font-semibold text-gray-900' : 'font-normal text-gray-700'
+                      }`}
+                    >
+                      {l.name}
+                    </button>
+                  ))}
+              </PopoverContent>
+            </Popover>
           </div>
         </div>
+
+        {/* Item Picker */}
         <div>
-          <FieldLabel>Notes</FieldLabel>
-          <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
+          <FieldLabel>Add Items from {locName(sourceId)}</FieldLabel>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+            <Input
+              value={itemSearch}
+              onChange={(e) => setItemSearch(e.target.value)}
+              placeholder="Search available items at source location..."
+              className="pl-9"
+            />
+            {itemSearch.trim() !== '' && availableItems.length > 0 && (
+              <div className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg">
+                {availableItems.map(({ item, available }) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => addLine(item.id)}
+                    className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-[12px] transition-colors hover:bg-gray-100"
+                  >
+                    <span className="truncate font-normal text-gray-900">
+                      {item.name}
+                      <span className="ml-1.5 font-mono text-[11px] text-gray-400">{item.sku}</span>
+                    </span>
+                    <span className="shrink-0 tabular-nums text-[11px] text-gray-500">
+                      {available} {item.unit} avail
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Selected lines */}
+        {lines.length > 0 && (
+          <div className="inv-no-scrollbar max-h-48 overflow-y-auto rounded-lg border border-gray-200 divide-y divide-gray-100">
+            {lines.map((l) => {
+              const it = items.find((i) => i.id === l.itemId);
+              if (!it) return null;
+              const avail = itemStockAtLocation(it, sourceId, transfers);
+              return (
+                <div key={l.itemId} className="flex items-center justify-between gap-3 px-3 py-2 text-[12px]">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-gray-900">{it.name}</div>
+                    <div className="text-[11px] text-gray-400 tabular-nums">
+                      Max {avail} {it.unit} · {money(it.unitCost)}/{it.unit}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex h-8 items-center overflow-hidden rounded-lg border border-gray-200 bg-white">
+                      <button
+                        type="button"
+                        onClick={() => setQty(l.itemId, avail, l.qty - 1)}
+                        className="flex h-full w-7 items-center justify-center border-r border-gray-200 text-gray-600 hover:bg-gray-50"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <input
+                        type="number"
+                        min={0}
+                        max={avail}
+                        step="any"
+                        value={l.qty}
+                        onChange={(e) => setQty(l.itemId, avail, Number(e.target.value) || 0)}
+                        className="h-full w-14 bg-transparent text-center text-[12px] tabular-nums text-gray-900 focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setQty(l.itemId, avail, l.qty + 1)}
+                        className="flex h-full w-7 items-center justify-center border-l border-gray-200 text-gray-600 hover:bg-gray-50"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLines((prev) => prev.filter((x) => x.itemId !== l.itemId))}
+                      aria-label={`Remove ${it.name}`}
+                      className="rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900"
+                    >
+                      <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Reason & Notes */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <FieldLabel>Reason</FieldLabel>
+            <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Station restock" />
+          </div>
+          <div>
+            <FieldLabel>Notes</FieldLabel>
+            <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
+          </div>
         </div>
       </div>
     </Modal>
   );
 }
 
-/* ------------------------------- Detail view ------------------------------ */
+/* ---------------------------- Transfer Detail Modal ----------------------- */
 
-const WORKFLOW: TransferStatus[] = ['Draft', 'Pending', 'Approved', 'In Transit', 'Completed'];
-
-function TransferDetail({ transfer, onClose }: { transfer: StockTransfer; onClose: () => void }) {
-  const locations = useInventoryLocations();
+function TransferDetailModal({
+  transfer,
+  locName,
+  onClose,
+}: {
+  transfer: StockTransfer;
+  locName: (id: string) => string;
+  onClose: () => void;
+}) {
   const { push } = useToast();
-  const [pin, setPin] = useState(false);
+  const [pinApprove, setPinApprove] = useState(false);
 
-  const locName = (id: string) => locations.find((l) => l.id === id)?.name ?? id;
+  const canCancel = transfer.status !== 'Completed' && transfer.status !== 'Cancelled';
 
-  const total = transferValue(transfer);
-  const qty = transferQty(transfer);
-  const cancelled = transfer.status === 'Cancelled';
-  const stepIndex = cancelled ? -1 : WORKFLOW.indexOf(transfer.status);
-
-  const doCancel = () => {
-    cancelStockTransfer(transfer.id);
-    push(`${transfer.transferNumber} cancelled`, 'info');
+  const handleComplete = () => {
+    const ok = completeStockTransfer(transfer.id);
+    if (!ok) {
+      push('Insufficient stock at source location to complete this transfer.', 'error');
+      return;
+    }
+    push(`${transfer.transferNumber} completed & posted to ledger.`, 'success');
     onClose();
   };
-
-  const footer = (() => {
-    switch (transfer.status) {
-      case 'Draft':
-        return (
-          <>
-            <Button variant="danger" onClick={doCancel}>
-              <Ban className="h-4 w-4" />
-              Cancel
-            </Button>
-            <Button
-              onClick={() => {
-                submitStockTransfer(transfer.id);
-                push(`${transfer.transferNumber} submitted for approval`, 'success');
-              }}
-            >
-              <Send className="h-4 w-4" />
-              Submit for Approval
-            </Button>
-          </>
-        );
-      case 'Pending':
-        return (
-          <>
-            <Button variant="danger" onClick={doCancel}>
-              <Ban className="h-4 w-4" />
-              Cancel
-            </Button>
-            <Button onClick={() => setPin(true)}>
-              <ShieldCheck className="h-4 w-4" />
-              Approve
-            </Button>
-          </>
-        );
-      case 'Approved':
-        return (
-          <>
-            <Button variant="danger" onClick={doCancel}>
-              <Ban className="h-4 w-4" />
-              Cancel
-            </Button>
-            <Button
-              onClick={() => {
-                dispatchStockTransfer(transfer.id);
-                push(`${transfer.transferNumber} dispatched — in transit`, 'success');
-              }}
-            >
-              <Truck className="h-4 w-4" />
-              Dispatch
-            </Button>
-          </>
-        );
-      case 'In Transit':
-        return (
-          <>
-            <Button variant="danger" onClick={doCancel}>
-              <Ban className="h-4 w-4" />
-              Cancel
-            </Button>
-            <Button
-              onClick={() => {
-                if (!completeStockTransfer(transfer.id)) {
-                  push(`${transfer.transferNumber} rejected — source location does not hold the stock`, 'error');
-                  return;
-                }
-                push(`${transfer.transferNumber} completed — posted to ledger`, 'success');
-                onClose();
-              }}
-            >
-              <PackageCheck className="h-4 w-4" />
-              Complete Transfer
-            </Button>
-          </>
-        );
-      default:
-        return (
-          <Button variant="secondary" onClick={onClose}>
-            Close
-          </Button>
-        );
-    }
-  })();
 
   return (
     <>
@@ -716,155 +783,192 @@ function TransferDetail({ transfer, onClose }: { transfer: StockTransfer; onClos
         title={transfer.transferNumber}
         subtitle={`${locName(transfer.sourceLocationId)} → ${locName(transfer.destinationLocationId)}`}
         icon={<ArrowLeftRight className="h-5 w-5" />}
-        bodyClassName="overflow-hidden flex flex-col p-0"
-        footer={footer}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <div>
+              {canCancel && (
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    cancelStockTransfer(transfer.id);
+                    push(`${transfer.transferNumber} cancelled.`);
+                    onClose();
+                  }}
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  Cancel Transfer
+                </Button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button variant="secondary" onClick={onClose}>
+                Close
+              </Button>
+              {transfer.status === 'Draft' && (
+                <Button
+                  onClick={() => {
+                    submitStockTransfer(transfer.id);
+                    push(`${transfer.transferNumber} submitted for approval.`, 'success');
+                  }}
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Submit
+                </Button>
+              )}
+              {transfer.status === 'Pending' && (
+                <Button onClick={() => setPinApprove(true)}>
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Approve
+                </Button>
+              )}
+              {transfer.status === 'Approved' && (
+                <Button
+                  onClick={() => {
+                    dispatchStockTransfer(transfer.id);
+                    push(`${transfer.transferNumber} marked In Transit.`, 'success');
+                  }}
+                >
+                  <Truck className="h-3.5 w-3.5" />
+                  Dispatch
+                </Button>
+              )}
+              {(transfer.status === 'In Transit' || transfer.status === 'Approved') && (
+                <Button onClick={handleComplete}>
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Receive &amp; Complete
+                </Button>
+              )}
+            </div>
+          </div>
+        }
       >
-        <div className="flex flex-col overflow-hidden">
-          {/* Meta strip */}
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b border-gray-100 px-6 py-3 text-[13px]">
-            <Meta label="Status" value={<Badge className={STATUS_BADGE[transfer.status]}>{transfer.status}</Badge>} />
-            <Meta label="Requested by" value={transfer.requestedBy} />
-            {transfer.approvedBy && <Meta label="Approved by" value={`${transfer.approvedBy} · ${fmtDate(transfer.approvedAt)}`} />}
-            <Meta label="Created" value={fmtDate(transfer.createdAt)} />
-            {transfer.completedAt && <Meta label="Completed" value={fmtDate(transfer.completedAt)} />}
+        <div className="flex flex-col gap-4">
+          {/* Route & Status Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50/70 px-3.5 py-2.5 text-[12px]">
+            <div className="flex items-center gap-2">
+              <span className="font-medium text-gray-700">{locName(transfer.sourceLocationId)}</span>
+              <ArrowRight className="h-3.5 w-3.5 text-gray-400" />
+              <span className="font-semibold text-gray-900">{locName(transfer.destinationLocationId)}</span>
+            </div>
+            <span
+              className={`inline-flex w-[86px] items-center justify-center rounded-sm px-2.5 py-1 text-[10.5px] font-medium ${STATUS_BADGE[transfer.status]}`}
+            >
+              {transfer.status}
+            </span>
           </div>
 
-          {/* Workflow strip */}
-          {!cancelled ? (
-            <div className="flex items-center gap-1.5 overflow-x-auto border-b border-gray-100 px-6 py-3">
-              {WORKFLOW.map((s, i) => (
-                <span key={s} className="flex shrink-0 items-center gap-1.5">
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[13px] font-normal ${
-                      i < stepIndex
-                        ? 'bg-emerald-100 text-emerald-700'
-                        : i === stepIndex
-                          ? 'bg-gray-900 text-white'
-                          : 'bg-gray-100 text-gray-400'
-                    }`}
-                  >
-                    {i < stepIndex && <CheckCircle2 className="h-3 w-3" />}
-                    {s}
-                  </span>
-                  {i < WORKFLOW.length - 1 && <ArrowRight className="h-3 w-3 text-gray-300" />}
-                </span>
-              ))}
+          {/* Meta grid */}
+          <div className="grid grid-cols-2 gap-3 rounded-lg border border-gray-200 bg-white p-3 text-[12px] sm:grid-cols-4">
+            <div>
+              <FieldLabel>Requested By</FieldLabel>
+              <p className="text-gray-900">{transfer.requestedBy}</p>
             </div>
-          ) : (
-            <div className="flex items-center gap-2 border-b border-gray-100 bg-gray-50 px-6 py-3 text-[13px] font-normal text-gray-500">
-              <Ban className="h-4 w-4" />
-              This transfer was cancelled{transfer.cancelledAt ? ` on ${fmtDate(transfer.cancelledAt)}` : ''}. No stock moved.
+            <div>
+              <FieldLabel>Created</FieldLabel>
+              <p className="tabular-nums text-gray-900">{fmtDate(transfer.createdAt)}</p>
+            </div>
+            <div>
+              <FieldLabel>Approved By</FieldLabel>
+              <p className="text-gray-900">{transfer.approvedBy ?? '—'}</p>
+            </div>
+            <div>
+              <FieldLabel>Total Value</FieldLabel>
+              <p className="font-semibold tabular-nums text-gray-900">{money(transferValue(transfer))}</p>
+            </div>
+          </div>
+
+          {/* Line Items */}
+          <div className="overflow-hidden rounded-lg border border-gray-200">
+            <table data-erp-table="true" className="w-full border-collapse text-[12px]">
+              <thead>
+                <tr className="bg-black text-left text-[11px] font-normal text-white">
+                  <th className="px-3 py-2.5 font-normal">Item</th>
+                  <th className="px-3 py-2.5 text-right font-normal">Qty</th>
+                  <th className="px-3 py-2.5 text-right font-normal">Unit Cost</th>
+                  <th className="px-3 py-2.5 text-right font-normal">Line Value</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {transfer.lines.map((l, idx) => (
+                  <tr key={`${l.itemId}-${idx}`} className="text-[12px]">
+                    <td className="px-3 py-2.5 text-gray-900">
+                      {l.itemName}
+                      {l.batchNo && <span className="ml-2 font-mono text-[11px] text-gray-400">{l.batchNo}</span>}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">
+                      {l.qty} {l.unit}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-600">{moneyExact(l.unitCost)}</td>
+                    <td className="px-3 py-2.5 text-right font-medium tabular-nums text-gray-900">
+                      {money(l.qty * l.unitCost)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {(transfer.reason || transfer.notes) && (
+            <div className="rounded-lg border border-gray-200 bg-gray-50/50 p-3 text-[12px] text-gray-600">
+              {transfer.reason && (
+                <div>
+                  <span className="font-medium text-gray-800">Reason:</span> {transfer.reason}
+                </div>
+              )}
+              {transfer.notes && (
+                <div className={transfer.reason ? 'mt-1' : ''}>
+                  <span className="font-medium text-gray-800">Notes:</span> {transfer.notes}
+                </div>
+              )}
             </div>
           )}
-
-          {/* Lines */}
-          <div className="inv-scroll min-h-0 flex-1 overflow-y-auto px-6 py-4">
-            {transfer.reason && (
-              <p className="mb-3 text-[13px] text-gray-600">
-                <span className="font-normal text-gray-800">Reason: </span>
-                {transfer.reason}
-              </p>
-            )}
-            <div className="inv-no-scrollbar overflow-x-auto">
-              <table className="w-full min-w-[560px] border-collapse text-left">
-                <thead>
-                  <tr className="bg-gray-900 text-[13px] text-gray-300">
-                    <th className="text-[11px] px-3 py-2.5 font-normal">Item</th>
-                    <th className="text-[11px] px-3 py-2.5 font-normal">Lot</th>
-                    <th className="text-[11px] px-3 py-2.5 text-right font-normal">Qty</th>
-                    <th className="text-[11px] px-3 py-2.5 text-right font-normal">Unit Cost</th>
-                    <th className="text-[11px] px-3 py-2.5 text-right font-normal">Value</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {transfer.lines.map((l, i) => (
-                    <tr key={i} className="text-[13px] text-gray-700">
-                      <td className="text-[13px] font-normal px-3 py-2 text-gray-900">{l.itemName}</td>
-                      <td className="text-[13px] font-normal px-3 py-2">
-                        {l.batchNo ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 font-mono text-[13px] text-gray-600">
-                            <Layers className="h-3 w-3 text-gray-400" />
-                            {l.batchNo}
-                          </span>
-                        ) : (
-                          <span className="text-gray-300">—</span>
-                        )}
-                      </td>
-                      <td className="text-[13px] font-normal px-3 py-2 text-right tabular-nums text-gray-900">
-                        {l.qty} {l.unit}
-                      </td>
-                      <td className="text-[13px] font-normal px-3 py-2 text-right tabular-nums text-gray-500">{moneyExact(l.unitCost)}</td>
-                      <td className="text-[13px] font-normal px-3 py-2 text-right tabular-nums text-gray-900">
-                        {moneyExact(l.qty * l.unitCost)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t border-gray-200 text-[13px] font-normal text-gray-900">
-                    <td className="text-[13px] font-normal px-3 py-2.5" colSpan={2}>
-                      Total
-                    </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-right tabular-nums">{qty}</td>
-                    <td className="text-[13px] font-normal px-3 py-2.5" />
-                    <td className="text-[13px] font-normal px-3 py-2.5 text-right tabular-nums">{moneyExact(total)}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
         </div>
       </Modal>
 
       <ManagerPinDialog
-        open={pin}
+        open={pinApprove}
         title="Approve Stock Transfer"
-        subtitle={`Authorize moving ${qty} unit(s) worth ${money(total)}`}
+        subtitle={`Authorize ${transfer.transferNumber} (${locName(transfer.sourceLocationId)} → ${locName(transfer.destinationLocationId)})`}
         onApprove={() => {
           approveStockTransfer(transfer.id);
-          push(`${transfer.transferNumber} approved`, 'success');
-          setPin(false);
+          setPinApprove(false);
+          push(`${transfer.transferNumber} approved.`, 'success');
         }}
-        onCancel={() => setPin(false)}
+        onCancel={() => setPinApprove(false)}
       />
     </>
   );
 }
 
-function Meta({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <span className="flex items-center gap-1.5">
-      <span className="text-[13px] font-normal uppercase tracking-wide text-gray-400">{label}</span>
-      <span className="font-normal text-gray-700">{value}</span>
-    </span>
-  );
-}
-
-/* --------------------------- Locations management ------------------------- */
-
-const LOCATION_TYPE_BADGE: Record<LocationType, string> = {
-  STORE: 'bg-slate-100 text-slate-700',
-  KITCHEN: 'bg-orange-100 text-orange-700',
-  FREEZER: 'bg-sky-100 text-sky-700',
-  FRIDGE: 'bg-cyan-100 text-cyan-700',
-  BAR: 'bg-violet-100 text-violet-700',
-  PREP: 'bg-amber-100 text-amber-700',
-  COUNTER: 'bg-emerald-100 text-emerald-700',
-  OTHER: 'bg-gray-100 text-gray-600',
-};
+/* ----------------------------- Locations Modal ---------------------------- */
 
 function LocationsModal({ onClose }: { onClose: () => void }) {
   const locations = useInventoryLocations();
   const { push } = useToast();
-  const [editing, setEditing] = useState<InventoryLocation | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState('');
+  const [type, setType] = useState<LocationType>(LOCATION_TYPES[0]);
+  const [typeOpen, setTypeOpen] = useState(false);
+
+  const add = () => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const code = trimmed
+      .split(/\s+/)
+      .map((w) => w[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 4) || 'LOC';
+    saveLocation({ name: trimmed, code, type, active: true, description: '' });
+    push(`Saved location "${trimmed}"`, 'success');
+    setName('');
+  };
 
   return (
     <Modal
       open
       onClose={onClose}
-      title="Inventory Locations"
-      subtitle="Stores, kitchens, fridges and other physical stock locations"
+      title="Storage Locations"
+      subtitle="Manage warehouses, chillers, and prep stations"
       icon={<Warehouse className="h-5 w-5" />}
       footer={
         <Button variant="secondary" onClick={onClose}>
@@ -873,143 +977,72 @@ function LocationsModal({ onClose }: { onClose: () => void }) {
       }
     >
       <div className="flex flex-col gap-4">
-        <div className="flex justify-end">
-          <Button onClick={() => { setAdding(true); setEditing(null); }}>
-            <Plus className="h-4 w-4" />
-            Add Location
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_150px_auto] sm:items-end">
+          <div>
+            <FieldLabel>Location Name</FieldLabel>
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Cold Room B" />
+          </div>
+          <div>
+            <FieldLabel>Type</FieldLabel>
+            <Popover open={typeOpen} onOpenChange={setTypeOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="relative w-full rounded-lg border border-gray-200 bg-white py-2 pl-3 pr-8 text-left text-[12px] font-normal text-gray-900 outline-none hover:border-gray-300"
+                >
+                  {type}
+                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[140] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                {LOCATION_TYPES.map((lt) => (
+                  <button
+                    key={lt}
+                    type="button"
+                    onClick={() => {
+                      setType(lt);
+                      setTypeOpen(false);
+                    }}
+                    className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-1.5 text-left text-[12px] hover:bg-gray-100 ${
+                      type === lt ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
+                  >
+                    {lt}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          </div>
+          <Button onClick={add} disabled={!name.trim()}>
+            <Plus className="h-3.5 w-3.5" />
+            Add
           </Button>
         </div>
 
-        {(adding || editing) && (
-          <LocationForm
-            key={editing?.id ?? 'new'}
-            location={editing}
-            onSaved={(l) => {
-              setAdding(false);
-              setEditing(null);
-              push(`Location "${l.name}" saved`, 'success');
-            }}
-            onCancel={() => {
-              setAdding(false);
-              setEditing(null);
-            }}
-          />
-        )}
-
-        <Card className="overflow-hidden">
-          <table className="w-full border-collapse text-left">
-            <thead>
-              <tr className="bg-gray-900 text-[13px] text-gray-300">
-                <th className="text-[11px] px-3 py-2.5 font-normal">Location</th>
-                <th className="text-[11px] px-3 py-2.5 font-normal">Code</th>
-                <th className="text-[11px] px-3 py-2.5 font-normal">Type</th>
-                <th className="text-[11px] px-3 py-2.5 font-normal">Active</th>
-                <th className="text-[11px] font-normal px-3 py-2.5" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {locations.map((l) => (
-                <tr key={l.id} className="text-[13px] text-gray-700">
-                  <td className="text-[13px] font-normal px-3 py-2.5">
-                    <div className="font-normal text-gray-900">{l.name}</div>
-                    {l.description && <div className="text-[13px] text-gray-400">{l.description}</div>}
-                  </td>
-                  <td className="text-[13px] font-normal px-3 py-2.5 font-mono text-[13px] text-gray-500">{l.code}</td>
-                  <td className="text-[13px] font-normal px-3 py-2.5">
-                    <Badge className={LOCATION_TYPE_BADGE[l.type]}>{l.type}</Badge>
-                  </td>
-                  <td className="text-[13px] font-normal px-3 py-2.5">
-                    <Toggle
-                      checked={l.active}
-                      onChange={(v) => setLocationActive(l.id, v)}
-                      label={`Toggle ${l.name}`}
-                      activeClassName="bg-emerald-500"
-                    />
-                  </td>
-                  <td className="text-[13px] font-normal px-3 py-2.5 text-right">
-                    <Button variant="secondary" onClick={() => { setEditing(l); setAdding(false); }}>
-                      Edit
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Card>
+        <div className="inv-no-scrollbar max-h-64 overflow-y-auto rounded-lg border border-gray-200 divide-y divide-gray-100">
+          {locations.map((l) => (
+            <div key={l.id} className="flex items-center justify-between gap-3 px-3 py-2.5 text-[12px]">
+              <div>
+                <div className="font-medium text-gray-900">
+                  {l.name}{' '}
+                  <span className="ml-1 font-mono text-[11px] text-gray-400">{l.code}</span>
+                </div>
+                <div className="text-[11px] text-gray-400">{l.type}</div>
+              </div>
+              <Toggle
+                checked={l.active}
+                onChange={(v) => setLocationActive(l.id, v)}
+                label={`Toggle ${l.name}`}
+              />
+            </div>
+          ))}
+        </div>
       </div>
     </Modal>
-  );
-}
-
-function LocationForm({
-  location,
-  onSaved,
-  onCancel,
-}: {
-  location: InventoryLocation | null;
-  onSaved: (l: InventoryLocation) => void;
-  onCancel: () => void;
-}) {
-  const [name, setName] = useState(location?.name ?? '');
-  const [code, setCode] = useState(location?.code ?? '');
-  const [type, setType] = useState<LocationType>(location?.type ?? 'STORE');
-  const [active, setActive] = useState(location?.active ?? true);
-  const [description, setDescription] = useState(location?.description ?? '');
-
-  const save = () => {
-    if (!name.trim()) return;
-    const saved = saveLocation({
-      id: location?.id,
-      name,
-      code,
-      type,
-      active,
-      description,
-    });
-    onSaved(saved);
-  };
-
-  return (
-    <div className="rounded-2xl border border-gray-200 bg-gray-50 p-4">
-      <div className="mb-3 text-[13px] font-bold text-gray-900">
-        {location ? `Edit ${location.name}` : 'New Location'}
-      </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="sm:col-span-2">
-          <FieldLabel>Name</FieldLabel>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Main Kitchen" />
-        </div>
-        <div>
-          <FieldLabel>Code</FieldLabel>
-          <Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Auto from name" />
-        </div>
-        <div>
-          <FieldLabel>Type</FieldLabel>
-          <Select value={type} onChange={(e) => setType(e.target.value as LocationType)}>
-            {LOCATION_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </Select>
-        </div>
-        <div className="sm:col-span-2">
-          <FieldLabel>Description</FieldLabel>
-          <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Optional" />
-        </div>
-        <div className="flex items-center gap-2">
-          <Toggle checked={active} onChange={setActive} label="Active" activeClassName="bg-emerald-500" />
-          <span className="text-[13px] text-gray-600">Active</span>
-        </div>
-      </div>
-      <div className="mt-4 flex justify-end gap-2">
-        <Button variant="secondary" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button onClick={save} disabled={!name.trim()}>
-          Save Location
-        </Button>
-      </div>
-    </div>
   );
 }

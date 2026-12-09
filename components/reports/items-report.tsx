@@ -64,22 +64,30 @@ const itemLabel = (r: { name: string; variant: string }) =>
   r.variant ? `${r.name} · ${r.variant}` : r.name;
 
 export default function ItemsReport({ period = '7d' }: { period?: PeriodId }) {
-  const [range, setRange] = useState<PeriodId>(period);
   const orders = usePosOrders();
   const products = usePosCatalogProducts();
   const recipes = useRecipes();
   const items = useInventoryItems();
   const batches = useBatches();
 
+  // Cancelled tickets dropped the way Financials and the dashboards drop them
+  // (menu-engineering drops them again itself — one rule, two owners agreeing).
+  const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
+
+  const [range, setRange] = useState<PeriodId>(period);
+
   const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
   const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
   const inWindow = useMemo(() => new Set(days), [days]);
 
-  // Cancelled tickets dropped the way Financials and the dashboards drop them
-  // (menu-engineering drops them again itself — one rule, two owners agreeing).
+  // The window is empty when no settled ticket falls inside it.
+  const empty = useMemo(
+    () => !live.some((o) => inWindow.has(businessDateOf(o.createdAt))),
+    [live, inWindow],
+  );
   const windowOrders = useMemo(
-    () => orders.filter((o) => o.status !== 'CANCELLED' && inWindow.has(businessDateOf(o.createdAt))),
-    [orders, inWindow],
+    () => live.filter((o) => inWindow.has(businessDateOf(o.createdAt))),
+    [live, inWindow],
   );
   const catalog = useMemo(() => ({ products, recipes, items, batches }), [products, recipes, items, batches]);
   const report = useMemo(
@@ -91,11 +99,9 @@ export default function ItemsReport({ period = '7d' }: { period?: PeriodId }) {
   const previous = useMemo(() => {
     const span = days.length;
     const prevDays = new Set(windowDays(opt.startOffset + span, opt.endOffset + span));
-    const prevOrders = orders.filter(
-      (o) => o.status !== 'CANCELLED' && prevDays.has(businessDateOf(o.createdAt)),
-    );
+    const prevOrders = live.filter((o) => prevDays.has(businessDateOf(o.createdAt)));
     return computeMenuEngineering(prevOrders, catalog);
-  }, [days.length, orders, catalog, opt.startOffset, opt.endOffset]);
+  }, [days.length, live, catalog, opt.startOffset, opt.endOffset]);
 
   const sold = useMemo(
     () => report.rows.filter((r) => r.units > 0).sort((a, b) => b.revenue - a.revenue),
@@ -145,8 +151,6 @@ export default function ItemsReport({ period = '7d' }: { period?: PeriodId }) {
     [sold],
   );
 
-  const empty = sold.length === 0;
-  const emptyNote = `Nothing was sold in the ${opt.label.toLowerCase()} window. Ring up a ticket on the till and this screen fills in from it — units, revenue and, where a recipe or cost card exists, margin.`;
   const worst = sold.length >= 2 ? sold[sold.length - 1] : null;
   const share = (revenue: number) => (totals.revenue ? Math.round((revenue / totals.revenue) * 100) : 0);
 
@@ -167,7 +171,7 @@ export default function ItemsReport({ period = '7d' }: { period?: PeriodId }) {
       label: 'Contribution',
       value: totals.costedCount ? currency(totals.contribution) : '—',
       ...periodChange(totals.contribution, prevTotals.contribution),
-      hint: `Revenue less plate cost · ${totals.costedCount}/${sold.length} items costed`,
+      hint: `Less plate cost · ${totals.costedCount}/${sold.length} costed`,
     },
     {
       label: 'Items Sold',
@@ -179,14 +183,14 @@ export default function ItemsReport({ period = '7d' }: { period?: PeriodId }) {
     {
       label: 'Top Seller',
       value: sold.length ? itemLabel(sold[0]) : '—',
-      delta: sold.length ? `${share(sold[0].revenue)}% of rev` : 'flat',
+      delta: sold.length ? `${share(sold[0].revenue)}% of rev` : '',
       positive: true,
       hint: sold.length ? `${formatMoney(sold[0].revenue)} in the window` : 'Nothing sold yet',
     },
     {
       label: 'Slowest Mover',
       value: worst ? itemLabel(worst) : '—',
-      delta: worst ? `${share(worst.revenue)}% of rev` : 'flat',
+      delta: worst ? `${share(worst.revenue)}% of rev` : '',
       positive: false,
       hint: worst ? `${worst.units.toLocaleString()} unit${worst.units === 1 ? '' : 's'} sold` : 'Needs ≥2 items sold',
     },
@@ -195,7 +199,7 @@ export default function ItemsReport({ period = '7d' }: { period?: PeriodId }) {
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {kpis.map((c) => (
             <StatCard key={c.label} {...c} />
           ))}
@@ -208,57 +212,56 @@ export default function ItemsReport({ period = '7d' }: { period?: PeriodId }) {
         onPeriodChange={setRange}
       />
 
+      {empty ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
+          <p className="text-sm font-semibold text-gray-900">No data yet</p>
+          <p className="max-w-md text-xs leading-relaxed text-gray-500">
+            Once tickets are rung up in this window, the items-sold breakdown appears here.
+          </p>
+        </div>
+      ) : (
+        <>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel title="Top Selling Items" subtitle="Ranked by revenue in the window">
-          {empty ? (
-            <p className="py-10 text-center text-sm text-gray-400">{emptyNote}</p>
-          ) : (
-            <div className="h-[280px] w-full">
-              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-                <BarChart data={topItems} layout="vertical" margin={{ top: 4, right: 16, left: 8, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} horizontal={false} />
-                  <XAxis type="number" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
-                  <YAxis type="category" dataKey="name" width={140} tick={AXIS_TICK} axisLine={false} tickLine={false} />
-                  <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} valueMap={{ sales: currency }} nameMap={{ sales: 'Revenue' }} />} />
-                  <Bar dataKey="sales" fill={CHART_INK} radius={[0, 4, 4, 0]} maxBarSize={26}>
-                    {topItems.map((entry, i) => (
-                      <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
+          <div className="h-[280px] w-full">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+              <BarChart data={topItems} layout="vertical" margin={{ top: 4, right: 16, left: 8, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} horizontal={false} />
+                <XAxis type="number" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+                <YAxis type="category" dataKey="name" width={140} tick={AXIS_TICK} axisLine={false} tickLine={false} />
+                <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} valueMap={{ sales: currency }} nameMap={{ sales: 'Revenue' }} />} />
+                <Bar dataKey="sales" fill={CHART_INK} radius={[0, 4, 4, 0]} maxBarSize={26}>
+                  {topItems.map((entry, i) => (
+                    <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
         </Panel>
 
         <Panel title="Sales by Category" subtitle="Revenue share across the categories the sold lines carry">
-          {empty ? (
-            <p className="py-10 text-center text-sm text-gray-400">{emptyNote}</p>
-          ) : (
-            <>
-              <div className="h-[240px] w-full">
-                <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-                  <PieChart>
-                    <Pie data={categoryMix} dataKey="value" nameKey="name" outerRadius={92} paddingAngle={3} cornerRadius={4} stroke="#fff" strokeWidth={2}>
-                      {categoryMix.map((entry, i) => (
-                        <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip content={(p) => <ChartTooltip {...p} valueMap={{ value: currency }} />} />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-              {/* Words + figures under the slices, so the mix never lives in colour alone. */}
-              <div className="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-1">
-                {categoryMix.map((c) => (
-                  <span key={c.name} className="flex items-center gap-1.5 text-[11px] text-gray-600">
-                    <span className="h-2 w-2 rounded-[3px] bg-neutral-700" aria-hidden />
-                    {c.name} · {currency(c.value)} ({share(c.value)}%)
-                  </span>
-                ))}
-              </div>
-            </>
-          )}
+          <div className="h-[240px] w-full">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+              <PieChart>
+                <Pie data={categoryMix} dataKey="value" nameKey="name" outerRadius={92} paddingAngle={3} cornerRadius={4} stroke="#fff" strokeWidth={2}>
+                  {categoryMix.map((entry, i) => (
+                    <Cell key={entry.name} fill={CHART_SERIES[i % CHART_SERIES.length]} />
+                  ))}
+                </Pie>
+                <Tooltip content={(p) => <ChartTooltip {...p} valueMap={{ value: currency }} />} />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+          {/* Words + figures under the slices, so the mix never lives in colour alone. */}
+          <div className="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-1">
+            {categoryMix.map((c) => (
+              <span key={c.name} className="flex items-center gap-1.5 text-[11px] text-gray-600">
+                <span className="h-2 w-2 rounded-[3px] bg-neutral-700" aria-hidden />
+                {c.name} · {currency(c.value)} ({share(c.value)}%)
+              </span>
+            ))}
+          </div>
         </Panel>
       </div>
 
@@ -266,90 +269,86 @@ export default function ItemsReport({ period = '7d' }: { period?: PeriodId }) {
         title="Item Performance"
         subtitle="Units, revenue and contribution per sold line · plate cost priced at the next FIFO lot"
       >
-        {empty ? (
-          <p className="py-10 text-center text-sm text-gray-400">{emptyNote}</p>
-        ) : (
-          <>
-            <div className="-mx-1 overflow-x-auto">
-              <table className="w-full table-fixed border-collapse text-sm" style={{ minWidth: ITEM_COL_W + CAT_COL_W + NUM_COL_W + MONEY_COL_W * 4 }}>
-                <colgroup>
-                  <col style={{ width: ITEM_COL_W }} />
-                  <col style={{ width: CAT_COL_W }} />
-                  <col style={{ width: NUM_COL_W }} />
-                  <col style={{ width: MONEY_COL_W }} />
-                  <col style={{ width: MONEY_COL_W }} />
-                  <col style={{ width: MONEY_COL_W }} />
-                  <col style={{ width: MONEY_COL_W }} />
-                </colgroup>
-                <thead>
-                  <tr className="border-b border-gray-200 bg-black text-[11px] font-bold uppercase tracking-wide text-gray-100">
-                    <th className="px-3 py-2.5 text-left">Item</th>
-                    <th className="px-3 py-2.5 text-left">Category</th>
-                    <th className="px-3 py-2.5 text-right">Units</th>
-                    <th className="px-3 py-2.5 text-right">Revenue</th>
-                    <th className="px-3 py-2.5 text-right">Plate cost</th>
-                    <th className="px-3 py-2.5 text-right">Contribution</th>
-                    <th className="px-3 py-2.5 text-right">Margin</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {sold.map((r) => {
-                    const costed = r.costSource !== 'none';
-                    const profit = r.revenue - r.plateCost * r.units;
-                    const margin = r.revenue ? Math.round((profit / r.revenue) * 1000) / 10 : 0;
-                    return (
-                      <tr key={r.key} className="hover:bg-gray-50">
-                        <td className="px-3 py-2.5 font-semibold text-gray-900">{itemLabel(r)}</td>
-                        <td className="px-3 py-2.5 text-gray-500">{r.category || 'Uncategorized'}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{r.units.toLocaleString()}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{formatMoney(r.revenue)}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-gray-500">
-                          {costed ? formatMoney(r.plateCost) : <span className="text-gray-300">—</span>}
-                          <span className="block text-[10px] font-normal text-gray-400">
-                            {costed ? MENU_COST_NOTE[r.costSource] : 'no cost on file'}
-                          </span>
-                        </td>
-                        <td className={cn('px-3 py-2.5 text-right tabular-nums', costed && profit < 0 ? 'text-red-600' : 'text-gray-900')}>
-                          {costed ? formatMoney(profit) : <span className="text-gray-300">—</span>}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-bold tabular-nums text-gray-900">
-                          {costed ? `${margin}%` : <span className="text-[11px] font-semibold text-gray-400">no cost</span>}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t-2 border-gray-900 text-[12px] font-bold text-gray-900">
-                    <td className="px-3 py-3">
-                      {sold.length} item{sold.length === 1 ? '' : 's'} sold
+        <div className="-mx-1 overflow-x-auto">
+          <table data-erp-table="true" className="w-full table-fixed border-collapse text-sm" style={{ minWidth: ITEM_COL_W + CAT_COL_W + NUM_COL_W + MONEY_COL_W * 4 }}>
+            <colgroup>
+              <col style={{ width: ITEM_COL_W }} />
+              <col style={{ width: CAT_COL_W }} />
+              <col style={{ width: NUM_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+            </colgroup>
+            <thead>
+              <tr className="border-b border-gray-200 bg-black text-[11px] font-bold uppercase tracking-wide text-gray-100">
+                <th className="px-3 py-2.5 text-left">Item</th>
+                <th className="px-3 py-2.5 text-left">Category</th>
+                <th className="px-3 py-2.5 text-right">Units</th>
+                <th className="px-3 py-2.5 text-right">Revenue</th>
+                <th className="px-3 py-2.5 text-right">Plate cost</th>
+                <th className="px-3 py-2.5 text-right">Contribution</th>
+                <th className="px-3 py-2.5 text-right">Margin</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {sold.map((r) => {
+                const costed = r.costSource !== 'none';
+                const profit = r.revenue - r.plateCost * r.units;
+                const margin = r.revenue ? Math.round((profit / r.revenue) * 1000) / 10 : 0;
+                return (
+                  <tr key={r.key} className="hover:bg-gray-50">
+                    <td className="px-3 py-2.5 font-semibold text-gray-900">{itemLabel(r)}</td>
+                    <td className="px-3 py-2.5 text-gray-500">{r.category || 'Uncategorized'}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{r.units.toLocaleString()}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-700">{formatMoney(r.revenue)}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-gray-500">
+                      {costed ? formatMoney(r.plateCost) : <span className="text-gray-300">—</span>}
+                      <span className="block text-[10px] font-normal text-gray-400">
+                        {costed ? MENU_COST_NOTE[r.costSource] : 'no cost on file'}
+                      </span>
                     </td>
-                    <td />
-                    <td className="px-3 py-3 text-right tabular-nums">{totals.units.toLocaleString()}</td>
-                    <td className="px-3 py-3 text-right tabular-nums">{formatMoney(totals.revenue)}</td>
-                    <td className="px-3 py-3 text-right text-[11px] font-semibold text-gray-500">
-                      {totals.costedCount ? `${totals.costedCount} costed` : 'none costed'}
+                    <td className={cn('px-3 py-2.5 text-right tabular-nums', costed && profit < 0 ? 'text-red-600' : 'text-gray-900')}>
+                      {costed ? formatMoney(profit) : <span className="text-gray-300">—</span>}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums">
-                      {totals.costedCount ? formatMoney(totals.contribution) : '—'}
-                    </td>
-                    <td className="px-3 py-3 text-right tabular-nums">
-                      {totals.costedRevenue ? `${Math.round((totals.contribution / totals.costedRevenue) * 1000) / 10}%` : '—'}
+                    <td className="px-3 py-2.5 text-right font-bold tabular-nums text-gray-900">
+                      {costed ? `${margin}%` : <span className="text-[11px] font-semibold text-gray-400">no cost</span>}
                     </td>
                   </tr>
-                </tfoot>
-              </table>
-            </div>
-            <p className="mt-3 text-[11px] text-gray-500">
-              &quot;No cost on file&quot; means the product has neither a recipe nor a cost card — its revenue is
-              real, its margin is unknown, so those lines stay out of the contribution total instead of being
-              estimated.
-              {totals.uncostedRevenue > 0 &&
-                ` ${currency(totals.uncostedRevenue)} of this window's revenue sits on uncosted lines.`}
-            </p>
-          </>
-        )}
+                );
+              })}
+            </tbody>
+            <tfoot>
+              <tr className="border-t-2 border-gray-900 text-[12px] font-bold text-gray-900">
+                <td className="px-3 py-3">
+                  {sold.length} item{sold.length === 1 ? '' : 's'} sold
+                </td>
+                <td />
+                <td className="px-3 py-3 text-right tabular-nums">{totals.units.toLocaleString()}</td>
+                <td className="px-3 py-3 text-right tabular-nums">{formatMoney(totals.revenue)}</td>
+                <td className="px-3 py-3 text-right text-[11px] font-semibold text-gray-500">
+                  {totals.costedCount ? `${totals.costedCount} costed` : 'none costed'}
+                </td>
+                <td className="px-3 py-3 text-right tabular-nums">
+                  {totals.costedCount ? formatMoney(totals.contribution) : '—'}
+                </td>
+                <td className="px-3 py-3 text-right tabular-nums">
+                  {totals.costedRevenue ? `${Math.round((totals.contribution / totals.costedRevenue) * 1000) / 10}%` : '—'}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <p className="mt-3 text-[11px] text-gray-500">
+          &quot;No cost on file&quot; means the product has neither a recipe nor a cost card — its revenue is
+          real, its margin is unknown, so those lines stay out of the contribution total instead of being
+          estimated.
+          {totals.uncostedRevenue > 0 &&
+            ` ${currency(totals.uncostedRevenue)} of this window's revenue sits on uncosted lines.`}
+        </p>
       </Panel>
+        </>
+      )}
     </div>
   );
 }

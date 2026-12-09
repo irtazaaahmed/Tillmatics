@@ -84,3 +84,6 @@ deepseek-harness/
 # Dark-mode audit output (screenshots + findings JSON)
 /dark-audit*/
 !/scripts/dark-audit-tabs.json
+
+# Local runtime state (bridge/db files under .data)
+/.data/

@@ -1,8 +1,11 @@
 'use client';
 
-import { useMemo, useState, useTransition } from 'react';
+import { useMemo, useState, useTransition, type ReactNode } from 'react';
+import { FloatingSelect } from '@/components/cashier/floating-select';
 import { Percent, Tag, Package, Gift, RefreshCw, Edit3, Plus, Search } from 'lucide-react';
-import { Panel, StatCard, currency } from '@/components/reports/report-ui';
+import { StatCard, currency } from '@/components/reports/report-ui';
+import { Panel } from '@/components/shared/module-ui';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import { StatusBadge } from '@/components/operations/operations-ui';
 import {
   usePosCatalogProducts,
@@ -85,44 +88,39 @@ export default function PricingRules() {
     },
   ];
 
+  const pricingFilter = (
+    <div className="w-full shrink-0 sm:w-48">
+      <FloatingSelect
+        value={tab}
+        placeholder="Pricing type"
+        ariaLabel="Pricing type"
+        options={PRICING_TABS.map((item) => ({ value: item.key, label: item.label }))}
+        onChange={(value) => startTransition(() => setTab(value as PricingTab))}
+        hideCheck
+        liveOrdersTrigger
+      />
+    </div>
+  );
+
   return (
-    <div className="flex h-full min-h-0 flex-col gap-5">
-      <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-5">
+    <div className="dashboard-subpage flex h-full min-h-0 min-w-0 flex-col gap-3">
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-5">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
       </div>
 
-      <div className="sticky top-0 z-20 border-b border-gray-200 bg-white/90 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-[1280px] flex-wrap gap-x-1 gap-y-0.5 px-4 py-1 sm:px-6 lg:px-8">
-          {PRICING_TABS.map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.key;
-            return (
-              <button
-                key={t.key}
-                data-active={active}
-                onClick={() => startTransition(() => setTab(t.key))}
-                className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-[13px] font-semibold transition-colors duration-150 ${
-                  active
-                    ? 'border-gray-900 bg-gray-900 text-white'
-                    : 'border-transparent text-gray-500 hover:bg-gray-100 hover:text-gray-900'
-                }`}
-              >
-                <Icon size={16} />
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-y-auto p-4 sm:px-6 lg:px-8">
-        <div className="mx-auto w-full max-w-[1280px]">
-          {tab === 'products' && <ProductPrices products={products} />}
-          {tab === 'variants' && <VariantPrices products={products} />}
-          {tab === 'deals' && <DealPrices deals={deals} />}
-          {tab === 'rules' && <PriceRulesPlaceholder />}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 w-full flex-1 flex-col">
+          {tab === 'products' && <ProductPrices products={products} pricingFilter={pricingFilter} />}
+          {tab === 'variants' && <VariantPrices products={products} pricingFilter={pricingFilter} />}
+          {tab === 'deals' && <DealPrices deals={deals} pricingFilter={pricingFilter} />}
+          {tab === 'rules' && (
+            <div className="flex min-h-0 flex-1 flex-col gap-3">
+              <div className="shrink-0 rounded-xl border border-border bg-card p-3 shadow-sm">{pricingFilter}</div>
+              <PriceRulesPlaceholder />
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -131,7 +129,7 @@ export default function PricingRules() {
 
 /* ============================== Product Prices ============================== */
 
-function ProductPrices({ products }: { products: ReturnType<typeof usePosCatalogProducts> }) {
+function ProductPrices({ products, pricingFilter }: { products: ReturnType<typeof usePosCatalogProducts>; pricingFilter: ReactNode }) {
   const [query, setQuery] = useState('');
 
   const visible = useMemo(() => {
@@ -145,7 +143,26 @@ function ProductPrices({ products }: { products: ReturnType<typeof usePosCatalog
   }, [products, query]);
 
   return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3 shadow-sm">
+          <div className="relative min-w-0 flex-1 basis-56">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search products..."
+              className="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
+            />
+          </div>
+          {pricingFilter}
+          <span className="text-xs font-semibold text-gray-500">
+            {visible.length} of {products.length} products
+          </span>
+        </div>
     <Panel
+      className="min-h-0 flex-1"
+      bodyClassName="flex min-h-0 flex-col"
       title="Product Prices"
       subtitle="Set the base price and cost for every catalog product"
       action={
@@ -158,24 +175,9 @@ function ProductPrices({ products }: { products: ReturnType<typeof usePosCatalog
         </button>
       }
     >
-      <div className="rounded-xl border border-gray-200 bg-white shadow-sm">
-        <div className="border-b border-gray-200 bg-gray-50 px-4 py-2 flex items-center justify-between">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 text-gray-400" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search products..."
-              className="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
-            />
-          </div>
-          <span className="text-xs font-semibold text-gray-500">
-            {visible.length} of {products.length} products
-          </span>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-sm [&_td]:!text-center [&_th]:!text-center">
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table data-erp-table="true" className={`w-full min-w-[720px] border-collapse text-sm${visible.length === 0 ? ' h-full' : ''}`}>
             <thead>
               <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
                 <th className="px-4 py-3">Product</th>
@@ -191,8 +193,8 @@ function ProductPrices({ products }: { products: ReturnType<typeof usePosCatalog
             <tbody className="divide-y divide-gray-100">
               {visible.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-sm text-gray-500">
-                    No products match your search.
+                  <td colSpan={8} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No products match your search." />
                   </td>
                 </tr>
               ) : (
@@ -260,7 +262,7 @@ function ProductPrices({ products }: { products: ReturnType<typeof usePosCatalog
                           className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 text-gray-600 transition-colors hover:border-gray-400 hover:text-gray-900"
                           aria-label={`Edit ${p.name}`}
                         >
-                          <Edit3 className="h-4 w-4" />
+                          <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                         </button>
                       </td>
                     </tr>
@@ -272,12 +274,13 @@ function ProductPrices({ products }: { products: ReturnType<typeof usePosCatalog
         </div>
       </div>
     </Panel>
+    </div>
   );
 }
 
 /* ============================== Variant Prices ============================== */
 
-function VariantPrices({ products }: { products: ReturnType<typeof usePosCatalogProducts> }) {
+function VariantPrices({ products, pricingFilter }: { products: ReturnType<typeof usePosCatalogProducts>; pricingFilter: ReactNode }) {
   const [query, setQuery] = useState('');
 
   const rows = useMemo(() => {
@@ -306,14 +309,10 @@ function VariantPrices({ products }: { products: ReturnType<typeof usePosCatalog
   }, [products, query]);
 
   return (
-    <Panel
-      title="Variant Prices"
-      subtitle="Set per-variant (size / portion / option) prices for products with variants"
-    >
-      <div className="rounded-xl border border-gray-200 bg-white shadow-sm">
-        <div className="border-b border-gray-200 bg-gray-50 px-4 py-2 flex items-center justify-between">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 text-gray-400" />
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3 shadow-sm">
+          <div className="relative min-w-0 flex-1 basis-56">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               value={query}
@@ -322,12 +321,20 @@ function VariantPrices({ products }: { products: ReturnType<typeof usePosCatalog
               className="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
             />
           </div>
+          {pricingFilter}
           <span className="text-xs font-semibold text-gray-500">
             {rows.length} variant prices
           </span>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-sm [&_td]:!text-center [&_th]:!text-center">
+    <Panel
+      className="min-h-0 flex-1"
+      bodyClassName="flex min-h-0 flex-col"
+      title="Variant Prices"
+      subtitle="Set per-variant (size / portion / option) prices for products with variants"
+    >
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table data-erp-table="true" className={`w-full min-w-[720px] border-collapse text-sm${rows.length === 0 ? ' h-full' : ''}`}>
             <thead>
               <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
                 <th className="px-4 py-3">Product</th>
@@ -340,8 +347,8 @@ function VariantPrices({ products }: { products: ReturnType<typeof usePosCatalog
             <tbody className="divide-y divide-gray-100">
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-sm text-gray-500">
-                    No variant prices match your search.
+                  <td colSpan={5} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No variant prices match your search." />
                   </td>
                 </tr>
               ) : (
@@ -384,7 +391,7 @@ function VariantPrices({ products }: { products: ReturnType<typeof usePosCatalog
                           className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 text-gray-600 transition-colors hover:border-gray-400 hover:text-gray-900"
                           aria-label={`Edit ${r.productName}`}
                         >
-                          <Edit3 className="h-4 w-4" />
+                          <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                         </button>
                       </td>
                     </tr>
@@ -396,12 +403,13 @@ function VariantPrices({ products }: { products: ReturnType<typeof usePosCatalog
         </div>
       </div>
     </Panel>
+    </div>
   );
 }
 
 /* ============================== Deal Prices ============================== */
 
-function DealPrices({ deals }: { deals: ReturnType<typeof usePosDeals> }) {
+function DealPrices({ deals, pricingFilter }: { deals: ReturnType<typeof usePosDeals>; pricingFilter: ReactNode }) {
   const [query, setQuery] = useState('');
 
   const visible = useMemo(() => {
@@ -415,14 +423,10 @@ function DealPrices({ deals }: { deals: ReturnType<typeof usePosDeals> }) {
   }, [deals, query]);
 
   return (
-    <Panel
-      title="Deal Prices"
-      subtitle="Set prices for combos and deals sold at the till"
-    >
-      <div className="rounded-xl border border-gray-200 bg-white shadow-sm">
-        <div className="border-b border-gray-200 bg-gray-50 px-4 py-2 flex items-center justify-between">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 text-gray-400" />
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3 shadow-sm">
+          <div className="relative min-w-0 flex-1 basis-56">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               value={query}
@@ -431,12 +435,18 @@ function DealPrices({ deals }: { deals: ReturnType<typeof usePosDeals> }) {
               className="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
             />
           </div>
+          {pricingFilter}
           <span className="text-xs font-semibold text-gray-500">
             {visible.length} of {deals.length} deals
           </span>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-sm [&_td]:!text-center [&_th]:!text-center">
+    <Panel
+      className="min-h-0 flex-1"
+      bodyClassName="flex min-h-0 flex-col"
+    >
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table data-erp-table="true" className={`w-full min-w-[720px] border-collapse text-sm${visible.length === 0 ? ' h-full' : ''}`}>
             <thead>
               <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
                 <th className="px-4 py-3">Deal</th>
@@ -448,8 +458,8 @@ function DealPrices({ deals }: { deals: ReturnType<typeof usePosDeals> }) {
             <tbody className="divide-y divide-gray-100">
               {visible.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="px-4 py-8 text-center text-sm text-gray-500">
-                    No deals match your search.
+                  <td colSpan={4} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No deals match your search." />
                   </td>
                 </tr>
               ) : (
@@ -486,7 +496,7 @@ function DealPrices({ deals }: { deals: ReturnType<typeof usePosDeals> }) {
                         className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 text-gray-600 transition-colors hover:border-gray-400 hover:text-gray-900"
                         aria-label={`Edit ${d.name}`}
                       >
-                        <Edit3 className="h-4 w-4" />
+                        <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                       </button>
                     </td>
                   </tr>
@@ -497,6 +507,7 @@ function DealPrices({ deals }: { deals: ReturnType<typeof usePosDeals> }) {
         </div>
       </div>
     </Panel>
+    </div>
   );
 }
 
@@ -505,12 +516,13 @@ function DealPrices({ deals }: { deals: ReturnType<typeof usePosDeals> }) {
 function PriceRulesPlaceholder() {
   return (
     <Panel
+      className="min-h-0 flex-1"
+      bodyClassName="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-12 text-center"
       title="Price Rules"
       subtitle="Scheduled discounts, happy-hour pricing and rule-based price adjustments"
-      bare
-      className="min-h-[400px] flex flex-col items-center justify-center text-center"
+
     >
-      <RefreshCw className="h-12 w-12 text-gray-300 mb-3" />
+      <RefreshCw className="mb-4 h-10 w-10 text-muted-foreground" />
       <h3 className="text-base font-bold text-gray-900">Price Rules</h3>
       <p className="mt-1 text-sm text-gray-500">
         Coming soon — schedule time-based discounts and rule-driven price changes.
@@ -529,7 +541,7 @@ function PriceInput({ value, onChange }: { value: number; onChange: (v: number) 
       step={0.01}
       value={value}
       onChange={(e) => onChange(Number(e.target.value))}
-      className="w-[110px] rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-sm text-gray-900 outline-none focus:border-gray-400 focus:bg-white"
+      className="w-28 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs font-medium tabular-nums text-foreground outline-none transition-colors hover:border-foreground/30 focus:border-foreground focus:bg-background focus:ring-1 focus:ring-foreground"
     />
   );
 }

@@ -1,8 +1,174 @@
-﻿@import 'tailwindcss';
+@layer erp-tables;
+@import 'tailwindcss';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 
 @custom-variant dark (&:is(.dark *));
+
+/* Pixel corners written straight into the markup join the same scale when they are
+   rounder than it; the ones already tighter than it stay exactly as written. */
+:where(.rounded-\[5px\], .rounded-\[7px\], .rounded-\[8px\]) { border-radius: var(--radius-sm); }
+
+/* Overview card chrome is shared by the charts, operational cards and summaries. */
+.overview-dashboard [data-slot="card"] {
+  border-color: var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+
+.overview-dashboard [data-slot="card-header"] {
+  min-height: auto !important;
+  flex-shrink: 0;
+  align-items: center;
+  padding: 16px 16px 12px 16px !important;
+  border-bottom: 1px solid #e5e7eb !important;
+}
+
+.dark .overview-dashboard [data-slot="card-header"] {
+  border-bottom-color: var(--border) !important;
+}
+
+.overview-dashboard [data-slot="card-title"] {
+  margin: 0 !important;
+  color: #111827 !important;
+  font-size: 0.875rem !important;
+  font-weight: 500 !important;
+  line-height: 1.25rem !important;
+  letter-spacing: normal !important;
+}
+
+.dark .overview-dashboard [data-slot="card-title"] {
+  color: var(--foreground) !important;
+}
+
+.overview-dashboard [data-slot="card-header"] > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 0 !important;
+}
+
+.overview-dashboard [data-slot="card-header"] > div:first-child > :is(span, p) {
+  margin: 0 !important;
+  color: #6b7280 !important;
+  font-size: 11px !important;
+  font-weight: 300 !important;
+  line-height: 16.5px !important;
+}
+
+.overview-dashboard [data-slot="card-header"] button {
+  align-self: center;
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.overview-dashboard [data-slot="card-header"] .overview-tab-link {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: inherit !important;
+  font-family: inherit !important;
+  font-size: inherit !important;
+  font-weight: inherit !important;
+  line-height: inherit !important;
+  letter-spacing: inherit !important;
+  cursor: pointer;
+}
+
+.overview-dashboard [data-slot="card-content"] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* The money strip: eight white stat cards in the Categories page's language.
+   Columns respond to the container: 2 → 4 → 8; the gap separates the cards. */
+.overview-dashboard [data-overview="money-strip"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  overflow: visible;
+  gap: 8px;
+  column-gap: 8px;
+}
+
+.overview-dashboard [data-overview-grid] {
+  column-gap: 10px;
+  row-gap: 14px;
+}
+
+.overview-dashboard [data-overview-grid="overview-alerts"] * {
+  scrollbar-width: none;
+}
+
+.overview-dashboard [data-overview-grid="overview-alerts"] *::-webkit-scrollbar {
+  display: none;
+}
+
+.overview-dashboard :is(.rounded-md, .rounded-lg, .rounded-xl, .rounded-2xl, .rounded-\[4px\]) {
+  border-radius: var(--radius-sm);
+}
+
+.overview-dashboard button:is(.border, .rounded-md, .rounded-lg, .rounded-\[4px\]):not(.w-full):not(:has([data-slot="card"])) {
+  border-radius: var(--radius-sm);
+  background-color: #000;
+  border-color: #000;
+  color: #fff;
+}
+
+.overview-dashboard button:is(.border, .rounded-md, .rounded-lg):not(.w-full):not(:has([data-slot="card"])):hover {
+  background-color: #262626;
+  border-color: #262626;
+}
+
+@container (min-width: 640px) {
+  .overview-dashboard [data-overview="money-strip"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 1280px) {
+  .overview-dashboard [data-overview="money-strip"] {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+
+/* Keep long labels and figures within their own card at every grid width. */
+.overview-dashboard [data-slot="card-content"],
+.overview-dashboard [data-slot="card-header"] > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.overview-dashboard [data-slot="card-header"] {
+  flex-wrap: wrap;
+}
+
+.overview-dashboard .recharts-responsive-container {
+  max-width: 100%;
+}
+
+/* The reorder table scrolls locally rather than widening the dashboard. */
+.overview-dashboard [aria-label="Reorder Queue items"] table {
+  min-width: 480px;
+}
+
+/* A pinned eight-tile strip must not consume a phone or landscape viewport.
+   Use one page scroll there, retaining the pinned desktop arrangement. */
+@media (max-width: 1023px), (max-height: 600px) {
+  .overview-dashboard {
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .overview-dashboard > [data-overview-tier="money"],
+  .overview-dashboard > .overview-scroll-content {
+    flex: 0 0 auto;
+  }
+
+  .overview-dashboard > .overview-scroll-content {
+    overflow: visible;
+  }
+}
 
 /* Theme switch sunrise reveal (hooks/useThemeChoice.ts): the old page stays
    as a still snapshot while the new scheme is uncovered through a growing
@@ -15,8 +181,10 @@
 }
 
 @theme inline {
-  --font-sans: 'Rubik', ui-sans-serif, system-ui, sans-serif;
-  --font-rubik: 'Rubik', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+  --font-rubik: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+  --font-rms: 'Poppins', ui-sans-serif, system-ui, sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -48,13 +216,16 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  /* One tight corner across the app: every rounded utility resolves to the small
+     radius. Pills and circles (`rounded-full`) and the product card's own SVG
+     silhouette are not part of this scale and keep their geometry. */
+  --radius-sm: calc(var(--radius) * 0.8);
+  --radius-md: var(--radius-sm);
+  --radius-lg: var(--radius-sm);
+  --radius-xl: var(--radius-sm);
+  --radius-2xl: var(--radius-sm);
+  --radius-3xl: var(--radius-sm);
+  --radius-4xl: var(--radius-sm);
   --color-chart-line-primary: var(--chart-line-primary);
   --color-chart-line-secondary: var(--chart-line-secondary);
   --color-chart-brush-border: var(--chart-brush-border);
@@ -97,6 +268,20 @@
   --color-chart-positive: var(--chart-positive);
 }
 
+@layer base {
+  html,
+  body,
+  button,
+  input,
+  select,
+  textarea,
+  code,
+  pre,
+  kbd {
+    font-family: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+  }
+}
+
 :root {
   color-scheme: light;
   --background: oklch(1 0 0);
@@ -124,7 +309,7 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.28rem;
+  --radius: 0.5rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: oklch(0.205 0 0);
@@ -169,9 +354,9 @@
   color-scheme: dark;
   --background: oklch(0 0 0);
   --foreground: oklch(0.985 0 0);
-  --card: oklch(0 0 0);
+  --card: oklch(0.18 0 0);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0 0 0);
+  --popover: oklch(0.21 0 0);
   --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.922 0 0);
   --primary-foreground: oklch(0.205 0 0);
@@ -200,8 +385,8 @@
   --sidebar-ring: oklch(0.556 0 0);
   --chart-positive: oklch(0.765 0.177 163.223);
   --chart-negative: oklch(0.704 0.191 22.216);
-  --chart-background: oklch(0 0 0);
-  --chart-foreground: oklch(0.45 0 0);
+  --chart-background: var(--card);
+  --chart-foreground: var(--foreground);
   --chart-foreground-muted: oklch(0.65 0.01 260);
   --chart-crosshair: oklch(0.45 0 0);
   --chart-grid: oklch(0.25 0 0);
@@ -226,13 +411,13 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not(.light) {
+  :root:not(.light, .dark) {
     color-scheme: dark;
     --background: oklch(0 0 0);
     --foreground: oklch(0.985 0 0);
-    --card: oklch(0 0 0);
+    --card: oklch(0.18 0 0);
     --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0 0 0);
+    --popover: oklch(0.21 0 0);
     --popover-foreground: oklch(0.985 0 0);
     --primary: oklch(0.922 0 0);
     --primary-foreground: oklch(0.205 0 0);
@@ -471,7 +656,7 @@
   gap: 3px;
   background: #f1f3f5;
   color: #111827;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 3px 7px;
   font-size: 11px;
   font-weight: 600;
@@ -481,7 +666,7 @@
 }
 .fleet-pop-btn:hover { background: #e9ecef; }
 .fleet-pop-btn-danger { color: #ef4444; }
-.leaflet-popup-content-wrapper { border-radius: 12px; }
+.leaflet-popup-content-wrapper { border-radius: var(--radius-sm); }
 .leaflet-popup-content { margin: 10px 12px; }
 
 /* Premium Shimmer Skeleton Animation */
@@ -1280,4 +1465,470 @@
 .dark .leaflet-popup-tip {
   background: var(--popover);
   color: var(--popover-foreground);
+}
+
+/* Dashboard sub-tabs share the Overview card surfaces. */
+.dashboard-subpage :is(.rounded-xl, .rounded-2xl, [data-slot="card"]),
+.admin-subtabs-sm :is(.rounded-lg, .rounded-xl, .rounded-2xl, .rounded-\[4px\], [data-slot="card"]) { border-radius: var(--radius-sm); }
+.dashboard-subpage [data-slot="card-header"] { padding: 10px 16px; }
+.dashboard-subpage :is(.grid, [data-slot="card-content"]) { min-width: 0; }
+
+/* Common filter toolbar surface — matches Stock Levels' search & 3 filter dropdowns across the project. */
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: var(--radius-sm);
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) input:not([type="checkbox"]):not([type="radio"]) {
+  height: 38px;
+  min-height: 38px;
+  border: 1px solid #d1d5db;
+  border-radius: var(--radius-sm);
+  background-color: #fff;
+  color: #111827;
+  font-size: 13px;
+  font-weight: 400;
+  box-shadow: none;
+  transition: border-color 150ms ease;
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) input:not([type="checkbox"]):not([type="radio"]):focus {
+  outline: none;
+  border-color: #9ca3af;
+  box-shadow: none;
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) input::placeholder {
+  color: #9ca3af;
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) :is(select, button[aria-haspopup], button[aria-expanded], div.relative:not(:has(input)) > button:not([role="switch"])) {
+  height: 38px;
+  min-height: 38px;
+  border: 1px solid #d1d5db;
+  border-radius: var(--radius-sm);
+  background-color: #fff;
+  color: #111827;
+  font-size: 13px;
+  font-weight: 400;
+  box-shadow: none;
+  transition: border-color 150ms ease;
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) :is(select, button[aria-haspopup], button[aria-expanded], div.relative:not(:has(input)) > button:not([role="switch"])):hover {
+  border-color: #9ca3af;
+  background-color: #fff;
+  box-shadow: none;
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) :is(select, button[aria-haspopup], button[aria-expanded], div.relative:not(:has(input)) > button:not([role="switch"])):focus {
+  outline: none;
+  border-color: #9ca3af;
+  box-shadow: none;
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) > button:not([role="switch"]):not([aria-pressed="true"]):not(.bg-black):not(.bg-gray-900):not(.bg-neutral-900) {
+  height: 38px;
+  min-height: 38px;
+  border: 1px solid #d1d5db;
+  border-radius: var(--radius-sm);
+  background-color: #fff;
+  color: #111827;
+  font-size: 13px;
+  font-weight: 400;
+  box-shadow: none;
+  transition: border-color 150ms ease;
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) > button:not([role="switch"]):not([aria-pressed="true"]):not(.bg-black):not(.bg-gray-900):not(.bg-neutral-900):hover {
+  border-color: #9ca3af;
+  background-color: #fff;
+  box-shadow: none;
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) > button:not([role="switch"]):not([aria-pressed="true"]):not(.bg-black):not(.bg-gray-900):not(.bg-neutral-900):focus {
+  outline: none;
+  border-color: #9ca3af;
+  box-shadow: none;
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) > button:is([aria-pressed="true"], .bg-black, .bg-gray-900, .bg-neutral-900) {
+  height: 38px;
+  min-height: 38px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+}
+:is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) [role="listbox"] {
+  border: 1px solid #e5e7eb;
+  border-radius: var(--radius-sm);
+  background-color: #fff;
+  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 10%), 0 4px 6px -4px rgb(0 0 0 / 10%);
+}
+.dark :is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) {
+  border-color: #262626;
+  background: #0a0a0a;
+}
+.dark :is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) :is(input:not([type="checkbox"]):not([type="radio"]), select, button[aria-haspopup], > button:not([role="switch"]):not([aria-pressed="true"]):not(.bg-black)) {
+  border-color: #262626;
+  background-color: #111111;
+  color: #f5f5f5;
+}
+.dark :is(
+  .page-filter-bar,
+  main div.flex.flex-wrap.items-center:has(input[placeholder^="Search"], input[placeholder^="Filter"], input[type="search"]),
+  main div.flex.items-center:has(> div.relative > input[placeholder^="Search"], > div.relative > input[type="search"])
+):not([role="dialog"] *) [role="listbox"] {
+  border-color: #262626;
+  background-color: #111111;
+}
+
+/* Shared admin data-table appearance, matching the Stock Levels reference.
+   Keep screen-specific column widths, scrolling, controls and state colours.
+   Screen-only so receipt/report print layouts retain their own formatting. */
+/* Unified popup / dialog form styling — matches the Add Stock modal across all popups. */
+:is([role="dialog"], [data-slot="dialog-content"]) :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
+  select,
+  textarea
+) {
+  border-color: #e5e7eb;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 400;
+}
+:is([role="dialog"], [data-slot="dialog-content"]) :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
+  select,
+  textarea
+):focus {
+  border-color: #9ca3af;
+  outline: none;
+}
+:is([role="dialog"], [data-slot="dialog-content"]) label:not(:has(input[type="checkbox"], input[type="radio"], [role="switch"])) {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #6b7280;
+}
+/* Unified popup / window / drawer header — matches Add Product (black bar, 16px white title, 12px gray-300 subtitle). */
+[data-slot="dialog-content"]:not(.p-0) > [data-slot="dialog-header"] {
+  margin: -1.5rem -1.5rem 0 -1.5rem;
+}
+:is([role="dialog"], [data-slot="dialog-content"]) :is([data-slot="dialog-title"], > div:first-child :is(h1, h2, h3)) {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+:is([role="dialog"], [data-slot="dialog-content"]) :is([data-slot="dialog-description"], > div:first-child :is(h1, h2, h3) + p) {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* Unified popup / window dropdown typography — matches Add Product (text-sm font-medium trigger, text-sm options). */
+:is([role="dialog"], [data-slot="dialog-content"]) :is(
+  button[aria-haspopup="dialog"],
+  button[aria-haspopup="listbox"],
+  [data-slot="select-trigger"]
+):not([data-date-field]) {
+  font-size: 0.875rem !important;
+  line-height: 1.25rem !important;
+  font-weight: 400 !important;
+  color: #374151 !important;
+}
+:is([data-slot="popover-content"]:not(:has([role="grid"])), [data-slot="select-content"]) > button,
+[data-slot="select-content"] [data-slot="select-item"] {
+  font-size: 0.875rem !important;
+  line-height: 1.25rem !important;
+  font-weight: 300 !important;
+  color: #374151 !important;
+}
+:is([data-slot="popover-content"]:not(:has([role="grid"])), [data-slot="select-content"]) > button:is([class*="font-semibold"], [aria-selected="true"]),
+[data-slot="select-content"] [data-slot="select-item"][data-state="checked"] {
+  font-weight: 500 !important;
+  color: #111827 !important;
+}
+
+@layer erp-tables {
+@media screen {
+  /* Unify outer rounded corners for every ERP table container across the project. */
+  main :is(
+    div.border:has(> table[data-erp-table]:not([role="grid"])),
+    div.border:has(> div > table[data-erp-table]:not([role="grid"])),
+    div.border:has(> div > div > table[data-erp-table]:not([role="grid"]))
+  ):not([role="dialog"] *),
+  .erp-table-theme main :is(
+    div.border:has(> table:not([role="grid"])),
+    div.border:has(> div > table:not([role="grid"])),
+    div.border:has(> div > div > table:not([role="grid"]))
+  ):not([role="dialog"] *) {
+    border-radius: var(--radius-sm) !important;
+    overflow: hidden;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) {
+    border-collapse: collapse;
+    font-size: 11px !important;
+    line-height: 16px !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > thead:not(.sr-only) {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > thead > tr {
+    border-bottom: 1px solid rgb(255 255 255 / 10%) !important;
+    background: linear-gradient(to bottom, #171717, #000) !important;
+    color: rgb(255 255 255 / 90%) !important;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 5%) !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > thead > tr > :is(th, td) {
+    padding: 12px 16px !important;
+    background: transparent !important;
+    color: inherit !important;
+    font-size: 11px !important;
+    font-weight: 400 !important;
+    letter-spacing: normal !important;
+    text-align: left !important;
+    text-transform: none !important;
+    white-space: nowrap;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > thead > tr > :is(th, td) :is(span, button, svg) {
+    color: inherit !important;
+    font-size: inherit !important;
+    font-weight: inherit !important;
+    letter-spacing: normal !important;
+    text-transform: none !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tfoot > tr > td:not([colspan]) {
+    padding: 12px 16px !important;
+    font-size: 11px !important;
+    line-height: 16px !important;
+    text-align: left !important;
+    vertical-align: middle;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > :is(thead, tbody, tfoot) > tr > :is(th, td):first-child:not([colspan]) {
+    padding-left: 24px !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > :is(thead, tbody, tfoot) > tr > :is(th, td):last-child:not([colspan]) {
+    padding-right: 24px !important;
+  }
+
+  /* Equal cell padding is not enough when the final column is wider than
+     its contents: anchor its visible content to the outer padding edge. */
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > :is(thead, tbody, tfoot) > tr > :is(th, td):last-child:not(:first-child):not([colspan]) {
+    text-align: right !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > thead > tr > th:last-child:not(:first-child) > :is(div, span) {
+    margin-left: auto !important;
+    text-align: right !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr > td:last-child:not(:first-child):not([colspan]) > :is(div, span):has(> button) {
+    justify-content: flex-end !important;
+    margin-left: auto !important;
+    margin-right: 0 !important;
+  }
+
+  /* Compensate for the icon buttons' internal right padding, keeping their
+     existing hit areas while aligning the final glyph with the first text. */
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr > td:last-child:not(:first-child):not([colspan]) > :is(div, span):has(> button:last-child.p-1\.5) {
+    margin-right: calc(var(--spacing) * -1.5) !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr {
+    border-bottom: 1px solid #f3f4f6 !important;
+    box-shadow: none !important;
+    transition: background-color 150ms;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr:where(:not([class*="bg-red-"]):not([class*="bg-amber-"]):not([class*="bg-orange-"]):not([class*="bg-emerald-"]):not([class*="bg-purple-"]):not([aria-selected="true"]):not([data-state="selected"])) {
+    background-color: transparent !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr:hover {
+    background-color: #f9fafb !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr:last-child {
+    border-bottom: 0 !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr > td:not([colspan]) {
+    padding: 12px 16px !important;
+    border-right: 0 !important;
+    box-shadow: none !important;
+    font-size: 11px !important;
+    font-weight: 400 !important;
+    text-align: left !important;
+    vertical-align: middle;
+    line-height: 16px !important;
+  }
+
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr > td:not([colspan]) :is(div, span, p, a) {
+    font-size: 11px !important;
+    font-weight: 400 !important;
+    line-height: 16px !important;
+  }
+
+  /* Match ALL tags/badges across ERP tables and modals to the uniform Produce/Expenses tag style. */
+  :is(
+    :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr > td,
+    [role="dialog"]
+  ) span:is(
+    [class*="bg-gray-"],
+    [class*="bg-neutral-"],
+    [class*="bg-slate-"],
+    [class*="bg-emerald-"],
+    [class*="bg-green-"],
+    [class*="bg-blue-"],
+    [class*="bg-sky-"],
+    [class*="bg-indigo-"],
+    [class*="bg-purple-"],
+    [class*="bg-violet-"],
+    [class*="bg-pink-"],
+    [class*="bg-rose-"],
+    [class*="bg-cyan-"],
+    [class*="bg-teal-"],
+    [class*="bg-amber-"],
+    [class*="bg-yellow-"],
+    [class*="bg-orange-"],
+    [class*="bg-red-"]
+  )[class*="rounded-"]:not([class*="h-1"]):not([class*="h-2"]):not([class*="h-6"]):not([class*="h-7"]):not([class*="h-8"]):not([class*="h-9"]):not([class*="w-full"]):not([class*="bg-black"]):not(:has(> svg)):not(:has(> img)):not(:empty) {
+    border-radius: 4px !important;
+    background-color: #f3f4f6 !important;
+    color: #374151 !important;
+    border: 0 !important;
+    box-shadow: inset 0 0 0 1px rgb(107 114 128 / 15%) !important;
+    padding: 4px 10px !important;
+    font-size: 11px !important;
+    font-weight: 500 !important;
+    line-height: 16px !important;
+  }
+
+  /* Equalize tag widths per column inside ERP tables and modal tables (populated by ErpTableTagWidthSync). */
+  :is(
+    :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]),
+    [role="dialog"] table
+  ) > tbody > tr > td span:is(
+    [class*="bg-gray-"],
+    [class*="bg-neutral-"],
+    [class*="bg-slate-"],
+    [class*="bg-emerald-"],
+    [class*="bg-green-"],
+    [class*="bg-blue-"],
+    [class*="bg-sky-"],
+    [class*="bg-indigo-"],
+    [class*="bg-purple-"],
+    [class*="bg-violet-"],
+    [class*="bg-pink-"],
+    [class*="bg-rose-"],
+    [class*="bg-cyan-"],
+    [class*="bg-teal-"],
+    [class*="bg-amber-"],
+    [class*="bg-yellow-"],
+    [class*="bg-orange-"],
+    [class*="bg-red-"]
+  )[class*="rounded-"]:not([class*="h-1"]):not([class*="h-2"]):not([class*="h-6"]):not([class*="h-7"]):not([class*="h-8"]):not([class*="h-9"]):not([class*="w-full"]):not([class*="bg-black"]):not(:has(> svg)):not(:has(> img)):not(:empty) {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    text-align: center !important;
+    white-space: nowrap !important;
+    min-width: var(--erp-tag-col-w, auto) !important;
+  }
+
+  /* Table tags/badges always use Title Case (first letter upper, rest lower). */
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr > td :is(span, a)[class*="rounded-"]:not(.font-mono):not([class*="h-1"]):not([class*="h-2"]):not([class*="w-full"]):not(:empty) {
+    text-transform: capitalize !important;
+    letter-spacing: normal !important;
+  }
+
+  /* Decorative identity glyphs used by older subtabs must not offset the
+     first-column text from its header. Record images and controls stay visible. */
+  :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr > td:first-child > :is(div, span).flex > :is(div, span).h-9.w-9:has(> svg):not(:has(button, a, input)) {
+    display: none !important;
+  }
+
+  .erp-table-theme main:has(table:not([role="grid"]):not([role="presentation"])) {
+    padding-bottom: 16px !important;
+  }
+
+  .dark :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > thead > tr {
+    border-color: #e5e7eb !important;
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .dark :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr {
+    border-color: #262626 !important;
+  }
+
+  .dark :is(.erp-table-theme table, table[data-erp-table]):not([role="grid"]) > tbody > tr:hover {
+    background-color: #171717 !important;
+  }
+}
+
 }

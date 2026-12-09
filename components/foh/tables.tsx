@@ -1,914 +1,838 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { registerExportProvider } from '@/lib/csv-export';
+// Front of House ▸ Tables — Live Dining Room Table Directory, Occupancy, Held Checks & Table Management.
+
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Armchair,
-  Users,
-  Clock,
-  UtensilsCrossed,
+  CalendarClock,
   CheckCircle2,
-  MapPin,
-  Search,
-  Pencil,
-  Trash2,
-  MoreVertical,
-  X,
-  AlertTriangle,
   ChevronDown,
+  Clock,
+  LayoutGrid,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Table2,
+  Users,
+  UtensilsCrossed,
 } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  useToast,
+} from '@/components/inventory/inventory-ui';
+import {
+  formatMoney,
+  formatTableLabel,
   heldOrderByTable,
+  usePosHeldOrders,
+  usePosOrders,
   usePosTablesState,
-  usePosHeldOrdersState,
-  type PosTable,
   type PosHeldOrder,
+  type PosOrder,
+  type PosTable,
 } from '@/lib/pos-store';
-import { formatCurrency } from '@/lib/calculations';
+import { holdIsLive, todayKey, useReservations, type Reservation } from '@/lib/reservation-store';
+import { registerExportProvider } from '@/lib/csv-export';
 
-/*
- * TABLES / FLOOR PLAN SCREEN
- *
- * Structured like the admin Categories screen (KPI row → search + grid/list
- * toolbar → cards) and backed by the SAME shared floor-plan store the cashier's
- * dine-in "Choose table" dropdown reads (usePosTables). Creating, renaming,
- * re-seating or deactivating a table here updates the till on its next render.
- *
- * Occupancy is never stored on the table — it is DERIVED from the held-orders
- * store (a table is occupied when a held order is parked against its `name`), so
- * this screen and the cashier can never disagree about what is vacant.
- */
+/* -------------------------------- Constants ------------------------------- */
 
-const uid = () => `TBL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+type TableLiveStatus = 'Occupied' | 'Reserved' | 'Available' | 'Inactive';
 
-/** Re-number a list into a clean 1..n `sortOrder` after any add / removal. */
-const renumber = (list: PosTable[]): PosTable[] =>
-  list.map((t, i) => ({ ...t, sortOrder: i + 1 }));
+const AREAS = ['Main Hall', 'Patio', 'VIP Lounge', 'Terrace', 'Bar', 'Private Room'];
 
-function heldMinutes(o: PosHeldOrder): number {
-  const created = typeof o.heldAt === 'number' ? (o.heldAt as number) : o.createdAt;
-  return Math.max(0, Math.floor((Date.now() - created) / 60000));
+const STATUS_TONE: Record<TableLiveStatus, string> = {
+  Occupied: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  Reserved: 'bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-600/15',
+  Available: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  Inactive: 'bg-gray-100 text-gray-600 ring-1 ring-inset ring-gray-500/15',
+};
+
+const COL_WIDTHS = [140, 125, 85, 115, 165, 125, 115, 105];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
 }
 
-function ageLabel(mins: number): string {
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
+function normalizeTableKey(raw: string | undefined): string {
+  const lbl = formatTableLabel(raw);
+  return lbl ? lbl.toLowerCase() : (raw ?? '').trim().toLowerCase();
+}
+
+function minsElapsed(ts: number): number {
+  return Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+}
+
+function fmtElapsed(mins: number): string {
+  if (mins < 60) return `${mins}m`;
   const h = Math.floor(mins / 60);
   const m = mins % 60;
-  return m ? `${h}h ${m}m ago` : `${h}h ago`;
+  return `${h}h ${m}m`;
 }
 
-type FormState = {
-  id?: string;
-  name: string;
-  seats: number;
-  area: string;
-  isActive: boolean;
-};
+interface EnrichedTable {
+  table: PosTable;
+  status: TableLiveStatus;
+  held: PosHeldOrder | null;
+  liveOrder: PosOrder | null;
+  activeCheckTotal: number;
+  serverName: string;
+  seatedMins: number | null;
+  nextBooking: Reservation | null;
+  todayTurns: number;
+  todayRevenue: number;
+}
+
+/* ---------------------------------- Root ---------------------------------- */
 
 export default function Tables() {
   const [tables, setTables] = usePosTablesState();
-  const [heldOrders, setHeldOrders] = usePosHeldOrdersState();
+  const heldOrders = usePosHeldOrders();
+  const orders = usePosOrders();
+  const reservations = useReservations();
+  const { push } = useToast();
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editing, setEditing] = useState<PosTable | null>(null);
-  const [deleting, setDeleting] = useState<PosTable | null>(null);
-
-  const [query, setQuery] = useState('');
+  const [view, setView] = useState<'directory' | 'cards'>('directory');
+  const [viewOpen, setViewOpen] = useState(false);
+  const [search, setSearch] = useState('');
   const [areaFilter, setAreaFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'occupied' | 'vacant'>('all');
-  const [areaDropdownOpen, setAreaDropdownOpen] = useState(false);
-  const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
-  const areaFilterRef = useRef<HTMLDivElement | null>(null);
-  const statusFilterRef = useRef<HTMLDivElement | null>(null);
-  const [view] = useState<'grid' | 'list'>('list');
+  const [statusFilter, setStatusFilter] = useState<'all' | TableLiveStatus>('all');
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
-  // Close the detached filter dropdowns when clicking outside of them.
-  useEffect(() => {
-    function onPointerDown(e: MouseEvent) {
-      const target = e.target as Node;
-      if (areaFilterRef.current && !areaFilterRef.current.contains(target)) {
-        setAreaDropdownOpen(false);
-      }
-      if (statusFilterRef.current && !statusFilterRef.current.contains(target)) {
-        setStatusDropdownOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', onPointerDown);
-    return () => document.removeEventListener('mousedown', onPointerDown);
-  }, []);
+  // Add / Edit Table Modal
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editing, setEditing] = useState<PosTable | null>(null);
+  const [name, setName] = useState('');
+  const [seats, setSeats] = useState('4');
+  const [area, setArea] = useState('Main Hall');
+  const [isActive, setIsActive] = useState(true);
+  const [formErr, setFormErr] = useState<string | null>(null);
 
-  // Occupancy map keyed by table name, derived live from parked held orders —
-  // the same shared rule the Floor Plan screen reads, so the two can never
-  // disagree about what is occupied.
-  const orderByTable = useMemo(() => heldOrderByTable(heldOrders), [heldOrders]);
+  // Inspect Table Modal
+  const [inspectRow, setInspectRow] = useState<EnrichedTable | null>(null);
 
-  const ordered = useMemo(() => {
-    const sorted = tables.slice().sort((a, b) => a.sortOrder - b.sortOrder);
-    const q = query.trim().toLowerCase();
-    return sorted.filter((t) => {
-      if (q && !(t.name.toLowerCase().includes(q) || t.area.toLowerCase().includes(q))) {
-        return false;
-      }
-      if (areaFilter !== 'all' && t.area !== areaFilter) return false;
-      const occupied = orderByTable.has(t.name);
-      if (statusFilter === 'active' && !t.isActive) return false;
-      if (statusFilter === 'occupied' && !occupied) return false;
-      if (statusFilter === 'vacant' && (occupied || !t.isActive)) return false;
-      return true;
-    });
-  }, [tables, query, areaFilter, statusFilter, orderByTable]);
-
-  // The banner's Export writes the rows the area / status / search filters leave
-  // visible. "Occupied for" is whole MINUTES (the row prints mm:ss, which no
-  // spreadsheet can sort) measured from the same `order.createdAt` the row uses,
-  // and Ticket is the raw number the label formats with a hardcoded "Rs".
-  useEffect(
-    () =>
-      registerExportProvider('tables', () => ({
-        filename: 'tables',
-        headers: ['Table', 'Area', 'Seats', 'Status', 'Occupied for (min)', 'Ticket'],
-        rows: ordered.map((t) => {
-          const order = orderByTable.get(t.name);
-          const status = !t.isActive ? 'Inactive' : order ? 'Occupied' : 'Vacant';
-          const minutes = order && order.createdAt ? Math.round((Date.now() - order.createdAt) / 60000) : '';
-          return [
-            t.name,
-            t.area,
-            t.seats,
-            status,
-            minutes,
-            order ? (order.total ?? 0) : '',
-          ];
-        }),
-      })),
-    [ordered, orderByTable],
-  );
-
-  const stats = useMemo(() => {
-    const total = tables.length;
-    const active = tables.filter((t) => t.isActive).length;
-    const seats = tables.reduce((s, t) => s + t.seats, 0);
-    const occupied = tables.filter((t) => orderByTable.has(t.name)).length;
-    return { total, active, seats, occupied, vacant: active - occupied };
-  }, [tables, orderByTable]);
-
-  const kpis = [
-    { label: 'Tables', value: String(stats.total), delta: '', positive: true, hint: `${stats.seats} seats total`, icon: Armchair },
-    { label: 'Active', value: String(stats.active), delta: '', positive: true, hint: 'Bookable at the till', icon: CheckCircle2 },
-    { label: 'Occupied', value: String(stats.occupied), delta: '', positive: false, hint: 'In service now', icon: UtensilsCrossed },
-    { label: 'Vacant', value: String(stats.vacant), delta: '', positive: true, hint: 'Ready to seat', icon: Users },
-  ];
-
-  /* --------------------------------- Actions ------------------------------- */
+  // Delete Confirm Modal
+  const [deleteTarget, setDeleteTarget] = useState<PosTable | null>(null);
 
   const openNew = () => {
     setEditing(null);
-    setFormOpen(true);
-  };
-  const openEdit = (t: PosTable) => {
-    setEditing(t);
-    setFormOpen(true);
+    const nextNum = tables.length + 1;
+    setName(`Table ${String(nextNum).padStart(2, '0')}`);
+    setSeats('4');
+    setArea('Main Hall');
+    setIsActive(true);
+    setFormErr(null);
+    setEditorOpen(true);
   };
 
-  // The "Add Table" action lives in the admin panel header and fires a
-  // `pos:new-table` event, mirroring how Categories opens its create form.
+  const openEdit = (t: PosTable) => {
+    setEditing(t);
+    setName(t.name);
+    setSeats(String(t.seats));
+    setArea(t.area || 'Main Hall');
+    setIsActive(t.isActive);
+    setFormErr(null);
+    setEditorOpen(true);
+  };
+
   useEffect(() => {
     const onNew = () => openNew();
     window.addEventListener('pos:new-table', onNew as EventListener);
     return () => window.removeEventListener('pos:new-table', onNew as EventListener);
-  }, []);
+  }, [tables.length]);
 
-  const toggleActive = (id: string) =>
-    setTables((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
-        // A table that is occupied at the till (a held order is parked against it)
-        // cannot be pulled off the floor — deactivating it would drop it from the
-        // cashier's "Choose table" list while a live ticket still references it.
-        // Reactivating an inactive table is always allowed.
-        if (t.isActive && orderByTable.has(t.name)) return t;
-        return { ...t, isActive: !t.isActive };
-      }),
+  const areaOptions = useMemo(() => {
+    const set = new Set<string>(AREAS);
+    for (const t of tables) if (t.area) set.add(t.area);
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [tables]);
+
+  const enriched = useMemo<EnrichedTable[]>(() => {
+    const heldMap = heldOrderByTable(heldOrders);
+    const today = todayKey();
+    const now = new Date();
+
+    const todayOrders = orders.filter((o) => {
+      if (o.status === 'CANCELLED' || o.orderType !== 'dine-in') return false;
+      if (!Number.isFinite(o.createdAt)) return false;
+      return new Date(o.createdAt).toISOString().slice(0, 10) === today;
+    });
+
+    return [...tables]
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name))
+      .map((table) => {
+        const key = normalizeTableKey(table.name);
+        const held =
+          heldMap.get(table.name) ??
+          heldMap.get(formatTableLabel(table.name)) ??
+          heldOrders.find((h) => h.orderType === 'dine-in' && normalizeTableKey(h.tableNumber) === key) ??
+          null;
+
+        const matchingToday = todayOrders.filter((o) => normalizeTableKey(o.tableNumber) === key);
+        const liveOrder =
+          matchingToday.find(
+            (o) => o.kitchenStatus && o.kitchenStatus !== 'closed' && o.kitchenStatus !== 'served',
+          ) ?? null;
+
+        const tableBookings = reservations
+          .filter((r) => r.date === today && normalizeTableKey(r.tableNumber) === key && r.status !== 'Cancelled' && r.status !== 'Completed')
+          .sort((a, b) => a.startTime.localeCompare(b.startTime));
+
+        const liveBooking = tableBookings.find((r) => r.status === 'Seated' || holdIsLive(r, now)) ?? null;
+        const nextBooking = liveBooking ?? tableBookings[0] ?? null;
+
+        let status: TableLiveStatus = 'Available';
+        if (!table.isActive) status = 'Inactive';
+        else if (held || liveOrder || liveBooking?.status === 'Seated') status = 'Occupied';
+        else if (liveBooking) status = 'Reserved';
+
+        const activeCheckTotal = held ? held.total : liveOrder ? liveOrder.total : 0;
+        const serverName = held?.waiterName || liveOrder?.waiterName || '—';
+        const startedAt = held?.createdAt ?? liveOrder?.createdAt ?? null;
+        const seatedMins = status === 'Occupied' && startedAt ? minsElapsed(startedAt) : null;
+
+        return {
+          table,
+          status,
+          held,
+          liveOrder,
+          activeCheckTotal,
+          serverName,
+          seatedMins,
+          nextBooking,
+          todayTurns: matchingToday.length,
+          todayRevenue: matchingToday.reduce((s, o) => s + (o.total || 0), 0),
+        };
+      });
+  }, [tables, heldOrders, orders, reservations]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return enriched.filter((r) => {
+      if (areaFilter !== 'all' && r.table.area !== areaFilter) return false;
+      if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+      if (!q) return true;
+      return [r.table.name, r.table.area, r.status, r.serverName, r.nextBooking?.guestName ?? ''].some((v) =>
+        v.toLowerCase().includes(q),
+      );
+    });
+  }, [enriched, areaFilter, statusFilter, search]);
+
+  const kpis = useMemo(() => {
+    const active = enriched.filter((r) => r.table.isActive);
+    const occupied = active.filter((r) => r.status === 'Occupied');
+    const reserved = active.filter((r) => r.status === 'Reserved');
+    const totalSeats = active.reduce((s, r) => s + r.table.seats, 0);
+    const occupiedSeats = occupied.reduce((s, r) => s + r.table.seats, 0);
+    const activeChecks = enriched.reduce((s, r) => s + r.activeCheckTotal, 0);
+    const todayRev = enriched.reduce((s, r) => s + r.todayRevenue, 0);
+    const occPct = active.length > 0 ? Math.round((occupied.length / active.length) * 100) : 0;
+    return {
+      total: active.length,
+      occupied: occupied.length,
+      reserved: reserved.length,
+      available: active.length - occupied.length - reserved.length,
+      totalSeats,
+      occupiedSeats,
+      activeChecks,
+      todayRev,
+      occPct,
+    };
+  }, [enriched]);
+
+  useEffect(() => {
+    return registerExportProvider('tables', () => ({
+      filename: 'foh-tables',
+      headers: ['Table', 'Area', 'Seats', 'Status', 'Active Check', 'Server', 'Today Turns', 'Today Revenue'],
+      rows: filtered.map((r) => [
+        r.table.name,
+        r.table.area,
+        r.table.seats,
+        r.status,
+        r.activeCheckTotal,
+        r.serverName,
+        r.todayTurns,
+        r.todayRevenue,
+      ]),
+    }));
+  }, [filtered]);
+
+  const handleSave = () => {
+    const trimmed = name.trim();
+    const seatNum = Math.floor(Number(seats));
+    if (!trimmed) {
+      setFormErr('Table name is required.');
+      return;
+    }
+    if (!Number.isFinite(seatNum) || seatNum < 1 || seatNum > 40) {
+      setFormErr('Seats must be between 1 and 40.');
+      return;
+    }
+    const dup = tables.find(
+      (t) => t.id !== editing?.id && normalizeTableKey(t.name) === normalizeTableKey(trimmed),
     );
-
-  const saveForm = (form: FormState) => {
-    if (form.id) {
-      const nextName = form.name.trim();
-      const prevName = tables.find((t) => t.id === form.id)?.name;
-      const wasOccupied = prevName ? orderByTable.has(prevName) : false;
-      // Occupancy is keyed by the table NAME across the shared store, so a rename
-      // must cascade to any held order parked against the old name — otherwise the
-      // cashier's live ticket would be orphaned and the table would read vacant.
-      if (prevName && prevName !== nextName && wasOccupied) {
-        setHeldOrders((prev) =>
-          prev.map((o) =>
-            o.tableNumber === prevName ? { ...o, tableNumber: nextName } : o,
-          ),
+    if (dup) {
+      setFormErr(`A table named "${dup.name}" already exists.`);
+      return;
+    }
+    setTables((prev) => {
+      if (editing) {
+        return prev.map((t) =>
+          t.id === editing.id
+            ? { ...t, name: trimmed, seats: seatNum, area: area.trim() || 'Main Hall', isActive }
+            : t,
         );
       }
-      setTables((prev) =>
-        prev.map((t) =>
-          t.id === form.id
-            ? {
-                ...t,
-                name: nextName,
-                seats: form.seats,
-                area: form.area.trim() || 'Main Hall',
-                // An occupied table can never be saved as inactive — a live ticket
-                // at the till still depends on it being bookable.
-                isActive: wasOccupied ? true : form.isActive,
-              }
-            : t,
-        ),
-      );
-    } else {
-      setTables((prev) => [
+      const nextSort = prev.reduce((m, t) => Math.max(m, t.sortOrder), 0) + 1;
+      return [
         ...prev,
         {
-          id: uid(),
-          name: form.name.trim(),
-          seats: form.seats,
-          area: form.area.trim() || 'Main Hall',
-          isActive: form.isActive,
-          sortOrder: prev.length + 1,
+          id: `tbl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: trimmed,
+          seats: seatNum,
+          area: area.trim() || 'Main Hall',
+          isActive,
+          sortOrder: nextSort,
         },
-      ]);
-    }
-    setFormOpen(false);
+      ];
+    });
+    push(editing ? `Updated ${trimmed}` : `Added ${trimmed} (${seatNum} seats)`, 'success');
+    setEditorOpen(false);
   };
 
-  const confirmDelete = () => {
-    if (!deleting) return;
-    setTables((prev) =>
-      renumber(prev.filter((t) => t.id !== deleting.id).sort((a, b) => a.sortOrder - b.sortOrder)),
-    );
-    setDeleting(null);
+  const handleToggleActive = (t: PosTable) => {
+    setTables((prev) => prev.map((x) => (x.id === t.id ? { ...x, isActive: !x.isActive } : x)));
+    push(`${t.name} marked ${t.isActive ? 'inactive' : 'active'}`, 'success');
   };
 
-  // Existing areas power the form's datalist and drive the grouped grid view.
-  const areas = useMemo(
-    () => Array.from(new Set(tables.map((t) => t.area))),
-    [tables],
-  );
+  const handleDelete = (t: PosTable) => {
+    setTables((prev) => prev.filter((x) => x.id !== t.id));
+    push(`Removed ${t.name}`, 'success');
+    setDeleteTarget(null);
+  };
 
-  /* ---------------------------------- View --------------------------------- */
+  const launchPosForTable = (tableName: string) => {
+    window.dispatchEvent(new CustomEvent('pos:launch-cashier', { detail: { tableNumber: tableName } }));
+  };
 
-return (
-  <div className="flex flex-col flex-1 gap-5">
-    <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
-    {/* KPIs */}
-    <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
-      {kpis.map((c) => (
-        <StatCard key={c.label} {...c} />
-      ))}
-    </div>
+  const activeFilters = (areaFilter !== 'all' ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0);
 
-    {/* Toolbar */}
-    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
-        <div className="relative min-w-[200px] flex-1">
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Live Occupancy"
+          value={`${kpis.occupied} / ${kpis.total}`}
+          delta=""
+          positive
+          hint={`${kpis.occPct}% occupied · ${kpis.available} available · ${kpis.reserved} reserved`}
+          icon={Table2}
+        />
+        <StatCard
+          label="Dining Capacity"
+          value={`${kpis.occupiedSeats} / ${kpis.totalSeats}`}
+          delta=""
+          positive
+          hint="Active seats across dining zones"
+          icon={Users}
+        />
+        <StatCard
+          label="Open Checks"
+          value={formatMoney(kpis.activeChecks, true)}
+          delta=""
+          positive
+          hint="Live dine-in bills currently seated"
+          icon={UtensilsCrossed}
+        />
+        <StatCard
+          label="Today Dine-In Sales"
+          value={formatMoney(kpis.todayRev, true)}
+          delta=""
+          positive
+          hint={`${enriched.reduce((s, r) => s + r.todayTurns, 0)} table turns today`}
+          icon={CheckCircle2}
+        />
+      </div>
+
+      {/* Row 2: Clean Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
           <input
             type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search tables or areas..."
-            className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search table, zone, server, or reserved guest..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
 
-        <div className="relative" ref={areaFilterRef}>
-          <button
-            type="button"
-            onClick={() => {
-              setAreaDropdownOpen((o) => !o);
-              setStatusDropdownOpen(false);
-            }}
-            aria-label="Filter by area"
-            aria-haspopup="listbox"
-            aria-expanded={areaDropdownOpen}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
+        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{view === 'cards' ? 'Live Grid' : 'Table Directory'}</span>
+              <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform ${viewOpen ? 'rotate-180' : ''}`} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
           >
-            {areaFilter === 'all' ? 'All areas' : areaFilter}
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
-          </button>
-          {areaDropdownOpen && (
-            <div className="scrollbar-hide absolute left-0 right-0 top-full z-50 mt-1 max-h-60 min-w-[9rem] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
-              {[{ value: 'all', label: 'All areas' }, ...areas.map((a) => ({ value: a, label: a }))].map(
-                (opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      setAreaFilter(opt.value);
-                      setAreaDropdownOpen(false);
-                    }}
-                    className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
-                      areaFilter === opt.value ? 'font-semibold text-gray-900' : 'text-gray-700'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ),
-              )}
-            </div>
-          )}
-        </div>
+            {(
+              [
+                { key: 'directory', label: 'Table Directory' },
+                { key: 'cards', label: 'Live Grid' },
+              ] as const
+            ).map((v) => (
+              <button
+                key={v.key}
+                type="button"
+                onClick={() => {
+                  setView(v.key);
+                  setViewOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  view === v.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {v.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
 
-        <div className="relative" ref={statusFilterRef}>
-          <button
-            type="button"
-            onClick={() => {
-              setStatusDropdownOpen((o) => !o);
-              setAreaDropdownOpen(false);
-            }}
-            aria-label="Filter by status"
-            aria-haspopup="listbox"
-            aria-expanded={statusDropdownOpen}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
+        <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                activeFilters > 0
+                  ? 'border-gray-900 bg-gray-900 text-white hover:bg-neutral-800'
+                  : 'border-gray-200 bg-white text-gray-800 hover:border-gray-300'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Filters</span>
+              {activeFilters > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white/20 px-1 text-[10px] font-semibold">
+                  {activeFilters}
+                </span>
+              )}
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            sideOffset={6}
+            className="z-[120] w-64 rounded-xl border border-gray-200 bg-white p-3.5 shadow-xl"
           >
-            {statusFilter === 'all'
-              ? 'All statuses'
-              : statusFilter.charAt(0).toUpperCase() + statusFilter.slice(1)}
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
-          </button>
-          {statusDropdownOpen && (
-            <div className="scrollbar-hide absolute left-0 right-0 top-full z-50 mt-1 max-h-60 min-w-[9rem] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
-              {([
-                { value: 'all', label: 'All statuses' },
-                { value: 'active', label: 'Active' },
-                { value: 'occupied', label: 'Occupied' },
-                { value: 'vacant', label: 'Vacant' },
-              ] as const).map((opt) => (
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-xs font-semibold text-gray-900">Filter Tables</span>
+              {activeFilters > 0 && (
                 <button
-                  key={opt.value}
                   type="button"
                   onClick={() => {
-                    setStatusFilter(opt.value);
-                    setStatusDropdownOpen(false);
+                    setAreaFilter('all');
+                    setStatusFilter('all');
                   }}
-                  className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
-                    statusFilter === opt.value ? 'font-semibold text-gray-900' : 'text-gray-700'
+                  className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
+                >
+                  Clear all
+                </button>
+              )}
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-gray-500">Dining Area</label>
+                <select
+                  value={areaFilter}
+                  onChange={(e) => setAreaFilter(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                >
+                  <option value="all">All Areas</option>
+                  {areaOptions.map((a) => (
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-gray-500">Live Status</label>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as 'all' | TableLiveStatus)}
+                  className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="Available">Available</option>
+                  <option value="Occupied">Occupied</option>
+                  <option value="Reserved">Reserved</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+              </div>
+            </div>
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      {/* Row 3: Active View */}
+      {view === 'cards' ? (
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+          {filtered.length === 0 ? (
+            <EmptyPanel icon={Table2} title="No tables match your filters" hint="Try clearing filters or add a new table." />
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {filtered.map((r) => (
+                <div
+                  key={r.table.id}
+                  onClick={() => setInspectRow(r)}
+                  className={`cursor-pointer rounded-xl border p-4 transition-all hover:shadow-sm ${
+                    r.status === 'Occupied'
+                      ? 'border-gray-900 bg-gray-50/70'
+                      : r.status === 'Inactive'
+                        ? 'border-gray-200 bg-gray-50/40 opacity-65'
+                        : 'border-gray-200 bg-white hover:border-gray-300'
                   }`}
                 >
-                  {opt.label}
-                </button>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-semibold text-gray-900">{r.table.name}</p>
+                      <p className="text-[11px] text-gray-500">
+                        {r.table.area} · {r.table.seats} seats
+                      </p>
+                    </div>
+                    <span className={`rounded-sm px-2 py-0.5 text-[10px] font-medium ${STATUS_TONE[r.status]}`}>
+                      {r.status}
+                    </span>
+                  </div>
+                  <div className="mt-3 space-y-1 border-t border-gray-100 pt-2.5 text-xs">
+                    {r.status === 'Occupied' ? (
+                      <>
+                        <div className="flex items-center justify-between">
+                          <span className="text-gray-500">Open Check</span>
+                          <span className="font-semibold tabular-nums text-gray-900">
+                            {formatMoney(r.activeCheckTotal, true)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-gray-500">
+                          <span>Server: {r.serverName}</span>
+                          <span>{r.seatedMins !== null ? fmtElapsed(r.seatedMins) : 'Live'}</span>
+                        </div>
+                      </>
+                    ) : r.nextBooking ? (
+                      <div className="flex items-center justify-between text-[11px] text-gray-600">
+                        <span className="truncate">{r.nextBooking.guestName} ({r.nextBooking.partySize}p)</span>
+                        <span className="shrink-0 font-medium">{r.nextBooking.startTime}</span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between text-[11px] text-gray-400">
+                        <span>Ready for seating</span>
+                        <span>{r.todayTurns} turns today</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
               ))}
             </div>
           )}
         </div>
-      </div>
-      </div>
-
-{ordered.length === 0 ? (
-         <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white py-16 text-center flex-1">
-           <Armchair className="h-8 w-8 text-gray-300" />
-           <p className="text-sm font-semibold text-gray-900">No tables found</p>
-           <p className="text-xs text-gray-400">
-             {query ? 'Try a different search.' : 'Add your first table to build the floor plan.'}
-           </p>
-         </div>
-) : view === 'grid' ? (
-         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 flex-1">
-           {ordered.map((t) => (
-             <TableGridCard
-               key={t.id}
-               table={t}
-               order={orderByTable.get(t.name)}
-               onEdit={() => openEdit(t)}
-               onDelete={() => setDeleting(t)}
-               onToggle={() => toggleActive(t.id)}
-             />
-           ))}
-         </div>
-       ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 shadow-sm">
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
           <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-            <table className="w-full min-w-[760px] border-collapse text-[12px]">
+            <table
+              data-erp-table="true"
+              className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
               <thead className="sticky top-0 z-10">
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-white/90 shadow-sm">
-                  <th className="px-3 py-3 text-[12px] font-normal">Table</th>
-                  <th className="px-3 py-3 text-[12px] font-normal">Area</th>
-                  <th className="px-3 py-3 text-[12px] font-normal">Seats</th>
-                  <th className="px-3 py-3 text-[12px] font-normal">Status</th>
-                  <th className="px-3 py-3 text-[12px] font-normal">Occupied For</th>
-                  <th className="px-3 py-3 text-[12px] font-normal">Ticket</th>
-                  <th className="px-3 py-3 text-[12px] font-normal">Actions</th>
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Table</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Dining Area</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Seats</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Current Session / Booking</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Open Check</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Today Revenue</th>
+                  <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Actions</th>
                 </tr>
               </thead>
-              <tbody>
-                {ordered.map((t) => (
-                  <TableListRow
-                    key={t.id}
-                    table={t}
-                    order={orderByTable.get(t.name)}
-                    onEdit={() => openEdit(t)}
-                    onDelete={() => setDeleting(t)}
-                    onToggle={() => toggleActive(t.id)}
-                  />
-                ))}
+              <tbody className="divide-y divide-gray-100">
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No dining tables found" />
+                    </td>
+                  </tr>
+                ) : (
+                  filtered.map((r) => (
+                    <tr
+                      key={r.table.id}
+                      onClick={() => setInspectRow(r)}
+                      className="cursor-pointer transition-colors hover:bg-gray-50"
+                    >
+                      <td className="px-3 py-2.5 align-middle">
+                        <p className="font-semibold text-gray-900">{r.table.name}</p>
+                        <p className="text-[10px] text-gray-400">{r.todayTurns} turns today</p>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle text-gray-700">{r.table.area}</td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">{r.table.seats}</td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span className={`inline-flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${STATUS_TONE[r.status]}`}>
+                          {r.status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        {r.status === 'Occupied' ? (
+                          <div>
+                            <p className="truncate font-medium text-gray-900">Server: {r.serverName}</p>
+                            <p className="text-[10px] text-gray-400">
+                              {r.seatedMins !== null ? `Seated ${fmtElapsed(r.seatedMins)}` : 'Active ticket'}
+                            </p>
+                          </div>
+                        ) : r.nextBooking ? (
+                          <div>
+                            <p className="truncate font-medium text-gray-900">{r.nextBooking.guestName}</p>
+                            <p className="text-[10px] text-gray-400">
+                              {r.nextBooking.startTime} · {r.nextBooking.partySize} guests
+                            </p>
+                          </div>
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                        {r.activeCheckTotal > 0 ? formatMoney(r.activeCheckTotal, true) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                        {r.todayRevenue > 0 ? formatMoney(r.todayRevenue, true) : '—'}
+                      </td>
+                      <td
+                        className="px-3 py-2.5 text-right align-middle"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(r.table)}
+                            title="Edit table"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100"
+                          >
+                            <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(r.table)}
+                            title="Delete table"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-600 transition-colors hover:bg-red-50"
+                          >
+                            <img src="/delete.png" alt="Delete" className="h-4 w-4 object-contain" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
+          {filtered.length > 0 && (
+            <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+              <table
+                data-erp-table="true"
+                className="w-full border-collapse text-[12px]"
+                style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+              >
+                <ColGroup widths={COL_WIDTHS} />
+                <tfoot className="font-semibold">
+                  <tr className="tabular-nums">
+                    <td className="text-gray-900">Total ({filtered.length})</td>
+                    <td />
+                    <td className="text-gray-900">{filtered.reduce((s, r) => s + r.table.seats, 0)}</td>
+                    <td />
+                    <td />
+                    <td className="text-gray-900">
+                      {formatMoney(filtered.reduce((s, r) => s + r.activeCheckTotal, 0), true)}
+                    </td>
+                    <td className="text-gray-900">
+                      {formatMoney(filtered.reduce((s, r) => s + r.todayRevenue, 0), true)}
+                    </td>
+                    <td />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
-      {formOpen && (
-        <TableForm
-          editing={editing}
-          areas={areas}
-          onCancel={() => setFormOpen(false)}
-          onSave={saveForm}
-        />
-      )}
-
-      {deleting && (
-        <DeleteDialog
-          table={deleting}
-          occupied={orderByTable.has(deleting.name)}
-          onCancel={() => setDeleting(null)}
-          onConfirm={confirmDelete}
-        />
-      )}
-    </div>
-  );
-}
-
-/* ---------------------------------- Toggle -------------------------------- */
-
-function Toggle({
-  checked,
-  onChange,
-  label,
-  disabled = false,
-  disabledHint,
-  onDark = false,
-}: {
-  checked: boolean;
-  onChange: () => void;
-  label: string;
-  disabled?: boolean;
-  disabledHint?: string;
-  onDark?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={onChange}
-      disabled={disabled}
-      title={disabled ? disabledHint : undefined}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-        disabled ? 'cursor-not-allowed opacity-50' : ''
-      } ${checked ? (onDark ? 'bg-white' : 'bg-black') : onDark ? 'bg-gray-400' : 'bg-gray-300'}`}
-    >
-      <span
-        className={`inline-block h-4 w-4 transform rounded-full shadow transition-transform ${
-          onDark ? 'bg-black' : 'bg-white'
-        } ${checked ? 'translate-x-4' : 'translate-x-0.5'}`}
-      />
-    </button>
-  );
-}
-
-/* --------------------------------- Status --------------------------------- */
-
-function StatusBadge({ occupied, inactive }: { occupied: boolean; inactive: boolean }) {
-  if (inactive) {
-    return (
-      <span className="inline-flex w-20 items-center justify-center rounded-sm bg-gray-100 px-2 py-1 text-[10px] font-bold uppercase text-gray-500">
-        Inactive
-      </span>
-    );
-  }
-  return (
-    <span
-      className={`inline-flex w-20 items-center justify-center rounded-sm px-2 py-1 text-[10px] font-bold uppercase text-white ${
-        occupied ? 'bg-red-600' : 'bg-emerald-600'
-      }`}
-    >
-      {occupied ? 'Occupied' : 'Vacant'}
-    </span>
-  );
-}
-
-/* ------------------------------ Grid card --------------------------------- */
-
-function TableGridCard({
-  table,
-  order,
-  onEdit,
-  onDelete,
-  onToggle,
-}: {
-  table: PosTable;
-  order?: PosHeldOrder;
-  onEdit: () => void;
-  onDelete: () => void;
-  onToggle: () => void;
-}) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const occupied = Boolean(order);
-  const items = order?.orderItems?.length ?? 0;
-
-  return (
-    <div
-      className={`group relative flex flex-col rounded-xl border bg-white p-4 shadow-sm transition-all hover:shadow-md ${
-        !table.isActive ? 'border-gray-200 opacity-60' : occupied ? 'border-red-200' : 'border-emerald-200'
-      }`}
-    >
-      {/* Header */}
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <div
-            className={`flex h-11 w-11 items-center justify-center rounded-lg text-sm font-bold text-white ${
-              !table.isActive ? 'bg-gray-400' : occupied ? 'bg-red-600' : 'bg-gray-900'
-            }`}
-          >
-            {(table.name.match(/\d+/)?.[0] ?? table.name.slice(0, 2)).padStart(2, '0')}
-          </div>
-          <div className="min-w-0">
-            <p className="truncate text-sm font-bold text-gray-900">{table.name}</p>
-            <p className="inline-flex items-center gap-1 text-[11px] text-gray-400">
-              <Users className="h-3 w-3" />
-              {table.seats} seats
-            </p>
-          </div>
-        </div>
-
-        <div className="relative shrink-0">
-          <button
-            type="button"
-            aria-label={`Options for ${table.name}`}
-            onClick={() => setMenuOpen((v) => !v)}
-            className="rounded-md p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700"
-          >
-            <MoreVertical className="h-4 w-4" />
-          </button>
-          {menuOpen && (
+      {/* Inspect Table Modal */}
+      {inspectRow && (
+        <Modal
+          open
+          onClose={() => setInspectRow(null)}
+          title={`${inspectRow.table.name} — ${inspectRow.table.area}`}
+          subtitle={`${inspectRow.table.seats} seats · ${inspectRow.status}`}
+          maxWidth="520px"
+          footer={
             <>
-              <div className="fixed inset-0 z-10" aria-hidden onClick={() => setMenuOpen(false)} />
-              <div className="absolute right-0 z-20 mt-1 w-40 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onEdit();
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-100"
-                >
-                  <Pencil className="h-4 w-4" />
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onDelete();
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-red-600 transition-colors hover:bg-red-50"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  Delete
-                </button>
-              </div>
+              <Button variant="secondary" onClick={() => handleToggleActive(inspectRow.table)}>
+                {inspectRow.table.isActive ? 'Mark Inactive' : 'Activate'}
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  const t = inspectRow.table;
+                  setInspectRow(null);
+                  openEdit(t);
+                }}
+              >
+                Edit Table
+              </Button>
+              <Button
+                onClick={() => {
+                  const tName = inspectRow.table.name;
+                  setInspectRow(null);
+                  launchPosForTable(tName);
+                }}
+              >
+                Open in POS
+              </Button>
             </>
-          )}
-        </div>
-      </div>
-
-      {/* Meta row */}
-      <div className="mt-3 flex items-center justify-between">
-        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-500">
-          <MapPin className="h-3 w-3 text-gray-400" />
-          {table.area}
-        </span>
-        <StatusBadge occupied={occupied} inactive={!table.isActive} />
-      </div>
-
-      {/* Body: occupied ticket or vacant footer */}
-      {occupied && order ? (
-        <div className="mt-3 flex flex-col gap-1.5 border-t border-gray-100 pt-3">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-gray-500">{order.invoiceLabel || 'Held ticket'}</span>
-            <span className="inline-flex items-center gap-1 text-gray-400">
-              <Clock className="h-3 w-3" />
-              {ageLabel(heldMinutes(order))}
-            </span>
+          }
+        >
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <StatCard compact label="Open Check" value={formatMoney(inspectRow.activeCheckTotal, true)} delta="" positive />
+              <StatCard compact label="Today Turns" value={String(inspectRow.todayTurns)} delta="" positive />
+              <StatCard compact label="Today Sales" value={formatMoney(inspectRow.todayRevenue, true)} delta="" positive />
+            </div>
+            <div className="divide-y divide-gray-100 rounded-lg border border-gray-200 text-xs">
+              <div className="flex items-center justify-between px-3.5 py-2">
+                <span className="text-gray-500">Status</span>
+                <span className="font-semibold text-gray-900">{inspectRow.status}</span>
+              </div>
+              <div className="flex items-center justify-between px-3.5 py-2">
+                <span className="text-gray-500">Assigned Server</span>
+                <span className="font-medium text-gray-900">{inspectRow.serverName}</span>
+              </div>
+              {inspectRow.seatedMins !== null && (
+                <div className="flex items-center justify-between px-3.5 py-2">
+                  <span className="text-gray-500">Seated Duration</span>
+                  <span className="font-medium text-gray-900">{fmtElapsed(inspectRow.seatedMins)}</span>
+                </div>
+              )}
+              {inspectRow.nextBooking && (
+                <div className="flex items-center justify-between px-3.5 py-2">
+                  <span className="text-gray-500">Upcoming Booking</span>
+                  <span className="font-medium text-gray-900">
+                    {inspectRow.nextBooking.guestName} · {inspectRow.nextBooking.startTime} ({inspectRow.nextBooking.partySize}p)
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-gray-500">
-              {items} {items === 1 ? 'item' : 'items'}
-            </span>
-            <span className="text-sm font-bold text-gray-900 tabular-nums">{formatCurrency(order.total ?? 0)}</span>
-          </div>
-        </div>
-      ) : (
-        <div className="mt-3 flex items-center justify-between border-t border-gray-100 pt-3">
-          <span className="text-[11px] text-gray-400">
-            {table.isActive ? 'Ready to seat' : 'Hidden from till'}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] font-semibold uppercase text-gray-400">Active</span>
-          <Toggle
-            checked={table.isActive}
-            onChange={onToggle}
-            label={`Toggle ${table.name}`}
-            disabled={occupied}
-            disabledHint="Table is occupied — close the ticket before deactivating"
-          />
-          </div>
-        </div>
+        </Modal>
       )}
-    </div>
-  );
-}
 
-/* ------------------------------ List row ---------------------------------- */
-
-/**
- * Live "how long has this table been occupied" readout, wearing the same `mm:ss`
- * timer the Live Orders board uses — which also means the same 1s tick, since
- * seconds rendered on a 30s heartbeat would sit frozen then jump.
- */
-function OccupiedFor({ since }: { since: number }) {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
-
-  const diffSec = Math.max(0, Math.floor((now - since) / 1000));
-  const label = `${Math.floor(diffSec / 60)}:${String(diffSec % 60).padStart(2, '0')}`;
-
-  return (
-    <span className="inline-flex items-center justify-center tabular-nums text-gray-700">
-      {label}
-    </span>
-  );
-}
-
-function TableListRow({
-  table,
-  order,
-  onEdit,
-  onDelete,
-  onToggle,
-}: {
-  table: PosTable;
-  order?: PosHeldOrder;
-  onEdit: () => void;
-  onDelete: () => void;
-  onToggle: () => void;
-}) {
-  const occupied = Boolean(order);
-
-  return (
-    <tr className="group border-b border-gray-100 text-center transition-colors hover:bg-gray-50">
-      <td className="px-3 py-3 text-[12px]">
-        <div className="flex items-center justify-center gap-2.5">
-          <span className="font-normal text-gray-900">{table.name}</span>
-        </div>
-      </td>
-      <td className="px-3 py-3 text-center text-[12px] text-gray-600">{table.area}</td>
-      <td className="px-3 py-3 text-center text-[12px] tabular-nums text-gray-700">{table.seats}</td>
-      <td className="px-3 py-3 text-center text-[12px]">
-        <StatusBadge occupied={occupied} inactive={!table.isActive} />
-      </td>
-      <td className="px-3 py-3 text-center text-[12px] tabular-nums text-gray-700">
-        {occupied && order ? (
-          <OccupiedFor since={order.createdAt} />
-        ) : (
-          <span className="text-gray-300">—</span>
-        )}
-      </td>
-      <td className="px-3 py-3 text-center text-[12px] tabular-nums">
-        {occupied && order ? (
-          <span className="font-semibold text-gray-900">{formatCurrency(order.total ?? 0)}</span>
-        ) : (
-          <span className="text-gray-300">—</span>
-        )}
-      </td>
-      <td className="px-3 py-3 text-[12px]">
-        <div className="flex items-center justify-center gap-2">
-          <Toggle
-            checked={table.isActive}
-            onChange={onToggle}
-            label={`Toggle ${table.name}`}
-            disabled={occupied}
-            disabledHint="Table is occupied — close the ticket before deactivating"
-          />
-          <button
-            type="button"
-            onClick={onEdit}
-            aria-label={`Edit ${table.name}`}
-            title="Edit"
-            className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"
-          >
-            <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
-          </button>
-          <button
-            type="button"
-            onClick={onDelete}
-            aria-label={`Delete ${table.name}`}
-            title="Delete"
-            className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50"
-          >
-            <img
-              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
-              alt=""
-              aria-hidden="true"
-              className="h-[15px] w-[15px]"
-            />
-          </button>
-        </div>
-      </td>
-    </tr>
-  );
-}
-
-/* --------------------------------- Form ----------------------------------- */
-
-function TableForm({
-  editing,
-  areas,
-  onCancel,
-  onSave,
-}: {
-  editing: PosTable | null;
-  areas: string[];
-  onCancel: () => void;
-  onSave: (form: FormState) => void;
-}) {
-  const [form, setForm] = useState<FormState>({
-    id: editing?.id,
-    name: editing?.name ?? '',
-    seats: editing?.seats ?? 0,
-    area: editing?.area ?? (areas[0] ?? 'Main Hall'),
-    isActive: editing?.isActive ?? true,
-  });
-
-  const valid = form.name.trim().length > 0 && form.seats > 0;
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true">
-      <div className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-xl">
-        <div className="flex items-center justify-between bg-black px-5 py-4">
-          <h2 className="text-base font-bold text-white">{editing ? 'Edit Table' : 'New Table'}</h2>
-          <button
-            type="button"
-            onClick={onCancel}
-            aria-label="Close"
-            className="rounded-md p-1 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <div className="flex flex-col gap-4 px-5 py-5">
-          <div className="flex flex-col gap-3">
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="tbl-name" className="text-xs font-semibold text-gray-700">
-                Table name
-              </label>
-              <input
-                id="tbl-name"
-                type="text"
-                value={form.name}
-                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                placeholder="Table name"
-                className="rounded-lg border border-gray-200 px-3 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-gray-400"
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="tbl-seats" className="text-xs font-semibold text-gray-700">
-                Seats
-              </label>
-              <input
-                id="tbl-seats"
-                type="text"
-                inputMode="numeric"
-                value={form.seats ? String(form.seats).padStart(2, '0') : ''}
-                onChange={(e) => setForm((f) => ({ ...f, seats: Number(e.target.value.replace(/\D/g, '')) || 0 }))}
-                placeholder="Enter number of seats"
-                className="rounded-lg border border-gray-200 px-3 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-gray-400"
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="tbl-area" className="text-xs font-semibold text-gray-700">
-                Area
-              </label>
-              <input
-                id="tbl-area"
-                type="text"
-                list="tbl-areas"
-                value={form.area}
-                onChange={(e) => setForm((f) => ({ ...f, area: e.target.value }))}
-                placeholder="Area"
-                className="rounded-lg border border-gray-200 px-3 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-gray-400"
-              />
-            </div>
-            <datalist id="tbl-areas">
-              {areas.map((a) => (
-                <option key={a} value={a} />
-              ))}
-            </datalist>
-          </div>
-
-          <div className="flex items-center justify-between rounded-lg border border-black bg-black px-3 py-2.5">
-            <div>
-              <p className="text-xs font-semibold text-white">Active</p>
-              <p className="text-[11px] text-gray-300">Show this table in the cashier dropdown.</p>
-            </div>
-            <Toggle
-              checked={form.isActive}
-              onChange={() => setForm((f) => ({ ...f, isActive: !f.isActive }))}
-              label="Toggle active"
-              onDark
-            />
-          </div>
-        </div>
-
-        <div className="flex items-center justify-end gap-2 border-t border-gray-100 px-5 py-4">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-100"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!valid}
-            onClick={() => valid && onSave(form)}
-            className="rounded-lg bg-black px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {editing ? 'Save Changes' : 'Create Table'}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/* ------------------------------ Delete dialog ----------------------------- */
-
-function DeleteDialog({
-  table,
-  occupied,
-  onCancel,
-  onConfirm,
-}: {
-  table: PosTable;
-  occupied: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true">
-      <div className="w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-xl">
-        <div className="flex flex-col items-center gap-3 px-6 py-6 text-center">
-          <div className={`flex h-11 w-11 items-center justify-center rounded-full ${occupied ? 'bg-amber-50 text-amber-600' : 'bg-red-50 text-red-600'}`}>
-            <AlertTriangle className="h-5 w-5" />
-          </div>
-          <h2 className="text-base font-bold text-gray-900">
-            {occupied ? 'Table is occupied' : `Delete ${table.name}?`}
-          </h2>
-          <p className="text-sm text-gray-500">
-            {occupied ? (
-              <>
-                {table.name} has an active held order parked against it. Settle or move that ticket
-                before removing the table.
-              </>
-            ) : (
-              <>This removes {table.name} from the floor plan and the cashier dropdown. This cannot be undone.</>
+      {/* Add / Edit Table Modal */}
+      {editorOpen && (
+        <Modal
+          open={editorOpen}
+          onClose={() => setEditorOpen(false)}
+          title={editing ? `Edit ${editing.name}` : 'Add Dining Table'}
+          subtitle="Tables appear immediately in the Floor Plan, Reservations, and POS Dine-In picker"
+          maxWidth="440px"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setEditorOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSave}>{editing ? 'Save Changes' : 'Add Table'}</Button>
+            </>
+          }
+        >
+          <div className="space-y-3.5">
+            {formErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {formErr}
+              </div>
             )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Table Name *</FieldLabel>
+                <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Table 01" />
+              </div>
+              <div>
+                <FieldLabel>Seats *</FieldLabel>
+                <Input type="number" min="1" max="40" value={seats} onChange={(e) => setSeats(e.target.value)} />
+              </div>
+            </div>
+            <div>
+              <FieldLabel>Dining Area / Zone</FieldLabel>
+              <Select value={area} onChange={(e) => setArea(e.target.value)}>
+                {areaOptions.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-gray-700">
+              <input
+                type="checkbox"
+                checked={isActive}
+                onChange={(e) => setIsActive(e.target.checked)}
+                className="h-4 w-4 rounded border-gray-300"
+              />
+              Table is active and available for seating
+            </label>
+          </div>
+        </Modal>
+      )}
+
+      {/* Confirm Delete Modal */}
+      {deleteTarget && (
+        <Modal
+          open
+          onClose={() => setDeleteTarget(null)}
+          title={`Delete ${deleteTarget.name}`}
+          subtitle={`${deleteTarget.area} · ${deleteTarget.seats} seats`}
+          maxWidth="420px"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </Button>
+              <Button variant="danger" onClick={() => handleDelete(deleteTarget)}>
+                Delete Table
+              </Button>
+            </>
+          }
+        >
+          <p className="text-xs text-gray-600">
+            Remove <strong className="text-gray-900">{deleteTarget.name}</strong> from your floor configuration? Existing order history will remain intact.
           </p>
-        </div>
-        <div className="flex items-center justify-end gap-2 border-t border-gray-100 px-5 py-4">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-100"
-          >
-            {occupied ? 'Close' : 'Cancel'}
-          </button>
-          {!occupied && (
-            <button
-              type="button"
-              onClick={onConfirm}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700"
-            >
-              <Trash2 className="h-4 w-4" />
-              Delete
-            </button>
-          )}
-        </div>
-      </div>
+        </Modal>
+      )}
     </div>
   );
 }

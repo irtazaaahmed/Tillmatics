@@ -15,8 +15,9 @@
 // the cashier screen, the shift gate and the admin ledger read one source of
 // truth.
 //
-// The localStorage key and seed records are unchanged, so shifts saved by the
-// previous version still load.
+// The localStorage key is unchanged, so shifts saved by the previous version
+// still load. A fresh register starts with an empty ledger — every session in
+// it is one the venue actually opened.
 
 import { useSyncExternalStore } from 'react';
 import { getCurrency, TILL_ID, type PosOrder } from '@/lib/pos-store';
@@ -153,63 +154,9 @@ export interface RegisterShift {
 
 const STORE_KEY = 'pos:register-shifts';
 export const DAY = 24 * 60 * 60 * 1000;
-const NOW = Date.now();
 const DEFAULT_TERMINAL = TILL_ID;
 
-/** Seed history so first run shows a realistic ledger. */
-const SEED_SHIFTS: RegisterShift[] = [
-  {
-    id: 'rs-seed-2',
-    number: 'SH-0822-02',
-    period: 'Evening',
-    cashier: 'Ali Raza',
-    cashierName: 'Ali Raza',
-    openedAt: NOW - DAY - 10 * 60 * 60 * 1000,
-    closedAt: NOW - DAY - 2 * 60 * 60 * 1000,
-    openingFloat: 5000,
-    movements: [
-      { id: 'm-s2a', type: 'drop', amount: 20000, reason: 'Safe drop — drawer over limit', at: NOW - DAY - 5 * 60 * 60 * 1000 },
-    ],
-    status: 'RECONCILED',
-    reconciledByName: 'Raja Aleem',
-    terminalId: DEFAULT_TERMINAL,
-    orderCount: 74,
-    grossSales: 96450,
-    cashSales: 58200,
-    cardSales: 27350,
-    onlineSales: 10900,
-    expectedCash: 43200,
-    countedCash: 43200,
-    variance: 0,
-  },
-  {
-    id: 'rs-seed-1',
-    number: 'SH-0822-01',
-    period: 'Morning',
-    cashier: 'Sana Khan',
-    cashierName: 'Sana Khan',
-    openedAt: NOW - DAY - 18 * 60 * 60 * 1000,
-    closedAt: NOW - DAY - 10 * 60 * 60 * 1000,
-    openingFloat: 5000,
-    movements: [
-      { id: 'm-s1a', type: 'payout', amount: 1200, reason: 'Petty cash — cleaning supplies', at: NOW - DAY - 14 * 60 * 60 * 1000 },
-    ],
-    status: 'RECONCILED',
-    reconciledByName: 'Raja Aleem',
-    terminalId: DEFAULT_TERMINAL,
-    orderCount: 51,
-    grossSales: 61300,
-    cashSales: 38900,
-    cardSales: 16400,
-    onlineSales: 6000,
-    expectedCash: 42700,
-    countedCash: 42450,
-    variance: -250,
-    closeNote: 'Short Rs 250 — wrong change on order #38, noted by manager.',
-  },
-];
-
-let shifts: RegisterShift[] = SEED_SHIFTS;
+let shifts: RegisterShift[] = [];
 
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
@@ -221,7 +168,6 @@ function hydrate() {
   try {
     const raw = window.localStorage.getItem(STORE_KEY);
     if (raw) shifts = JSON.parse(raw) as RegisterShift[];
-    else window.localStorage.setItem(STORE_KEY, JSON.stringify(SEED_SHIFTS));
   } catch {
     /* ignore corrupt ledger */
   }
@@ -272,7 +218,7 @@ function getSnapshot(): RegisterShift[] {
 }
 
 function getServerSnapshot(): RegisterShift[] {
-  return SEED_SHIFTS;
+  return [];
 }
 
 /* -------------------------------------------------------------- helpers --- */

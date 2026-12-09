@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import { parseAllergenRegister } from '../lib/allergen-store.ts';
+const saved = [{ id: 'old-dairy', name: 'Dairy', isActive: false }, { id: 'custom-sesame', name: ' sesame ', isActive: false }, { id: 'custom', name: 'Custom ingredient', isActive: true }];
+const migrated = parseAllergenRegister(JSON.stringify(saved));
+assert.deepEqual(migrated.slice(0, 3), saved);
+assert.equal(migrated.filter(a => a.name.trim().toLowerCase() === 'sesame').length, 1);
+assert.equal(migrated.find(a => a.name === 'Fish').isActive, true);
+assert.deepEqual(parseAllergenRegister(JSON.stringify(migrated)), migrated);
+assert.equal(parseAllergenRegister(null).length, 14);
+assert.throws(() => parseAllergenRegister('{}'));
+console.log('Allergen register checks passed: existing records, inactive settings, custom names, duplicates, and repeat migration.');

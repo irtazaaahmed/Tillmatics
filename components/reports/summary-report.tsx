@@ -11,8 +11,8 @@
  * signal that was always true) was cut rather than invented.
  *
  * Health signals and their thresholds are house rules over live data, and say
- * so on screen. With nothing recorded in the window the screen prints an empty
- * state, not a score built from zeros.
+ * so on screen. With nothing recorded in the window the screen says so instead
+ * of scoring an empty ledger.
  */
 
 import { useMemo, useState } from 'react';
@@ -32,6 +32,7 @@ import {
   StatCard,
   type PeriodId,
 } from '@/components/reports/report-ui';
+import { ReportsSavingsHistoryPanel } from '@/components/shared/decision-panels';
 
 const DAY_MS = 86_400_000;
 
@@ -46,21 +47,38 @@ type HealthRow = {
 };
 
 export default function SummaryReport({ period = '7d' }: { period?: PeriodId }) {
-  const [range, setRange] = useState<PeriodId>(period);
   const orders = usePosOrders();
   const expenses = useExpenses();
   const wastageLogs = useWastage();
   const customers = useCustomers();
   const lowStock = useLowStockCount();
 
+  // The exact pipeline the Financial tab runs — same window, same exclusion of
+  // cancelled tickets, same payroll slice of expenses. This is the reconciliation.
+  const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
+
+  const [range, setRange] = useState<PeriodId>(period);
+
   const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
   const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
   const daySet = useMemo(() => new Set(days), [days]);
 
-  // The exact pipeline the Financial tab runs — same window, same exclusion of
-  // cancelled tickets, same payroll slice of expenses. This is the reconciliation.
-  const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
-  const rows = useMemo(() => rollupByDay(days, live, expenses, PAYROLL_EXPENSE_PREFIX), [days, live, expenses]);
+  const wastage = useMemo(() => wastageSummary(wastageLogs, daySet), [wastageLogs, daySet]);
+
+  // A window with nothing real in it — no tickets, expenses or wastage — has
+  // nothing to summarise; the page says so instead of scoring an empty ledger.
+  const emptyWindow = useMemo(
+    () =>
+      !live.some((o) => daySet.has(businessDateOf(o.createdAt))) &&
+      !expenses.some((e) => daySet.has(e.date)) &&
+      wastage.entries === 0,
+    [live, daySet, expenses, wastage.entries],
+  );
+
+  const rows = useMemo(
+    () => rollupByDay(days, live, expenses, PAYROLL_EXPENSE_PREFIX),
+    [days, live, expenses],
+  );
   const totals = useMemo(() => sumRows(rows), [rows]);
 
   const previous = useMemo(() => {
@@ -77,7 +95,6 @@ export default function SummaryReport({ period = '7d' }: { period?: PeriodId }) 
       ),
     [days],
   );
-  const wastage = useMemo(() => wastageSummary(wastageLogs, daySet), [wastageLogs, daySet]);
   const prevWastage = useMemo(() => wastageSummary(wastageLogs, prevDaySet), [wastageLogs, prevDaySet]);
   const roster = useMemo(() => rosterCounts(customers, daySet), [customers, daySet]);
 
@@ -119,11 +136,11 @@ export default function SummaryReport({ period = '7d' }: { period?: PeriodId }) 
 
   const kpis = [
     { label: 'Collected', value: currency(totals.collected), delta: collectedChange.delta, positive: (collectedChange.pct ?? 0) >= 0, hint: `${totals.tickets} tickets · cash, card & online` },
-    { label: 'Money out', value: currency(totals.expenses), delta: changeVs(totals.expenses, previous.expenses).delta, positive: totals.expenses <= previous.expenses, hint: `${currency(totals.payroll)} payroll finalized in window` },
+    { label: 'Money out', value: currency(totals.expenses), delta: changeVs(totals.expenses, previous.expenses).delta, positive: totals.expenses <= previous.expenses, hint: `${currency(totals.payroll)} payroll finalized` },
     { label: 'Net position', value: currency(totals.net), delta: changeVs(totals.net, previous.net).delta, positive: totals.net >= 0, hint: 'Collected less every expense logged' },
     { label: 'On account', value: currency(totals.onAccount), delta: changeVs(totals.onAccount, previous.onAccount).delta, positive: totals.onAccount <= previous.onAccount, hint: `${currency(giveBacks)} refunded or reversed` },
     { label: 'Discounts', value: currency(totals.discounts), delta: `${Math.round(discountPct * 10) / 10}% of gross`, positive: discountPct <= 10, hint: 'Gross less net sales, before GST' },
-    { label: 'Wastage', value: currency(wastage.cost), delta: wastageChange.delta, positive: wastage.cost <= prevWastage.cost, hint: `${wastage.entries} entries · comps carried apart` },
+    { label: 'Wastage', value: currency(wastage.cost), delta: wastageChange.delta, positive: wastage.cost <= prevWastage.cost, hint: `${wastage.entries} entries · comps apart` },
   ];
 
   const rowsHealth: HealthRow[] = [
@@ -194,15 +211,15 @@ export default function SummaryReport({ period = '7d' }: { period?: PeriodId }) 
       {verdict && signals ? (
         <VerdictBanner verdict={verdict} score={signals.score} signals={signals.list} />
       ) : (
-        <div className="rounded-xl border border-gray-200 bg-white p-6 text-center shadow-sm">
-          <p className="text-sm font-semibold text-gray-900">Nothing recorded in this window</p>
-          <p className="mt-1 text-xs text-gray-500">
-            Settle an order or log an expense and the summary builds itself from the live ledgers.
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
+          <p className="text-sm font-semibold text-gray-900">No data yet</p>
+          <p className="max-w-md text-xs leading-relaxed text-gray-500">
+            Settle an order, log an expense or record wastage in this window and the business summary builds itself from the live ledgers.
           </p>
         </div>
       )}
 
-      <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
@@ -269,7 +286,7 @@ export default function SummaryReport({ period = '7d' }: { period?: PeriodId }) 
       {!empty && (
         <Panel title="Business snapshot" subtitle="Key metric and status for every area">
           <div className="-mx-1 overflow-x-auto">
-            <table className="w-full min-w-[640px] border-collapse text-sm">
+            <table data-erp-table="true" className="w-full min-w-[640px] border-collapse text-sm">
               <thead>
                 <tr className="border-b border-gray-200 bg-black text-center text-xs font-bold uppercase tracking-wide text-gray-100">
                   <th className="px-3 py-2.5 text-left">Area</th>
@@ -305,6 +322,8 @@ export default function SummaryReport({ period = '7d' }: { period?: PeriodId }) 
           </div>
         </Panel>
       )}
+
+      <ReportsSavingsHistoryPanel />
     </div>
   );
 }

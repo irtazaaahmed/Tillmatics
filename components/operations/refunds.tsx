@@ -17,12 +17,12 @@ import { currency, Panel, StatCard } from '@/components/reports/report-ui';
 import { usePosOrders, usePosRefunds, type PosOrder, type PosRefund, type RefundMethod, type RefundReason } from '@/lib/pos-store';
 import {
   StatusBadge,
-  EmptyState,
   orderLabel,
   dateTimeLabel,
   PAYMENT_LABEL,
   type BadgeTone,
 } from '@/components/operations/operations-ui';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   REFUND_REASONS,
   REFUND_REASON_LABEL,
@@ -183,7 +183,7 @@ export default function Refunds() {
 
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
       {/* KPIs */}
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
@@ -242,39 +242,38 @@ export default function Refunds() {
           </div>
         }
       >
-        {refunds.length === 0 ? (
-          <EmptyState
-            icon={Undo2}
-            title="No refunds yet"
-            message="Start a refund with the New Refund button. Requests appear here and flow through approval to completion."
-          />
-        ) : inTab.length === 0 ? (
-          <EmptyState
-            icon={Undo2}
-            title={tab === 'pending' ? 'Nothing pending' : 'Nothing processed yet'}
-            message={
-              tab === 'pending'
-                ? 'There are no refunds awaiting approval or completion.'
-                : 'Completed and rejected refunds will be listed here.'
-            }
-          />
-        ) : (
-          <div className="-mx-1 overflow-x-auto">
-            <table className="w-full min-w-[900px] border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
-                  <th className="px-3 py-2.5">Refund #</th>
-                  <th className="px-3 py-2.5">Original Order #</th>
-                  <th className="px-3 py-2.5">Date</th>
-                  <th className="px-3 py-2.5 text-right">Amount</th>
-                  <th className="px-3 py-2.5">Reason</th>
-                  <th className="px-3 py-2.5">Requested by</th>
-                  <th className="px-3 py-2.5 text-center">Status</th>
-                  <th className="px-3 py-2.5 text-center">Action</th>
+        <div className="-mx-1 overflow-x-auto">
+          <table data-erp-table="true" className="w-full min-w-[900px] border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
+                <th className="px-3 py-2.5">Refund #</th>
+                <th className="px-3 py-2.5">Original Order #</th>
+                <th className="px-3 py-2.5">Date</th>
+                <th className="px-3 py-2.5 text-right">Amount</th>
+                <th className="px-3 py-2.5">Reason</th>
+                <th className="px-3 py-2.5">Requested by</th>
+                <th className="px-3 py-2.5 text-center">Status</th>
+                <th className="px-3 py-2.5 text-center">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {inTab.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="px-3 py-0 align-middle">
+                    <EmptyPanel
+                      row
+                      title={
+                        refunds.length === 0
+                          ? 'No refunds yet'
+                          : tab === 'pending'
+                            ? 'Nothing pending'
+                            : 'Nothing processed yet'
+                      }
+                    />
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {inTab.map((r) => (
+              )}
+              {inTab.map((r) => (
                   <tr key={r.id} className="border-b border-gray-100 hover:bg-gray-50">
                     <td className="px-3 py-2.5 font-semibold text-gray-900">{refundLabel(r.refundNumber)}</td>
                     <td className="px-3 py-2.5 text-gray-700">{orderLabel(r.orderNumber)}</td>
@@ -304,7 +303,6 @@ export default function Refunds() {
               </tbody>
             </table>
           </div>
-        )}
       </Panel>
 
       {modalOpen && (

@@ -10,7 +10,8 @@
 // uses (see lib/inventory-store.ts). The existing Stock Adjustment path is
 // untouched. This screen only reads/writes the shared store.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { registerExportProvider } from '@/lib/csv-export';
 import {
   ClipboardCheck,
   Plus,
@@ -20,7 +21,6 @@ import {
   ArrowUpRight,
   Scale,
   ShieldCheck,
-  History,
   Settings2,
   TrendingDown,
   TrendingUp,
@@ -29,6 +29,7 @@ import {
   Ban,
   Search,
   ChevronDown,
+  Eye,
 } from 'lucide-react';
 
 import {
@@ -139,57 +140,106 @@ export default function StockCountTab() {
   const [showSettings, setShowSettings] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [statusOpen, setStatusOpen] = useState(false);
+  const [locationFilter, setLocationFilter] = useState<string>('all');
+  const [locationOpen, setLocationOpen] = useState(false);
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    const onNew = () => setCreating(true);
+    const onThresholds = () => setShowSettings(true);
+    window.addEventListener('pos:new-count', onNew as EventListener);
+    window.addEventListener('pos:count-thresholds', onThresholds as EventListener);
+    return () => {
+      window.removeEventListener('pos:new-count', onNew as EventListener);
+      window.removeEventListener('pos:count-thresholds', onThresholds as EventListener);
+    };
+  }, []);
 
   const open = counts.find((c) => c.id === openId) ?? null;
 
-  const stats = useMemo(() => {
-    const pending = counts.filter((c) => c.status === 'Submitted').length;
-    const inProgress = counts.filter((c) => c.status === 'Draft' || c.status === 'In Progress').length;
-    // Net variance value across counts still awaiting approval.
-    let pendingVariance = 0;
-    for (const c of counts) {
-      if (c.status !== 'Submitted') continue;
-      pendingVariance += computeStockCountStats(c, settings).totalVarianceValue;
-    }
-    const approved = counts.filter((c) => c.status === 'Approved').length;
-    return { pending, inProgress, approved, pendingVariance: +pendingVariance.toFixed(2) };
-  }, [counts, settings]);
+  const locationOptions = useMemo(() => {
+    const set = new Set<string>(inventoryLocations());
+    for (const c of counts) if (c.locationId) set.add(c.locationId);
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [counts]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return counts.filter((c) => {
       if (statusFilter !== 'all' && c.status !== statusFilter) return false;
+      if (locationFilter !== 'all' && c.locationId !== locationFilter) return false;
       if (q) {
-        const hay = [c.countNumber, c.locationId, c.assignedTo, c.createdBy, c.notes].join(' ').toLowerCase();
+        const hay = [
+          c.countNumber,
+          c.locationId,
+          c.assignedTo,
+          c.createdBy,
+          c.notes,
+          ...c.lines.map((l) => l.itemName),
+        ]
+          .join(' ')
+          .toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [counts, statusFilter, search]);
+  }, [counts, statusFilter, locationFilter, search]);
+
+  const stats = useMemo(() => {
+    const pending = filtered.filter((c) => c.status === 'Submitted').length;
+    const inProgress = filtered.filter((c) => c.status === 'Draft' || c.status === 'In Progress').length;
+    let pendingVariance = 0;
+    for (const c of filtered) {
+      if (c.status !== 'Submitted') continue;
+      pendingVariance += computeStockCountStats(c, settings).totalVarianceValue;
+    }
+    const approved = filtered.filter((c) => c.status === 'Approved').length;
+    return { pending, inProgress, approved, pendingVariance: +pendingVariance.toFixed(2) };
+  }, [filtered, settings]);
+
+  useEffect(
+    () =>
+      registerExportProvider('stock-count', () => ({
+        filename: 'stock-counts',
+        headers: ['Count No', 'Scope', 'Location', 'Status', 'Lines', 'Net Variance', 'Assigned To', 'Created'],
+        rows: filtered.map((c) => {
+          const cs = computeStockCountStats(c, settings);
+          return [
+            c.countNumber,
+            c.scope,
+            c.locationId,
+            c.status,
+            cs.lineCount,
+            cs.totalVarianceValue,
+            c.assignedTo,
+            fmtDate(c.createdAt),
+          ];
+        }),
+      })),
+    [filtered, settings],
+  );
 
   return (
-    <div className="flex h-full flex-col gap-5">
+    <div className="flex h-full min-h-0 flex-col gap-5">
       {/* SUMMARY */}
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
-        <StatCard label="Awaiting Approval" value={String(stats.pending)} delta="" positive hint="Submitted counts" icon={ShieldCheck} />
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard label="Awaiting Approval" value={String(stats.pending)} delta="" positive={stats.pending === 0} hint="Submitted counts" icon={ShieldCheck} />
         <StatCard label="In Progress" value={String(stats.inProgress)} delta="" positive hint="Draft / counting" icon={ClipboardCheck} />
         <StatCard label="Approved" value={String(stats.approved)} delta="" positive hint="Posted to ledger" icon={Check} />
         <StatCard label="Pending Variance" value={money(stats.pendingVariance)} delta="" positive={stats.pendingVariance >= 0} hint="Net, submitted counts" icon={Scale} />
       </div>
 
-      {/* Toolbar — unified card matching the Stock Levels screen: flexing search
-          on the left, filter and primary actions on the right. */}
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+      {/* Toolbar — search first, then Status & Location filter dropdowns */}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
         <div className="relative min-w-[200px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search count no., location, staff..."
+            placeholder="Search count no., item, SKU, location or staff..."
             aria-label="Search stock counts"
-            className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+            className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-[13px] text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
         <Popover open={statusOpen} onOpenChange={setStatusOpen}>
@@ -197,13 +247,13 @@ export default function StockCountTab() {
             <button
               type="button"
               aria-label="Filter by status"
-              className="relative w-auto min-w-[9rem] rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-sm font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+              className="relative w-auto min-w-[9.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
             >
               {SC_STATUS_OPTIONS.find((o) => o.key === statusFilter)?.label ?? 'All Statuses'}
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
             </button>
           </PopoverTrigger>
-          <PopoverContent className="z-[120] w-44 overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg" align="start" side="bottom" sideOffset={4}>
+          <PopoverContent className="z-[120] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg" align="start" side="bottom" sideOffset={4}>
             {SC_STATUS_OPTIONS.map((o) => (
               <button
                 key={o.key}
@@ -216,97 +266,129 @@ export default function StockCountTab() {
             ))}
           </PopoverContent>
         </Popover>
-        <Button variant="secondary" onClick={() => setShowSettings(true)}>
-          <Settings2 className="h-4 w-4" />
-          Thresholds
-        </Button>
-        <Button onClick={() => setCreating(true)}>
-          <Plus className="h-4 w-4" />
-          New Count
-        </Button>
+        <Popover open={locationOpen} onOpenChange={setLocationOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Filter by location"
+              className="relative w-auto min-w-[9.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+            >
+              {locationFilter === 'all' ? 'All Locations' : locationFilter}
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg" align="end" side="bottom" sideOffset={4}>
+            <button
+              type="button"
+              onClick={() => { setLocationFilter('all'); setLocationOpen(false); }}
+              className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${locationFilter === 'all' ? 'font-semibold text-gray-900' : 'text-gray-700'}`}
+            >
+              All Locations
+            </button>
+            {locationOptions.map((loc) => (
+              <button
+                key={loc}
+                type="button"
+                onClick={() => { setLocationFilter(loc); setLocationOpen(false); }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${locationFilter === loc ? 'font-semibold text-gray-900' : 'text-gray-700'}`}
+              >
+                {loc}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
       </div>
 
       {/* LIST */}
-      {filtered.length === 0 ? (
-        <EmptyPanel
-          icon={ClipboardCheck}
-          title={counts.length === 0 ? 'No stock counts yet' : 'No counts match your filters'}
-          hint={
-            counts.length === 0
-              ? 'Start a physical count to compare counted stock against the system and post approved variances to the ledger.'
-              : 'Try clearing the search or status filter.'
-          }
-        />
-      ) : (
-        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden" style={{ minHeight: 'calc(100% + 2px)' }}>
-          <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-hidden">
-            {/* Fixed header — the vertical scrollbar below affects only the count rows */}
-            <table className="w-full table-fixed border-collapse text-sm" style={{ minWidth: SC_TABLE_MIN_WIDTH }}>
+      <Card className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg">
+        <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-hidden">
+          {/* Fixed header — the vertical scrollbar below affects only the count rows */}
+          <table data-erp-table="true" className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: SC_TABLE_MIN_WIDTH }}>
+            <StockCountColGroup />
+            <thead>
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[12px] font-normal text-white/90 shadow-sm">
+                <th className="px-3 py-3 text-[11px] font-normal">Count</th>
+                <th className="px-3 py-3 text-[11px] font-normal">Location</th>
+                <th className="px-3 py-3 text-[11px] font-normal">Status</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Lines</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Net Variance</th>
+                <th className="px-3 py-3 text-[11px] font-normal">Assigned</th>
+                <th className="px-3 py-3 text-[11px] font-normal">Created</th>
+                <th className="px-3 py-3 text-right text-[11px] font-normal">Actions</th>
+              </tr>
+            </thead>
+          </table>
+          {/* Scrollable body — vertical scrollbar starts here, below the header */}
+          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto" style={{ minWidth: SC_TABLE_MIN_WIDTH }}>
+            <table data-erp-table="true" className={`w-full table-fixed border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`} style={{ minWidth: SC_TABLE_MIN_WIDTH }}>
               <StockCountColGroup />
-              <thead>
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[13px] font-normal text-white/90 shadow-sm">
-                  <th className="text-[11px] font-normal px-3 py-3">Count</th>
-                  <th className="text-[11px] font-normal px-3 py-3">Location</th>
-                  <th className="text-[11px] font-normal px-3 py-3">Status</th>
-                  <th className="text-[11px] font-normal px-3 py-3 text-right">Lines</th>
-                  <th className="text-[11px] font-normal px-3 py-3 text-right">Net Variance</th>
-                  <th className="text-[11px] font-normal px-3 py-3">Assigned</th>
-                  <th className="text-[11px] font-normal px-3 py-3">Created</th>
-                  <th className="text-[11px] font-normal px-3 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-            </table>
-            {/* Scrollable body — vertical scrollbar starts here, below the header */}
-            <div className="inv-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto" style={{ minWidth: SC_TABLE_MIN_WIDTH }}>
-              <table className="w-full table-fixed border-collapse text-sm" style={{ minWidth: SC_TABLE_MIN_WIDTH }}>
-                <StockCountColGroup />
-                <tbody className="divide-y divide-gray-100">
-                  {filtered.map((c) => {
-                    const cs = computeStockCountStats(c, settings);
-                    return (
-                      <tr key={c.id} className="text-[13px] text-gray-700 transition-colors hover:bg-gray-50">
-                        <td className="text-[13px] font-normal px-3 py-2.5">
-                          <div className="font-mono text-[13px] font-normal text-gray-900">{c.countNumber}</div>
-                          <div className="text-[13px] capitalize text-gray-400">
-                            {c.scope} count{c.batchLevel ? ' · batch-level' : ''}
-                          </div>
-                        </td>
-                        <td className="text-[13px] font-normal px-3 py-2.5">
-                          <span className="inline-flex items-center gap-1 text-gray-600">
-                            <MapPin className="h-3.5 w-3.5 text-gray-400" />
-                            {c.locationId}
+              <tbody className="divide-y divide-gray-100">
+                {filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={SC_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title={counts.length === 0 ? 'No stock counts yet' : 'No counts match your filters'} />
+                    </td>
+                  </tr>
+                )}
+                {filtered.map((c) => {
+                  const cs = computeStockCountStats(c, settings);
+                  return (
+                    <tr key={c.id} className="group text-[12px] text-gray-700 transition-colors hover:bg-gray-50">
+                      <td className="px-3 py-3 font-normal">
+                        <div className="font-mono font-medium text-gray-900">{c.countNumber}</div>
+                        <div className="capitalize text-gray-400">
+                          {c.scope} count{c.batchLevel ? ' · batch-level' : ''}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 font-normal text-gray-700">
+                        {c.locationId}
+                      </td>
+                      <td className="px-3 py-3 font-normal">
+                        <span className={`inline-flex w-[86px] items-center justify-center rounded-sm px-2.5 py-1 text-[10.5px] font-medium ${STATUS_BADGE[c.status]}`}>
+                          {c.status}
+                        </span>
+                        {cs.significantCount > 0 && (c.status === 'Submitted' || c.status === 'In Progress') && (
+                          <span className="ml-1.5 font-semibold text-red-600" title="Significant variances present">
+                            {cs.significantCount}!
                           </span>
-                        </td>
-                        <td className="text-[13px] font-normal px-3 py-2.5">
-                          <Badge className={STATUS_BADGE[c.status]}>{c.status}</Badge>
-                          {cs.significantCount > 0 && (c.status === 'Submitted' || c.status === 'In Progress') && (
-                            <span className="ml-1 text-[13px] font-normal text-red-500" title="Significant variances present">
-                              {cs.significantCount}!
-                            </span>
-                          )}
-                        </td>
-                        <td className="text-[13px] font-normal px-3 py-2.5 text-right tabular-nums text-gray-500">{cs.lineCount}</td>
-                        <td
-                          className={`text-[13px] font-normal px-3 py-2.5 text-right tabular-nums ${ cs.totalVarianceValue < 0 ? 'text-red-600' : cs.totalVarianceValue > 0 ? 'text-emerald-600' : 'text-gray-400' }`}
-                        >
-                          {cs.totalVarianceValue === 0 ? '—' : `${cs.totalVarianceValue > 0 ? '+' : ''}${money(cs.totalVarianceValue)}`}
-                        </td>
-                        <td className="text-[13px] font-normal px-3 py-2.5 text-gray-600">{c.assignedTo}</td>
-                        <td className="text-[13px] font-normal whitespace-nowrap px-3 py-2.5 text-gray-500">{fmtDate(c.createdAt)}</td>
-                        <td className="text-[13px] font-normal px-3 py-2.5 text-right">
-                          <Button variant="secondary" onClick={() => setOpenId(c.id)}>
-                            Open
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-right font-normal tabular-nums text-gray-600">{cs.lineCount}</td>
+                      <td
+                        className={`px-3 py-3 text-right font-normal tabular-nums ${
+                          cs.totalVarianceValue < 0
+                            ? 'text-red-600'
+                            : cs.totalVarianceValue > 0
+                              ? 'text-emerald-600'
+                              : 'text-gray-400'
+                        }`}
+                      >
+                        {cs.totalVarianceValue === 0 ? '—' : `${cs.totalVarianceValue > 0 ? '+' : ''}${money(cs.totalVarianceValue)}`}
+                      </td>
+                      <td className="px-3 py-3 font-normal text-gray-700">{c.assignedTo}</td>
+                      <td className="whitespace-nowrap px-3 py-3 font-normal tabular-nums text-gray-500">{fmtDate(c.createdAt)}</td>
+                      <td className="px-3 py-3 text-right font-normal">
+                        <span className="inline-flex items-center justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setOpenId(c.id)}
+                            title={`Open ${c.countNumber}`}
+                            aria-label={`Open ${c.countNumber}`}
+                            className="rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src="/link.png" alt="" aria-hidden="true" className="h-4 w-4 object-contain" />
+                          </button>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        </Card>
-      )}
+        </div>
+      </Card>
 
       {creating && (
         <NewCountModal
@@ -335,6 +417,7 @@ function NewCountModal({ onClose, onCreated }: { onClose: () => void; onCreated:
   const categories = useMemo(() => Array.from(new Set(items.map((i) => i.category))).sort(), [items]);
 
   const [locationId, setLocationId] = useState<string>(ALL_LOCATIONS);
+  const [locationOpen, setLocationOpen] = useState(false);
   const [scope, setScope] = useState<StockCountScope>('full');
   const [pickedCategories, setPickedCategories] = useState<string[]>([]);
   const [pickedItems, setPickedItems] = useState<number[]>([]);
@@ -407,18 +490,43 @@ function NewCountModal({ onClose, onCreated }: { onClose: () => void; onCreated:
         </>
       }
     >
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-4">
         {/* Location */}
         <div>
           <FieldLabel>Location</FieldLabel>
-          <Select value={locationId} onChange={(e) => setLocationId(e.target.value)}>
-            <option value={ALL_LOCATIONS}>{ALL_LOCATIONS}</option>
-            {locations.map((l) => (
-              <option key={l} value={l}>
-                {l}
-              </option>
-            ))}
-          </Select>
+          <Popover open={locationOpen} onOpenChange={setLocationOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="relative w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-[12px] font-normal text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+              >
+                {locationId}
+                <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              className="inv-no-scrollbar z-[140] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+              align="start"
+              side="bottom"
+              sideOffset={4}
+            >
+              {[ALL_LOCATIONS, ...locations].map((l) => (
+                <button
+                  key={l}
+                  type="button"
+                  onClick={() => {
+                    setLocationId(l);
+                    setLocationOpen(false);
+                  }}
+                  className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-[12px] transition-colors hover:bg-gray-100 ${
+                    locationId === l ? 'font-semibold text-gray-900' : 'font-normal text-gray-700'
+                  }`}
+                >
+                  {l}
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
         </div>
 
         {/* Scope */}
@@ -434,12 +542,12 @@ function NewCountModal({ onClose, onCreated }: { onClose: () => void; onCreated:
                 key={o.key}
                 type="button"
                 onClick={() => setScope(o.key)}
-                className={`rounded-xl border px-3 py-2.5 text-left transition-all duration-150 ${
-                  scope === o.key ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                className={`rounded-lg border px-3 py-2.5 text-left transition-all duration-150 ${
+                  scope === o.key ? 'border-black bg-black text-white' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
                 }`}
               >
-                <div className="text-[13px] font-normal">{o.label}</div>
-                <div className={`text-[13px] ${scope === o.key ? 'text-gray-300' : 'text-gray-400'}`}>{o.hint}</div>
+                <div className="text-[12px] font-normal">{o.label}</div>
+                <div className={`text-[11px] ${scope === o.key ? 'text-gray-300' : 'text-gray-400'}`}>{o.hint}</div>
               </button>
             ))}
           </div>
@@ -456,8 +564,8 @@ function NewCountModal({ onClose, onCreated }: { onClose: () => void; onCreated:
                     key={c}
                     type="button"
                     onClick={() => toggleCat(c)}
-                    className={`rounded-full border px-3 py-1.5 text-[13px] font-normal transition-colors ${
-                      on ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+                    className={`rounded-lg border px-3 py-1.5 text-[12px] font-normal transition-colors ${
+                      on ? 'border-black bg-black text-white' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
                     }`}
                   >
                     {c}
@@ -471,20 +579,20 @@ function NewCountModal({ onClose, onCreated }: { onClose: () => void; onCreated:
         {scope === 'items' && (
           <div>
             <FieldLabel>Items {pickedItems.length > 0 ? `(${pickedItems.length} selected)` : ''}</FieldLabel>
-            <div className="max-h-52 overflow-y-auto rounded-xl border border-gray-200">
+            <div className="inv-no-scrollbar max-h-52 overflow-y-auto rounded-lg border border-gray-200">
               {locationItems.map((i) => {
                 const on = pickedItems.includes(i.id);
                 return (
                   <label
                     key={i.id}
-                    className="flex cursor-pointer items-center justify-between gap-3 border-b border-gray-100 px-3 py-2 text-[13px] last:border-0 hover:bg-gray-50"
+                    className="flex cursor-pointer items-center justify-between gap-3 border-b border-gray-100 px-3 py-2 text-[12px] last:border-0 hover:bg-gray-50"
                   >
                     <span className="flex items-center gap-2">
-                      <input type="checkbox" checked={on} onChange={() => toggleItem(i.id)} className="h-4 w-4 accent-gray-900" />
+                      <input type="checkbox" checked={on} onChange={() => toggleItem(i.id)} className="h-4 w-4 accent-black" />
                       <span className="font-normal text-gray-800">{i.name}</span>
-                      <span className="text-[13px] text-gray-400">{i.category}</span>
+                      <span className="text-[11px] text-gray-400">{i.category}</span>
                     </span>
-                    <span className="tabular-nums text-[13px] text-gray-500">
+                    <span className="tabular-nums text-[12px] text-gray-500">
                       {i.currentStock} {i.unit}
                     </span>
                   </label>
@@ -495,13 +603,13 @@ function NewCountModal({ onClose, onCreated }: { onClose: () => void; onCreated:
         )}
 
         {/* Batch-level */}
-        <div className="flex items-center justify-between rounded-xl border border-gray-200 px-3 py-2.5">
+        <div className="flex items-center justify-between rounded-lg border border-gray-200 px-3 py-2.5">
           <div>
-            <div className="flex items-center gap-1.5 text-[13px] font-normal text-gray-800">
+            <div className="flex items-center gap-1.5 text-[12px] font-normal text-gray-800">
               <Layers className="h-4 w-4 text-gray-400" />
               Batch-level count
             </div>
-            <div className="text-[13px] text-gray-400">Count each open lot separately instead of one line per item</div>
+            <div className="text-[11px] text-gray-400">Count each open lot separately instead of one line per item</div>
           </div>
           <Toggle checked={batchLevel} onChange={setBatchLevel} label="Batch-level count" />
         </div>
@@ -685,7 +793,7 @@ function CountDetail({ count, onClose }: { count: StockCount; onClose: () => voi
             ))}
           </div>
 
-          <div className="inv-scroll min-h-0 flex-1 overflow-y-auto px-6 py-4">
+          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto px-6 py-4">
             {tab === 'lines' && (
               <LinesTable
                 lines={effLines}
@@ -763,12 +871,9 @@ function LinesTable({
   onField: (key: string, field: 'countedQty' | 'reason' | 'notes', value: string) => void;
   lineKeyOf: (l: Pick<StockCountLine, 'itemId' | 'batchId'>) => string;
 }) {
-  if (lines.length === 0) {
-    return <EmptyPanel icon={ClipboardCheck} title="No lines in this count" />;
-  }
   return (
     <div className="inv-no-scrollbar overflow-x-auto">
-      <table className="w-full min-w-[860px] border-collapse text-left">
+      <table data-erp-table="true" className="w-full min-w-[860px] border-collapse text-left">
         <thead>
           <tr className="bg-gray-900 text-[13px] text-gray-300">
             <th className="text-[11px] px-3 py-2.5 font-normal">Item</th>
@@ -782,6 +887,13 @@ function LinesTable({
           </tr>
         </thead>
         <tbody className="divide-y divide-gray-100">
+          {lines.length === 0 && (
+            <tr>
+              <td colSpan={8} className="px-3 py-0 align-middle">
+                <EmptyPanel row title="No lines in this count" />
+              </td>
+            </tr>
+          )}
           {lines.map((l) => {
             const key = lineKeyOf(l);
             const vq = lineVarianceQty(l);
@@ -881,42 +993,45 @@ function VarianceReport({ stats }: { stats: ReturnType<typeof computeStockCountS
 
       <Card className="overflow-hidden">
         <div className="border-b border-gray-100 px-4 py-3 text-[13px] font-normal text-gray-900">Top Variance Items</div>
-        {stats.topVariances.length === 0 ? (
-          <EmptyPanel icon={Scale} title="No variances" hint="Counted quantities match the system exactly." tone="emerald" />
-        ) : (
-          <table className="w-full border-collapse text-left">
-            <thead>
-              <tr className="text-[13px] text-gray-400">
-                <th className="text-[11px] px-4 py-2 font-normal">Item</th>
-                <th className="text-[11px] px-4 py-2 text-right font-normal">Variance</th>
-                <th className="text-[11px] px-4 py-2 text-right font-normal">Value</th>
+        <table data-erp-table="true" className="w-full border-collapse text-left">
+          <thead>
+            <tr className="text-[13px] text-gray-400">
+              <th className="text-[11px] px-4 py-2 font-normal">Item</th>
+              <th className="text-[11px] px-4 py-2 text-right font-normal">Variance</th>
+              <th className="text-[11px] px-4 py-2 text-right font-normal">Value</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {stats.topVariances.length === 0 && (
+              <tr>
+                <td colSpan={3} className="px-3 py-0 align-middle">
+                  <EmptyPanel row title="No variances" />
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {stats.topVariances.map((l) => {
-                const vq = lineVarianceQty(l);
-                const vv = lineVarianceValue(l);
-                return (
-                  <tr key={`${l.itemId}:${l.batchId ?? 'x'}`} className="text-[13px]">
-                    <td className="text-[13px] font-normal px-4 py-2">
-                      <span className="font-normal text-gray-900">{l.itemName}</span>
-                      {l.batchNo && <span className="ml-2 font-mono text-[13px] text-gray-400">{l.batchNo}</span>}
-                    </td>
-                    <td className={`text-[13px] font-normal px-4 py-2 text-right tabular-nums ${vq < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
-                      <span className="inline-flex items-center gap-1">
-                        {vq < 0 ? <TrendingDown className="h-3.5 w-3.5" /> : <TrendingUp className="h-3.5 w-3.5" />}
-                        {signed(vq)} {l.unit}
-                      </span>
-                    </td>
-                    <td className={`text-[13px] font-normal px-4 py-2 text-right tabular-nums ${vv < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
-                      {moneyExact(Math.abs(vv))}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
+            )}
+            {stats.topVariances.map((l) => {
+              const vq = lineVarianceQty(l);
+              const vv = lineVarianceValue(l);
+              return (
+                <tr key={`${l.itemId}:${l.batchId ?? 'x'}`} className="text-[13px]">
+                  <td className="text-[13px] font-normal px-4 py-2">
+                    <span className="font-normal text-gray-900">{l.itemName}</span>
+                    {l.batchNo && <span className="ml-2 font-mono text-[13px] text-gray-400">{l.batchNo}</span>}
+                  </td>
+                  <td className={`text-[13px] font-normal px-4 py-2 text-right tabular-nums ${vq < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                    <span className="inline-flex items-center gap-1">
+                      {vq < 0 ? <TrendingDown className="h-3.5 w-3.5" /> : <TrendingUp className="h-3.5 w-3.5" />}
+                      {signed(vq)} {l.unit}
+                    </span>
+                  </td>
+                  <td className={`text-[13px] font-normal px-4 py-2 text-right tabular-nums ${vv < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                    {moneyExact(Math.abs(vv))}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </Card>
     </div>
   );
@@ -925,18 +1040,9 @@ function VarianceReport({ stats }: { stats: ReturnType<typeof computeStockCountS
 /* ------------------------------ Audit history ----------------------------- */
 
 function AuditHistory({ rows }: { rows: ReturnType<typeof useTransactions> }) {
-  if (rows.length === 0) {
-    return (
-      <EmptyPanel
-        icon={History}
-        title="No ledger entries yet"
-        hint="Approving this count posts one STOCK_COUNT_VARIANCE transaction per non-zero line here."
-      />
-    );
-  }
   return (
     <div className="inv-no-scrollbar overflow-x-auto">
-      <table className="w-full min-w-[720px] border-collapse text-left">
+      <table data-erp-table="true" className="w-full min-w-[720px] border-collapse text-left">
         <thead>
           <tr className="bg-gray-900 text-[13px] text-gray-300">
             <th className="text-[11px] px-3 py-2.5 font-normal">Item</th>
@@ -948,6 +1054,13 @@ function AuditHistory({ rows }: { rows: ReturnType<typeof useTransactions> }) {
           </tr>
         </thead>
         <tbody className="divide-y divide-gray-100">
+          {rows.length === 0 && (
+            <tr>
+              <td colSpan={6} className="px-3 py-0 align-middle">
+                <EmptyPanel row title="No ledger entries yet" />
+              </td>
+            </tr>
+          )}
           {rows.map((t) => (
             <tr key={t.id} className="text-[13px] text-gray-700">
               <td className="text-[13px] font-normal px-3 py-2 text-gray-900">{t.itemName}</td>
@@ -1000,11 +1113,6 @@ function ThresholdSettings({ onClose }: { onClose: () => void }) {
       }
     >
       <div className="flex flex-col gap-4">
-        <p className="text-sm text-gray-500 text-pretty">
-          A count line is flagged as <span className="font-semibold text-gray-700">significant</span> when its variance
-          crosses either threshold. Approval always requires manager authorization; these thresholds highlight the lines
-          that need the closest review.
-        </p>
         <div>
           <FieldLabel>Variance Value Threshold (Rs)</FieldLabel>
           <Input type="number" min={0} value={value} onChange={(e) => setValue(e.target.value)} />

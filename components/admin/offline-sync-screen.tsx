@@ -1,39 +1,21 @@
 'use client';
 
-/**
- * Admin → Storage audit (nav label "Sync Status").
- *
- * This app has no backend: zero BroadcastChannel, no service worker, no queue or
- * resend machinery, and the only fetch() in the whole codebase is the alert buzzer's
- * audio clip. There is nothing to sync with, so this screen is what the honest
- * version of "sync status" is — a LOCAL STORAGE AUDIT: what this device holds, how
- * big it is against the browser's ~5 MB allowance, which keys the Backup manifest
- * knows about, and which stores other open tabs will NOT see change.
- *
- * Deliberately absent, because nothing records it: per-key write clocks (the
- * persistence envelope is {v, data} with no saved-at field — lib/staff-storage.ts —
- * so a last-write time is unknowable) — no queueing, no progress bars, no server
- * state. Every number here is arithmetic over
- * lib/storage-audit.ts, measured from localStorage inside a client-only effect.
- */
+/** Local storage and backup audit. Cloud persistence has been disconnected. */
 
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Database,
-  HardDriveDownload,
   RefreshCw,
-  Save,
-  ServerCrash,
   ShieldAlert,
   ShieldCheck,
   TriangleAlert,
 } from 'lucide-react';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   BTN_GHOST,
   EmptyState,
   Meter,
-  Metric,
   Panel,
   Scroll,
   StatusChip,
@@ -57,7 +39,6 @@ import { localStorageStore, QUOTA_ESTIMATE_BYTES } from '@/lib/backup-store';
 import { rpoStatus, scanHealth, type Finding, type HealthStatus } from '@/lib/backup-core';
 import { cn } from '@/lib/utils';
 
-/** Built at runtime: this repo's write path mangles literal storage-key strings. */
 const RECORDS_KEY = ['pos', 'backup', 'records'].join('-');
 const POLICY_KEY = ['pos', 'backup', 'policy'].join('-');
 
@@ -80,11 +61,11 @@ const RPO_META: Record<HealthStatus, { label: string; tone: 'good' | 'warn' | 'b
 const fmtTs = (ms: number) => new Date(ms).toLocaleString(undefined, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 interface BackupReading {
-  /** Whether the device has a backup-history key at all. */
+  
   hasHistoryKey: boolean;
   rows: number;
   lastVerifiedAt: number | null;
-  /** True when rpoStatus could actually judge: a target is on file, or none exists at all. */
+  
   verdictKnown: boolean;
   status: HealthStatus;
   lostMinutes: number;
@@ -92,12 +73,6 @@ interface BackupReading {
   reason: string;
 }
 
-/**
- * Backup recency from what this device actually stores. `pos-backup-records` is the
- * history key the manifest reserves for the Backup tab; if the tab has never run on
- * this device the key simply is not there, and the honest reading is "unprotected,
- * no verified backup exists" — which is exactly what rpoStatus reports for null.
- */
 function readBackupRecency(entries: KeyAudit[], now: number): BackupReading {
   const history = entries.find((e) => e.key === RECORDS_KEY);
   const policy = entries.find((e) => e.key === POLICY_KEY);
@@ -143,7 +118,7 @@ function readBackupRecency(entries: KeyAudit[], now: number): BackupReading {
   };
 }
 
-const columns: TableColumn[] = [
+const auditColumns: TableColumn[] = [
   { label: 'Store', width: 300 },
   { label: 'Size', width: 96, align: 'right' },
   { label: 'Records', width: 92, align: 'right' },
@@ -152,7 +127,7 @@ const columns: TableColumn[] = [
 ];
 
 export default function OfflineSyncScreen() {
-  /** Null until the first client-side read — the app is SSR'd and this must not run there. */
+  
   const [entries, setEntries] = useState<KeyAudit[] | null>(null);
   const [scannedAt, setScannedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -170,10 +145,7 @@ export default function OfflineSyncScreen() {
     }
   };
 
-  useEffect(() => {
-    measure();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  useEffect(() => { measure(); }, []);
 
   const fp = useMemo(() => (entries ? footprint(entries) : null), [entries]);
   const filled = useMemo(() => (entries ? filledRegisteredKeys(entries) : []), [entries]);
@@ -197,63 +169,22 @@ export default function OfflineSyncScreen() {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric
-          label="Keys on device"
-          value={fp ? fp.entries : '—'}
-          hint={fp ? `${filled.length} registered in the Backup manifest · ${unregistered.length} unknown to it` : 'Counting this browser’s storage'}
-          icon={Database}
-        />
-        <Metric
-          label="Space used"
-          value={fp ? formatBytes(fp.bytes) : '—'}
-          hint={fp ? `${quotaPct}% of the ~${formatBytes(QUOTA_ESTIMATE_BYTES)} per-origin allowance` : 'Measured with the same UTF-16 maths as the Backup gauge'}
-          icon={Save}
-          tone={quotaPct > 95 ? 'bad' : quotaPct > 80 ? 'warn' : 'neutral'}
-        />
-        <Metric
-          label="Records stored"
-          value={fp ? fp.rows : '—'}
-          hint="Rows across every readable list; a settings document counts once"
-          icon={HardDriveDownload}
-        />
-        <Metric
-          label="Backup state"
-          value={backup ? (backup.verdictKnown ? RPO_META[backup.status].label : 'Verified · no target') : '—'}
-          hint={backup
-            ? backup.lastVerifiedAt
-              ? `Last verified ${fmtTs(backup.lastVerifiedAt)}`
-              : 'No verified backup exists on this device'
-            : 'Reading the backup history key'}
-          icon={ServerCrash}
-          tone={backup ? (backup.lastVerifiedAt && !backup.verdictKnown ? 'warn' : backup.status === 'protected' ? 'good' : backup.status === 'at-risk' ? 'warn' : 'bad') : 'neutral'}
-        />
+      <div className="rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+        Cloud database disconnected. ERP records are stored on this device. Use Backup to protect your data.
       </div>
-
-      <div className="flex shrink-0 items-start gap-2.5 rounded-xl border border-border bg-muted/40 px-4 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
-        <ServerCrash className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-        <p>
-          <strong className="text-foreground">There is no server to sync with.</strong>{' '}
-          This is a local storage audit, not a sync status: everything the business owns lives in this browser’s
-          localStorage, on this device, and a second machine holds its own copy. What follows measures the bytes, the
-          records, the manifest coverage, and the backup state — all computed, nothing reported from elsewhere.
+      <Toolbar>
+        <button type="button" onClick={measure} className={BTN_GHOST}>
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Refresh storage
+        </button>
+        <p className="text-[11px] text-muted-foreground">
+          {scannedAt ? `Storage measured ${fmtTs(scannedAt)}` : 'Storage not measured yet'}
         </p>
-      </div>
-
+        <p className="ml-auto text-[11px] text-muted-foreground">
+          {entries ? `${emptyRegistered} registered keys holding no records` : '-'}
+        </p>
+      </Toolbar>
       <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="flex min-h-0 flex-col gap-3">
-          <Toolbar>
-            <button type="button" onClick={measure} className={BTN_GHOST}>
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Re-measure this device
-            </button>
-            <p className="text-[11px] text-muted-foreground">
-              {scannedAt ? `Measured ${fmtTs(scannedAt)} · localStorage carries no per-key write clock, so the audit re-reads on demand` : 'Not measured yet'}
-            </p>
-            <p className="ml-auto text-[11px] text-muted-foreground">
-              {entries ? `${emptyRegistered} registered key${emptyRegistered === 1 ? '' : 's'} opened but holding no records` : '—'}
-            </p>
-          </Toolbar>
-
           <Panel
             title="Registered stores · biggest first"
             subtitle="The manifest keys that hold something on this device. Sizes match the Backup screen’s capacity gauge exactly."
@@ -270,14 +201,15 @@ export default function OfflineSyncScreen() {
                 }
                 action={error ? <button type="button" onClick={measure} className={BTN_GHOST}>Try again</button> : undefined}
               />
-            ) : filled.length === 0 ? (
-              <EmptyState
-                icon={Database}
-                title="No store has written anything yet"
-                description="This device holds no records the Backup manifest recognises. That is what a brand-new till looks like before the first order, shift, or saved setting — not a sync failure."
-              />
             ) : (
-              <Table columns={columns} caption="Registered localStorage keys on this device, largest first" ariaLabel="Registered storage keys">
+              <Table columns={auditColumns} caption="Registered localStorage keys on this device, largest first" ariaLabel="Registered storage keys" empty={filled.length === 0}>
+                {filled.length === 0 && (
+                  <tr>
+                    <td colSpan={auditColumns.length} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No store has written anything yet" />
+                    </td>
+                  </tr>
+                )}
                 {filled.map((a) => (
                   <tr key={a.key} className={TABLE_ROW}>
                     <td className={TABLE_CELL}>
@@ -286,7 +218,9 @@ export default function OfflineSyncScreen() {
                     </td>
                     <td className={cn(TABLE_CELL, 'text-right tabular-nums')}>{formatBytes(a.bytes)}</td>
                     <td className={cn(TABLE_CELL, 'text-right tabular-nums')}>{a.rows}</td>
-                    <td className={cn(TABLE_CELL, 'text-muted-foreground')}>{SHAPE_LABEL[a.shape]}</td>
+                    <td className={TABLE_CELL}>
+                      <span className="block max-w-[150px] truncate text-muted-foreground" title={SHAPE_LABEL[a.shape]}>{SHAPE_LABEL[a.shape]}</span>
+                    </td>
                     <td className={TABLE_CELL}>
                       <span className="flex flex-wrap gap-1">
                         {a.sensitive && <StatusChip tone="warn" label="Credentials inside" />}
@@ -410,8 +344,9 @@ export default function OfflineSyncScreen() {
           </Panel>
 
           <p className="px-1 pb-1 text-[10.5px] leading-relaxed text-muted-foreground">
-            What this screen cannot know, by design: when any key was last written. The persistence envelope stores
+            What this screen cannot know, by design: when any local key was last written. The persistence envelope stores
             version and data only — no timestamp — so the audit re-measures on demand instead of inventing clocks.
+
           </p>
         </Scroll>
       </div>
@@ -458,7 +393,6 @@ function FindingRow({
   );
 }
 
-/** footprint()'s total, recomputed here because scanHealth takes bytes, not entries. */
 function entryBytesTotal(entries: KeyAudit[]): number {
   return entries.reduce((sum, e) => sum + e.bytes, 0);
 }

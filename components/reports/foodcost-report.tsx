@@ -48,6 +48,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   AXIS_LINE,
   AXIS_TICK,
@@ -82,15 +83,6 @@ function dayLabel(iso: string): string {
 const money = (n: number) => (n ? currency(n) : <span className="text-gray-300">—</span>);
 
 export default function FoodCostReport({ period = '7d' }: { period?: PeriodId }) {
-  const [range, setRange] = useState<PeriodId>(period);
-  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
-  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
-  const daySet = useMemo(() => new Set(days), [days]);
-  const prevDays = useMemo(() => {
-    const span = days.length;
-    return windowDays(opt.startOffset + span, opt.endOffset + span);
-  }, [days.length, opt.startOffset, opt.endOffset]);
-
   const orders = usePosOrders();
   const products = usePosCatalogProducts();
   const recipes = useRecipes();
@@ -100,11 +92,33 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
   const wastageLogs = useWastage();
 
   const live = useMemo(() => orders.filter((o) => o.status !== 'CANCELLED'), [orders]);
+
+  const [range, setRange] = useState<PeriodId>(period);
+
+  const opt = PERIODS.find((p) => p.id === range) ?? PERIODS[0];
+  const days = useMemo(() => windowDays(opt.startOffset, opt.endOffset), [opt]);
+  const daySet = useMemo(() => new Set(days), [days]);
+  const prevDays = useMemo(() => {
+    const span = days.length;
+    return windowDays(opt.startOffset + span, opt.endOffset + span);
+  }, [days.length, opt.startOffset, opt.endOffset]);
+
   const windowOrders = useMemo(() => live.filter((o) => daySet.has(businessDateOf(o.createdAt))), [live, daySet]);
   const prevWindowOrders = useMemo(() => {
     const prevSet = new Set(prevDays);
     return live.filter((o) => prevSet.has(businessDateOf(o.createdAt)));
   }, [live, prevDays]);
+
+  /* ---- the ledger: what stock actually moved, at booked cost ---- */
+
+  const movement = useMemo(() => movementRows(transactions, days), [transactions, days]);
+  const prevMovement = useMemo(() => movementRows(transactions, prevDays), [transactions, prevDays]);
+
+  // The window is empty when no sold line and no ledger movement is booked in
+  // it — the page then says so instead of printing a zero ratio.
+  const empty =
+    !windowOrders.some((o) => (o.items ?? []).some((l) => normLineName(l.name))) &&
+    movement.every((m) => m.consumed === 0 && m.received === 0);
 
   const purchasableNames = useMemo(
     () => new Set(items.filter((i) => i.itemType === 'Purchasable').map((i) => normLineName(i.name))),
@@ -135,8 +149,6 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
 
   /* ---- the ledger: what stock actually moved, at booked cost ---- */
 
-  const movement = useMemo(() => movementRows(transactions, days), [transactions, days]);
-  const prevMovement = useMemo(() => movementRows(transactions, prevDays), [transactions, prevDays]);
   const bookedDraw = useMemo(() => movement.reduce((s, m) => s + m.consumed, 0), [movement]);
   const prevDraw = useMemo(() => prevMovement.reduce((s, m) => s + m.consumed, 0), [prevMovement]);
   const received = useMemo(() => movement.reduce((s, m) => s + m.received, 0), [movement]);
@@ -187,28 +199,28 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
       delta: drawChange.delta,
       // A bigger draw than last window is spending, not winning.
       positive: drawChange.pct === null || drawChange.pct <= 0,
-      hint: 'FIFO cost the ledger booked at sale time',
+      hint: 'FIFO cost booked at sale time',
     },
     {
       label: 'Mapped sales',
       value: currency(splitWithCost.mappedRevenue),
       delta: `${mappedShare}% of item revenue`,
       positive: true,
-      hint: `${splitWithCost.mappedLines} line${splitWithCost.mappedLines === 1 ? '' : 's'} that book a stock draw`,
+      hint: `${splitWithCost.mappedLines} line${splitWithCost.mappedLines === 1 ? '' : 's'} booking a stock draw`,
     },
     {
       label: 'Food cost %',
       value: pctText ?? '—',
       delta: pctText ? `draw ÷ mapped sales` : 'no mapped sales',
       positive: splitWithCost.pct !== null && splitWithCost.pct <= 35,
-      hint: pctText ? `${currency(bookedDraw)} drawn against ${currency(splitWithCost.mappedRevenue)}` : 'the ratio needs mapped revenue in the window',
+      hint: pctText ? `${currency(bookedDraw)} drawn against ${currency(splitWithCost.mappedRevenue)}` : 'needs mapped revenue in window',
     },
     {
       label: 'Unmapped sales',
       value: currency(splitWithCost.unmappedRevenue),
       delta: `${unmappedShare}% of item revenue`,
       positive: unmappedShare === 0,
-      hint: 'No draw is ever booked for these — their cost stays out of the ratio',
+      hint: 'No draw booked — cost stays out',
     },
     {
       label: 'Goods received',
@@ -222,7 +234,7 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
       value: waste.cost ? currency(waste.cost) : '—',
       delta: wasteChange.delta,
       positive: wasteChange.pct === null || wasteChange.pct <= 0,
-      hint: `${waste.entries} entries${waste.comped ? ` · ${currency(waste.comped)} comps kept separate` : ''}`,
+      hint: `${waste.entries} entries${waste.comped ? ` · ${currency(waste.comped)} comps apart` : ''}`,
     },
   ];
 
@@ -238,7 +250,7 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
   return (
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {kpis.map((c) => (
             <StatCard key={c.label} {...c} />
           ))}
@@ -251,35 +263,48 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
         onPeriodChange={setRange}
       />
 
+      {empty ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
+          <p className="text-sm font-semibold text-gray-900">No data yet</p>
+          <p className="max-w-md text-xs leading-relaxed text-gray-500">
+            Once dishes are sold or stock moves in this window, the food-cost picture appears here.
+          </p>
+        </div>
+      ) : (
+        <>
       <Panel
         title="What the ratio covers"
         subtitle={`${opt.label} · every sold line, bucketed by whether the till books a stock draw for it`}
       >
-        {nothingSold ? (
-          <p className="py-10 text-center text-sm text-gray-400">Nothing was sold in this window, so there is no food cost to report.</p>
-        ) : (
-          <div className="min-h-0 overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
-            <table className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: SPLIT_MIN_W }}>
-              <colgroup>
-                <col style={{ width: DISH_COL_W }} />
-                <col style={{ width: UNITS_COL_W }} />
-                <col style={{ width: UNITS_COL_W }} />
-                <col style={{ width: MONEY_COL_W }} />
-                <col style={{ width: 120 }} />
-                <col style={{ width: DRAW_COL_W }} />
-              </colgroup>
-              <thead className="sticky top-0 z-10">
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                  <th className="px-3 py-3 text-left font-normal">Coverage</th>
-                  <th className="px-3 py-3 text-center font-normal">Lines</th>
-                  <th className="px-3 py-3 text-center font-normal">Units</th>
-                  <th className="px-3 py-3 text-right font-normal">Revenue</th>
-                  <th className="px-3 py-3 text-right font-normal">Share</th>
-                  <th className="px-3 py-3 text-left font-normal">Cost visible here?</th>
+        <div className="min-h-0 overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
+          <table data-erp-table="true" className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: SPLIT_MIN_W }}>
+            <colgroup>
+              <col style={{ width: DISH_COL_W }} />
+              <col style={{ width: UNITS_COL_W }} />
+              <col style={{ width: UNITS_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+              <col style={{ width: 120 }} />
+              <col style={{ width: DRAW_COL_W }} />
+            </colgroup>
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="px-3 py-3 text-left font-normal">Coverage</th>
+                <th className="px-3 py-3 text-center font-normal">Lines</th>
+                <th className="px-3 py-3 text-center font-normal">Units</th>
+                <th className="px-3 py-3 text-right font-normal">Revenue</th>
+                <th className="px-3 py-3 text-right font-normal">Share</th>
+                <th className="px-3 py-3 text-left font-normal">Cost visible here?</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {nothingSold ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="Nothing was sold in this window, so there is no food cost to report" />
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {splitRows.map((r) => (
+              ) : (
+                splitRows.map((r) => (
                   <tr key={r.key} className="group transition-colors hover:bg-gray-100">
                     <td className="px-3 py-3 text-left">
                       <div className="font-medium text-gray-900">{r.label}</div>
@@ -301,27 +326,27 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
                       )}
                     </td>
                   </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t-2 border-gray-300 bg-gray-50">
-                  <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">Total item revenue</td>
-                  <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">
-                    {splitWithCost.mappedLines + splitWithCost.dealLines + splitWithCost.unmappedLines}
-                  </td>
-                  <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">
-                    {splitWithCost.mappedUnits + splitWithCost.dealUnits + splitWithCost.unmappedUnits}
-                  </td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(splitWithCost.totalRevenue)}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-600">100%</td>
-                  <td className="px-3 py-3 text-left text-[11px] text-gray-500">
-                    Booked draw {currency(bookedDraw)} = {pctText ?? '—'} of mapped
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        )}
+                ))
+              )}
+            </tbody>
+            <tfoot>
+              <tr className="border-t-2 border-gray-300 bg-gray-50">
+                <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">Total item revenue</td>
+                <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">
+                  {splitWithCost.mappedLines + splitWithCost.dealLines + splitWithCost.unmappedLines}
+                </td>
+                <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">
+                  {splitWithCost.mappedUnits + splitWithCost.dealUnits + splitWithCost.unmappedUnits}
+                </td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(splitWithCost.totalRevenue)}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-600">100%</td>
+                <td className="px-3 py-3 text-left text-[11px] text-gray-500">
+                  Booked draw {currency(bookedDraw)} = {pctText ?? '—'} of mapped
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
         <p className="mt-3 text-[11px] leading-4 text-gray-400">
           A sale books a stock draw only when its line resolves the way <span className="font-mono">applySaleDeduction</span> resolves it —
           an active recipe for the name (at its variant) or a same-named Purchasable stock item. Lines above that match nothing leave no
@@ -361,33 +386,37 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
         title="Dishes sold"
         subtitle="Same rollup as Catalog ▸ Menu and the Items tab · plate cost is what the dish would cost now, the draw KPI is what was booked then"
       >
-        {soldRows.length === 0 ? (
-          <p className="py-10 text-center text-sm text-gray-400">No dishes were sold in this window.</p>
-        ) : (
-          <div className="min-h-0 max-h-[520px] overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
-            <table className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: 980 }}>
-              <colgroup>
-                <col style={{ width: DISH_COL_W }} />
-                <col style={{ width: CAT_COL_W }} />
-                <col style={{ width: UNITS_COL_W }} />
-                <col style={{ width: MONEY_COL_W }} />
-                <col style={{ width: MONEY_COL_W }} />
-                <col style={{ width: BASIS_COL_W }} />
-                <col style={{ width: DRAW_COL_W }} />
-              </colgroup>
-              <thead className="sticky top-0 z-10">
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                  <th className="px-3 py-3 text-left font-normal">Dish</th>
-                  <th className="px-3 py-3 text-left font-normal">Category</th>
-                  <th className="px-3 py-3 text-center font-normal">Units</th>
-                  <th className="px-3 py-3 text-right font-normal">Revenue</th>
-                  <th className="px-3 py-3 text-right font-normal">Plate cost now</th>
-                  <th className="px-3 py-3 text-left font-normal">Costed from</th>
-                  <th className="px-3 py-3 text-left font-normal">Stock draw</th>
+        <div className="min-h-0 max-h-[520px] overflow-auto rounded-xl border border-gray-200 scrollbar-hide">
+          <table data-erp-table="true" className="row-accent w-full table-fixed border-collapse text-[12px]" style={{ minWidth: 980 }}>
+            <colgroup>
+              <col style={{ width: DISH_COL_W }} />
+              <col style={{ width: CAT_COL_W }} />
+              <col style={{ width: UNITS_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+              <col style={{ width: MONEY_COL_W }} />
+              <col style={{ width: BASIS_COL_W }} />
+              <col style={{ width: DRAW_COL_W }} />
+            </colgroup>
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="px-3 py-3 text-left font-normal">Dish</th>
+                <th className="px-3 py-3 text-left font-normal">Category</th>
+                <th className="px-3 py-3 text-center font-normal">Units</th>
+                <th className="px-3 py-3 text-right font-normal">Revenue</th>
+                <th className="px-3 py-3 text-right font-normal">Plate cost now</th>
+                <th className="px-3 py-3 text-left font-normal">Costed from</th>
+                <th className="px-3 py-3 text-left font-normal">Stock draw</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {soldRows.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No dishes were sold in this window" />
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {soldRows.map((r) => {
+              ) : (
+                soldRows.map((r) => {
                   const buckets = drawByKey.get(r.key) ?? new Set<LineBucket>();
                   const draws = buckets.has('mapped');
                   const deal = buckets.has('deal');
@@ -415,28 +444,28 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
                       </td>
                     </tr>
                   );
-                })}
-              </tbody>
-              <tfoot>
-                <tr className="border-t-2 border-gray-300 bg-gray-50">
-                  <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">Sold in window</td>
-                  <td />
-                  <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">{menu.totals.units}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(menu.totals.revenue)}</td>
-                  <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-600">
-                    {menu.totals.cost ? currency(menu.totals.cost) : <span className="text-gray-300">—</span>}
-                  </td>
-                  <td className="px-3 py-3 text-left text-[11px] text-gray-500">
-                    plate cost, {menu.rows.filter((r) => r.costSource === 'recipe').length} of {soldRows.length} from recipes
-                  </td>
-                  <td className="px-3 py-3 text-left text-[11px] text-gray-500">
-                    mapped {mappedShare}% · deals {splitWithCost.dealRevenue ? `${Math.round((splitWithCost.dealRevenue / splitWithCost.totalRevenue) * 100)}%` : '0%'}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        )}
+                })
+              )}
+            </tbody>
+            <tfoot>
+              <tr className="border-t-2 border-gray-300 bg-gray-50">
+                <td className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-gray-600">Sold in window</td>
+                <td />
+                <td className="px-3 py-3 text-center text-[12px] font-bold tabular-nums text-gray-900">{menu.totals.units}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{currency(menu.totals.revenue)}</td>
+                <td className="px-3 py-3 text-right text-[12px] font-bold tabular-nums text-gray-600">
+                  {menu.totals.cost ? currency(menu.totals.cost) : <span className="text-gray-300">—</span>}
+                </td>
+                <td className="px-3 py-3 text-left text-[11px] text-gray-500">
+                  plate cost, {menu.rows.filter((r) => r.costSource === 'recipe').length} of {soldRows.length} from recipes
+                </td>
+                <td className="px-3 py-3 text-left text-[11px] text-gray-500">
+                  mapped {mappedShare}% · deals {splitWithCost.dealRevenue ? `${Math.round((splitWithCost.dealRevenue / splitWithCost.totalRevenue) * 100)}%` : '0%'}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
         <p className="mt-3 text-[11px] leading-4 text-gray-400">
           &quot;Plate cost now&quot; prices one plate at today&apos;s next FIFO lot (or the product cost card) — it answers &quot;what would it
           cost if we made it now&quot;. &quot;Booked draw&quot; is the cost recorded when each sale actually went through. They differ as lots
@@ -444,6 +473,8 @@ export default function FoodCostReport({ period = '7d' }: { period?: PeriodId })
           {menu.totals.uncostedRevenue > 0 && ` ${currency(menu.totals.uncostedRevenue)} of sold revenue had no cost on file at all.`}
         </p>
       </Panel>
+        </>
+      )}
     </div>
   );
 }

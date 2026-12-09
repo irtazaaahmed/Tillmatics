@@ -80,9 +80,12 @@ export function processGatewayRefund(orderKey: string, amount: number, isPartial
       const fullyRefunded = totalRefunded >= (o.total ?? 0) - 0.001;
       return {
         ...o,
+        status: fullyRefunded ? 'REFUNDED' : o.status,
         refundAmount: totalRefunded,
+        refundStatus: fullyRefunded ? 'FULL' : totalRefunded > 0 ? 'PARTIAL' : 'NONE',
         partiallyRefunded: !fullyRefunded && totalRefunded > 0,
         remainingTotal: Math.max(0, (o.total ?? 0) - totalRefunded),
+        refundedAt: Date.now(),
         lastRefundedAt: Date.now(),
       } as PosOrder;
     }),

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { registerExportProvider } from '@/lib/csv-export';
-import { Package, LayoutGrid, Tag, FileText, Search, ChevronDown, Pencil, Plus, Trash2, X, ImagePlus, UploadCloud, ChefHat } from 'lucide-react';
+import { Package, LayoutGrid, Tag, FileText, Search, ChevronDown, Pencil, Plus, Trash2, X, ImagePlus, UploadCloud, ChefHat, BadgePercent } from 'lucide-react';
 import { Panel, StatCard, currency } from '@/components/reports/report-ui';
 import { StatusBadge, type BadgeTone } from '@/components/operations/operations-ui';
 import {
@@ -13,12 +13,16 @@ import {
 } from '@/lib/pos-products';
 import { getCurrency, usePosCategories } from '@/lib/pos-store';
 import {
+  useBatches,
+  useInventoryItems,
   useRecipes,
   renameRecipesForProduct,
   renameVariantInRecipes,
   deactivateRecipesForProduct,
 } from '@/lib/inventory-store';
 import { renameProductInDeals, removeProductFromDeals } from '@/lib/pos-deals';
+import { computeDiscountImpact } from '@/lib/decision-engine';
+import { useAllergens } from '@/lib/allergen-store';
 import Recipes, { type RecipeSeed } from '@/components/catalog/recipes';
 
 type Variant = {
@@ -35,6 +39,7 @@ type Product = {
   stock: 'In Stock' | 'Low' | 'Out';
   status: 'Active' | 'Inactive';
   description: string;
+  allergenNames?: string[];
   variants: Variant[];
   image: string;
   /** Bought ready-made and re-sold as-is (drives the recipe source). */
@@ -72,7 +77,7 @@ const labelClass = 'text-xs font-semibold uppercase tracking-wide text-gray-500'
 function CardPreview({ name, price, description, image }: { name: string; price: number; description: string; image: string }) {
   return (
     <div className="relative mt-5 h-[9.5rem] w-full">
-      <svg viewBox="0 0 200 160" preserveAspectRatio="none" className="absolute inset-0 h-full w-full translate-y-1 overflow-visible drop-shadow-[0_12px_34px_rgba(0,0,0,0.22)]">
+      <svg viewBox="0 0 280 152" preserveAspectRatio="none" shapeRendering="geometricPrecision" className="absolute inset-0 h-full w-full translate-y-1 overflow-visible drop-shadow-[0_12px_34px_rgba(0,0,0,0.22)]">
         <defs>
           <linearGradient id="preview-card-grad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#232323" />
@@ -81,7 +86,7 @@ function CardPreview({ name, price, description, image }: { name: string; price:
           </linearGradient>
         </defs>
         <path
-          d="M 16,17 L 184,44.7 Q 200,47.2 200,63.3 L 200,144 Q 200,160 184,160 L 16,160 Q 0,160 0,144 L 0,33 Q 0,17 16,17 Z"
+          d="M 15.9,17.6 L 264.1,42.4 Q 280,44 280,60 L 280,136 Q 280,152 264,152 L 16,152 Q 0,152 0,136 L 0,32 Q 0,16 15.9,17.6 Z"
           fill="url(#preview-card-grad)"
           stroke="rgba(255,255,255,0.08)"
           strokeWidth="1"
@@ -148,6 +153,8 @@ function ProductDialog({
     variants: product.variants.map((v) => ({ ...v })),
   });
   const [dragOver, setDragOver] = useState(false);
+  const allergens = useAllergens();
+  const allergenOptions = [...new Set([...allergens.filter(a => a.isActive).map(a => a.name), ...(draft.allergenNames ?? [])])];
   const [categoryOpen, setCategoryOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
   const [purchasableOpen, setPurchasableOpen] = useState(false);
@@ -432,6 +439,23 @@ function ProductDialog({
               />
             </label>
 
+            <fieldset className="rounded-xl border border-gray-200 p-3">
+              <legend className="px-1 text-xs font-semibold text-gray-900">Allergens</legend>
+              <p className="mb-2 text-xs text-gray-500">Select all allergens present, including sauces and preparation ingredients. Applies to all sizes.</p>
+              <div className="flex flex-wrap gap-2">
+                {allergenOptions.map(name => (
+                  <label key={name} className="flex items-center gap-2 rounded-md border border-gray-200 px-2.5 py-2 text-xs">
+                    <input type="checkbox" checked={(draft.allergenNames ?? []).includes(name)} onChange={event => update('allergenNames', event.target.checked ? [...(draft.allergenNames ?? []), name] : (draft.allergenNames ?? []).filter(tag => tag !== name))} />
+                    {name}
+                  </label>
+                ))}
+              </div>
+              <label className="mt-3 flex items-center gap-2 text-xs text-gray-700">
+                <input type="checkbox" checked={draft.allergenNames !== undefined} onChange={event => update('allergenNames', event.target.checked ? (draft.allergenNames ?? []) : undefined)} />
+                Allergen list reviewed for this product
+              </label>
+              <p className="mt-1 text-[11px] text-gray-500">Unreviewed products show a verification warning for customers with allergies.</p>
+            </fieldset>
               <div className="flex flex-col gap-1.5 rounded-xl border border-gray-200 bg-gray-50/50 p-2">
                 <div className="flex items-center justify-between">
                   <div>
@@ -479,7 +503,7 @@ function ProductDialog({
                         className="rounded-lg p-2 text-gray-400 hover:bg-red-50 hover:text-red-600"
                         aria-label={`Remove variant ${v.label || i + 1}`}
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                       </button>
                     </div>
                   ))}
@@ -548,6 +572,7 @@ export default function Products({
   // The chef icon opens the Recipe builder inside a modal (same footprint as
   // the New Product dialog) seeded with the product it was clicked from.
   const [recipeSeed, setRecipeSeed] = useState<RecipeSeed | null>(null);
+  const [discountProduct, setDiscountProduct] = useState<Product | null>(null);
 
   // The "New Product" action also lives in the admin panel header. It fires a
   // `pos:new-product` event which we handle here to open the create dialog,
@@ -720,8 +745,8 @@ export default function Products({
 
   return (
     <div className="flex h-full flex-col gap-5">
-      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
-      <div className="grid w-full grid-cols-4 gap-2">
+      <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 pb-5">
+      <div className="grid w-full grid-cols-4 gap-3">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
@@ -780,40 +805,40 @@ export default function Products({
         <div className="flex flex-col gap-6">
           {groups.map((group) => (
             <section key={group.category} className="flex flex-col gap-3">
-              <div className="flex items-center gap-3">
-                <h3 className="text-sm font-bold uppercase tracking-wide text-gray-900">{group.category}</h3>
-                <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-600">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-[12px] font-bold uppercase tracking-[0.1em] text-gray-900">{group.category}</h3>
+                <span className="inline-flex items-center justify-center rounded-md bg-gray-900 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-white">
                   {group.items.length}
                 </span>
-                <span className="h-px flex-1 bg-gray-200" />
+                <span className="h-px flex-1 bg-gray-200/80" />
               </div>
 
               {view === 'list' ? (
-                <div className="-mx-1 overflow-x-auto">
-                  <table className="w-full min-w-[820px] border-collapse text-sm [&_td]:!text-center [&_th]:!text-center">
+                <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+                  <table data-erp-table="true" className="w-full min-w-[820px] border-collapse text-[12px] [&_td]:!text-center [&_th]:!text-center">
                     <thead>
-                      <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
-                        <th className="px-3 py-2.5">Product</th>
-                        <th className="px-3 py-2.5">Category</th>
-                        <th className="px-3 py-2.5">Price</th>
-                        <th className="px-3 py-2.5">Cost</th>
-                        <th className="px-3 py-2.5">Stock</th>
-                        <th className="px-3 py-2.5">Status</th>
-                        <th className="px-3 py-2.5">Edit</th>
+                      <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] font-normal text-white/90 shadow-sm">
+                        <th className="px-3 py-3 font-normal">Product</th>
+                        <th className="px-3 py-3 font-normal">Category</th>
+                        <th className="px-3 py-3 font-normal">Price</th>
+                        <th className="px-3 py-3 font-normal">Cost</th>
+                        <th className="px-3 py-3 font-normal">Stock</th>
+                        <th className="px-3 py-3 font-normal">Status</th>
+                        <th className="px-3 py-3 font-normal">Edit</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody className="divide-y divide-gray-100">
                       {group.items.map((p) => (
-                        <tr key={p.id} className="border-b border-gray-100 hover:bg-gray-50">
-                          <td className="px-3 py-2.5 font-semibold text-gray-900">
+                        <tr key={p.id} className="bg-white transition-colors even:bg-gray-50/40 hover:bg-gray-50/90 [&>td]:border-r [&>td]:border-gray-100/80 [&>td:last-child]:border-r-0">
+                          <td className="px-3 py-3 font-semibold text-gray-900">
                             {p.name}
                             {p.variants.length > 0 && (
-                              <span className="ml-1.5 rounded-full bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-500">
+                              <span className="ml-1.5 rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">
                                 {p.variants.length} sizes
                               </span>
                             )}
                             <span
-                              className={`ml-1.5 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                              className={`ml-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
                                 hasRecipe(p.name) ? 'bg-gray-900 text-white' : 'border border-gray-200 bg-white text-gray-400'
                               }`}
                             >
@@ -821,24 +846,44 @@ export default function Products({
                               {hasRecipe(p.name) ? 'Recipe set' : 'No recipe'}
                             </span>
                           </td>
-                          <td className="px-3 py-2.5 text-gray-700">{p.category}</td>
-                          <td className="px-3 py-2.5 font-semibold text-gray-900">
+                          <td className="px-3 py-3 text-gray-600">{p.category}</td>
+                          <td className="px-3 py-3 font-semibold tabular-nums text-gray-900">
                             {p.variants.length > 0 ? `from ${currency(p.price)}` : currency(p.price)}
                           </td>
-                          <td className="px-3 py-2.5 text-gray-500">{currency(p.cost)}</td>
-                          <td className="px-3 py-2.5"><StatusBadge label={p.stock} tone={STOCK_TONE[p.stock]} /></td>
-                          <td className="px-3 py-2.5">
+                          <td className="px-3 py-3 tabular-nums text-gray-500">{currency(p.cost)}</td>
+                          <td className="px-3 py-3"><StatusBadge label={p.stock} tone={STOCK_TONE[p.stock]} /></td>
+                          <td className="px-3 py-3">
                             <StatusBadge label={p.status} tone={p.status === 'Active' ? 'success' : 'neutral'} />
                           </td>
-                          <td className="px-3 py-2.5">
-                            <button
-                              type="button"
-                              onClick={() => setEditingId(p.id)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-100"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                              Edit
-                            </button>
+                          <td className="px-3 py-3">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setDiscountProduct(p)}
+                                aria-label={`Discount preview for ${p.name}`}
+                                title={`Discount profit preview for ${p.name}`}
+                                className="inline-flex items-center justify-center rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs font-semibold text-gray-700 transition-colors hover:border-gray-400 hover:bg-gray-100"
+                              >
+                                <img
+                                  src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/discount-tUACjIrq9OaTSF7tDHt5gs76iAO6bo.png"
+                                  alt=""
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5 object-contain"
+                                  style={{
+                                    filter:
+                                      'brightness(0) saturate(100%) invert(48%) sepia(79%) saturate(564%) hue-rotate(92deg) brightness(95%) contrast(92%)',
+                                  }}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingId(p.id)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 transition-colors hover:border-gray-400 hover:bg-gray-100 hover:text-gray-900"
+                              >
+                                <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                                Edit
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -852,13 +897,14 @@ export default function Products({
                     return (
                     <div
                       key={p.id}
-                      className="group relative text-left text-white transition-transform duration-300 ease-out scale-[0.98]"
+                      className="group relative text-left text-white scale-[0.98]"
                     >
-                      {/* Black card with sloped top and rounded corners — matches the cashier product tile */}
+                      {/* Black card with sloped top and smooth tangent-rounded corners */}
                       <div className="relative h-[9.5rem]">
                         <svg
-                          viewBox="0 0 200 160"
+                          viewBox="0 0 280 152"
                           preserveAspectRatio="none"
+                          shapeRendering="geometricPrecision"
                           className="absolute inset-0 h-full w-full drop-shadow-[0_12px_34px_rgba(0,0,0,0.22)]"
                         >
                           <defs>
@@ -869,7 +915,7 @@ export default function Products({
                             </linearGradient>
                           </defs>
                           <path
-                            d="M 16,17 L 184,44.7 Q 200,47.2 200,63.3 L 200,144 Q 200,160 184,160 L 16,160 Q 0,160 0,144 L 0,33 Q 0,17 16,17 Z"
+                            d="M 15.9,17.6 L 264.1,42.4 Q 280,44 280,60 L 280,136 Q 280,152 264,152 L 16,152 Q 0,152 0,136 L 0,32 Q 0,16 15.9,17.6 Z"
                             fill={`url(#catalog-card-grad-${p.id})`}
                             stroke="rgba(255,255,255,0.08)"
                             strokeWidth="1"
@@ -892,8 +938,26 @@ export default function Products({
                             <ImagePlus className="h-8 w-8" />
                           </div>
                         )}
-                        {/* Edit + delete buttons — replace the cashier's tap-to-add behavior */}
+                        {/* Discount + recipe + edit + delete buttons */}
                         <div className="absolute right-2 -top-1 z-10 flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDiscountProduct(p)}
+                            aria-label={`Discount preview for ${p.name}`}
+                            title={`Discount profit preview for ${p.name}`}
+                            className="flex h-8 w-8 items-center justify-center transition-transform hover:scale-105 active:scale-95"
+                          >
+                            <img
+                              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/discount-tUACjIrq9OaTSF7tDHt5gs76iAO6bo.png"
+                              alt=""
+                              aria-hidden="true"
+                              className="h-4 w-4 object-contain"
+                              style={{
+                                filter:
+                                  'brightness(0) saturate(100%) invert(48%) sepia(79%) saturate(564%) hue-rotate(92deg) brightness(95%) contrast(92%)',
+                              }}
+                            />
+                          </button>
                           <button
                             type="button"
                             onClick={() => setRecipeSeed({ name: p.name, price: p.price, variants: p.variants, purchasable: p.purchasable })}
@@ -1020,6 +1084,13 @@ export default function Products({
         />
       )}
 
+      {discountProduct && (
+        <ProductDiscountDialog
+          product={discountProduct}
+          onClose={() => setDiscountProduct(null)}
+        />
+      )}
+
       {recipeSeed && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <button
@@ -1054,6 +1125,172 @@ export default function Products({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function ProductDiscountDialog({
+  product,
+  onClose,
+}: {
+  product: Product;
+  onClose: () => void;
+}) {
+  const recipes = useRecipes();
+  const items = useInventoryItems();
+  const batches = useBatches();
+  const [discountPct, setDiscountPct] = useState<number>(15);
+  const [variantIdx, setVariantIdx] = useState<number>(0);
+
+  const selectedVariant = product.variants.length > 0 ? product.variants[variantIdx] ?? product.variants[0] : null;
+  const activePrice = selectedVariant ? selectedVariant.price : product.price;
+
+  const preview = useMemo(
+    () =>
+      computeDiscountImpact({
+        name: product.name,
+        basePrice: activePrice,
+        fallbackCost: product.cost,
+        discountPct,
+        recipes,
+        items,
+        batches,
+      }),
+    [product.name, product.cost, activePrice, discountPct, recipes, items, batches],
+  );
+
+  const verdictStyle =
+    preview.verdict === 'loss'
+      ? 'bg-red-600 text-white'
+      : preview.verdict === 'thin'
+        ? 'bg-amber-500 text-white'
+        : 'bg-emerald-600 text-white';
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <button
+        type="button"
+        aria-label="Close discount preview"
+        onClick={onClose}
+        className="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
+      />
+      <div className="relative z-10 flex w-[540px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div className="flex items-center justify-between bg-gradient-to-b from-neutral-900 to-black px-5 py-4">
+          <div className="flex items-center gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-white">{product.name}</h3>
+              <p className="text-xs text-white/65">Discount profit preview &amp; live ingredient-cost impact</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+            aria-label="Close"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-5 p-5">
+          {/* Variant selector (when product has sizes/variants) */}
+          {product.variants.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Size / Variant</span>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {product.variants.map((v, idx) => (
+                  <button
+                    key={`${v.label}-${idx}`}
+                    type="button"
+                    onClick={() => setVariantIdx(idx)}
+                    aria-pressed={idx === variantIdx}
+                    className={`min-h-10 rounded-lg border px-2 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 focus-visible:ring-offset-2 ${
+                      idx === variantIdx
+                        ? 'border-black bg-black text-white'
+                        : 'border-gray-200 bg-white text-gray-700 hover:border-gray-400'
+                    }`}
+                  >
+                    {v.label} · {currency(v.price)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Discount % controls */}
+          <div className="grid grid-cols-1 items-end gap-3 rounded-xl border border-gray-200 bg-gray-50/70 p-3 sm:grid-cols-[minmax(0,1fr)_88px]">
+            <div className="flex min-w-0 flex-col gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Quick Discount</span>
+              <div className="grid grid-cols-6 gap-1.5">
+                {[5, 10, 15, 20, 25, 30].map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => setDiscountPct(pct)}
+                    aria-pressed={discountPct === pct}
+                    className={`h-10 rounded-lg border px-1 text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 focus-visible:ring-offset-2 ${
+                      discountPct === pct
+                        ? 'border-black bg-black text-white'
+                        : 'border-gray-200 bg-white text-gray-700 hover:border-gray-400'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="flex flex-col gap-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+              Custom (%)
+              <input
+                type="number"
+                min={0}
+                max={80}
+                value={discountPct}
+                onChange={(e) => setDiscountPct(Math.max(0, Math.min(80, Number(e.target.value) || 0)))}
+                className="h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold tabular-nums text-gray-900 outline-none focus:border-gray-900 focus:ring-2 focus:ring-gray-900/10"
+              />
+            </label>
+          </div>
+
+          {/* Verdict + 4-metric breakdown */}
+          <div className="overflow-hidden rounded-xl border border-gray-200 bg-gray-50/70">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-4 py-3">
+              <span className="text-xs font-semibold text-gray-700">
+                Base price: <span className="tabular-nums text-gray-900">{currency(activePrice)}</span>
+              </span>
+              <span className={`inline-flex items-center rounded-md px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${verdictStyle}`}>
+                {preview.verdict === 'loss' ? 'Loss Risk' : preview.verdict === 'thin' ? 'Thin Margin' : 'Healthy Margin'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2 [&>div]:min-h-20 [&>div]:rounded-lg [&>div]:p-3.5">
+              <div className="rounded-md border border-gray-200 bg-white p-3">
+                <p className="text-[10.5px] font-medium text-gray-500">Discounted Price</p>
+                <p className="mt-1 text-base font-bold tabular-nums text-gray-900">{currency(preview.discountedPrice)}</p>
+              </div>
+              <div className="rounded-md border border-gray-200 bg-white p-3">
+                <p className="text-[10.5px] font-medium text-gray-500">Ingredient Cost ({preview.costSource})</p>
+                <p className="mt-1 text-base font-bold tabular-nums text-gray-900">{currency(preview.ingredientCost)}</p>
+              </div>
+              <div className="rounded-md border border-gray-200 bg-white p-3">
+                <p className="text-[10.5px] font-medium text-gray-500">Net Profit / Margin</p>
+                <p
+                  className={`mt-1 text-base font-bold tabular-nums ${
+                    preview.verdict === 'loss' ? 'text-red-600' : preview.verdict === 'thin' ? 'text-amber-600' : 'text-emerald-600'
+                  }`}
+                >
+                  {currency(preview.discountedProfit)} ({preview.discountedMarginPct}%)
+                </p>
+              </div>
+              <div className="rounded-md border border-gray-200 bg-white p-3">
+                <p className="text-[10.5px] font-medium text-gray-500">Volume Lift to Break Even</p>
+                <p className="mt-1 text-base font-bold tabular-nums text-gray-900">
+                  {preview.breakevenExtraUnitsPct != null ? `+${preview.breakevenExtraUnitsPct}%` : 'Unprofitable'}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

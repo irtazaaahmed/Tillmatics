@@ -10,4 +10,12 @@ contextBridge.exposeInMainWorld('posDesktop', {
   print: (request) => ipcRenderer.invoke('pos:print', request),
   printRaw: (request) => ipcRenderer.invoke('pos:raw', request),
   printImage: (request) => ipcRenderer.invoke('pos:print-image', request),
+  waStatus: () => ipcRenderer.invoke('pos:wa-status'),
+  waConnect: () => ipcRenderer.invoke('pos:wa-connect'),
+  waDisconnect: () => ipcRenderer.invoke('pos:wa-disconnect'),
+  waSendImage: (request) => ipcRenderer.invoke('pos:wa-send-image', request),
+  vaultEncrypt: (plainText) => ipcRenderer.invoke('pos:vault-encrypt', plainText),
+  vaultDecrypt: (cipherText) => ipcRenderer.invoke('pos:vault-decrypt', cipherText),
+  storageLoad: () => ipcRenderer.invoke('pos:storage-load'),
+  storageSave: (payload) => ipcRenderer.invoke('pos:storage-save', payload),
 });

@@ -1228,64 +1228,6 @@ export function fifoDrawCost(
 
 /* -------------------------------- Seed data ------------------------------- */
 
-function seedSuppliers(): Supplier[] {
-  return [
-    { id: 1, name: 'Fresh Valley Farms', contactPerson: 'Imran Sheikh', email: 'sales@freshvalley.pk', phone: '+92 300 1234567', address: 'Plot 45, Sabzi Mandi, Lahore', rating: 5, paymentTerms: 'Net 15', leadTime: 1, categories: ['Produce', 'Dairy'], active: true, totalOrders: 42, totalSpend: 685000, outstanding: 48200, creditLimit: 100000 },
-    { id: 2, name: 'Premium Meats Co.', contactPerson: 'Bilal Ahmed', email: 'orders@premiummeats.pk', phone: '+92 321 9876543', address: '12-C Industrial Area, Karachi', rating: 4, paymentTerms: 'Net 30', leadTime: 2, categories: ['Meat'], active: true, totalOrders: 31, totalSpend: 1240000, outstanding: 156000, creditLimit: 170000 },
-    { id: 3, name: 'Metro Dry Goods', contactPerson: 'Sana Malik', email: 'info@metrodry.pk', phone: '+92 333 4567890', address: 'Warehouse 7, Ring Road, Islamabad', rating: 4, paymentTerms: 'Net 30', leadTime: 3, categories: ['Dry Goods', 'Spices'], active: true, totalOrders: 27, totalSpend: 430000, outstanding: 0, creditLimit: 80000 },
-    { id: 4, name: 'AquaPure Beverages', contactPerson: 'Hamza Tariq', email: 'supply@aquapure.pk', phone: '+92 345 1122334', address: '88 Beverage Lane, Faisalabad', rating: 3, paymentTerms: 'Prepaid', leadTime: 2, categories: ['Beverages'], active: true, totalOrders: 18, totalSpend: 265000, outstanding: 0, creditLimit: 0 },
-    { id: 5, name: 'CleanCo Supplies', contactPerson: 'Ayesha Noor', email: 'hello@cleanco.pk', phone: '+92 301 5566778', address: '3rd Floor, Gulberg, Lahore', rating: 4, paymentTerms: 'Net 15', leadTime: 4, categories: ['Cleaning', 'Equipment'], active: false, totalOrders: 9, totalSpend: 95000, outstanding: 0, creditLimit: 50000 },
-  ];
-}
-
-function seedItems(): InventoryItem[] {
-  const raw: Omit<InventoryItem, 'totalValue' | 'status' | 'itemType' | 'sellPrice' | 'visibleInPos' | 'approvalStatus'>[] = [
-    { id: 1, sku: 'PRD-001', name: 'Tomatoes', category: 'Produce', unit: 'kg', currentStock: 42, parLevel: 60, reorderPoint: 20, unitCost: 120, preferredSupplierId: 1, location: 'Walk-in Fridge', expiryDate: '2026-08-18', lastUpdated: '2026-08-08', notes: '' },
-    { id: 2, sku: 'PRD-002', name: 'Onions', category: 'Produce', unit: 'kg', currentStock: 15, parLevel: 80, reorderPoint: 25, unitCost: 90, preferredSupplierId: 1, location: 'Dry Storage A', expiryDate: null, lastUpdated: '2026-08-07', notes: 'Rising price this week' },
-    { id: 3, sku: 'PRD-003', name: 'Green Chilies', category: 'Produce', unit: 'kg', currentStock: 0, parLevel: 15, reorderPoint: 5, unitCost: 200, preferredSupplierId: 1, location: 'Walk-in Fridge', expiryDate: null, lastUpdated: '2026-08-06', notes: '' },
-    { id: 4, sku: 'MET-001', name: 'Chicken (Whole)', category: 'Meat', unit: 'kg', currentStock: 68, parLevel: 100, reorderPoint: 40, unitCost: 480, preferredSupplierId: 2, location: 'Walk-in Freezer', expiryDate: '2026-08-14', lastUpdated: '2026-08-08', notes: '' },
-    { id: 5, sku: 'MET-002', name: 'Beef (Boneless)', category: 'Meat', unit: 'kg', currentStock: 22, parLevel: 60, reorderPoint: 25, unitCost: 1100, preferredSupplierId: 2, location: 'Walk-in Freezer', expiryDate: '2026-08-12', lastUpdated: '2026-08-07', notes: '' },
-    { id: 6, sku: 'MET-003', name: 'Mutton', category: 'Meat', unit: 'kg', currentStock: 12, parLevel: 40, reorderPoint: 15, unitCost: 1600, preferredSupplierId: 2, location: 'Walk-in Freezer', expiryDate: '2026-08-11', lastUpdated: '2026-08-06', notes: '' },
-    { id: 7, sku: 'DRY-001', name: 'Basmati Rice', category: 'Dry Goods', unit: 'kg', currentStock: 140, parLevel: 150, reorderPoint: 50, unitCost: 260, preferredSupplierId: 3, location: 'Dry Storage A', expiryDate: null, lastUpdated: '2026-08-05', notes: '' },
-    { id: 8, sku: 'DRY-002', name: 'All-Purpose Flour', category: 'Dry Goods', unit: 'kg', currentStock: 35, parLevel: 80, reorderPoint: 30, unitCost: 140, preferredSupplierId: 3, location: 'Dry Storage B', expiryDate: null, lastUpdated: '2026-08-04', notes: '' },
-    { id: 9, sku: 'DRY-003', name: 'Cooking Oil', category: 'Dry Goods', unit: 'ltr', currentStock: 8, parLevel: 40, reorderPoint: 15, unitCost: 580, preferredSupplierId: 3, location: 'Dry Storage B', expiryDate: null, lastUpdated: '2026-08-08', notes: '' },
-    { id: 10, sku: 'DAI-001', name: 'Milk', category: 'Dairy', unit: 'ltr', currentStock: 24, parLevel: 50, reorderPoint: 20, unitCost: 200, preferredSupplierId: 1, location: 'Walk-in Fridge', expiryDate: '2026-08-10', lastUpdated: '2026-08-08', notes: '' },
-    { id: 11, sku: 'DAI-002', name: 'Yogurt', category: 'Dairy', unit: 'kg', currentStock: 18, parLevel: 30, reorderPoint: 12, unitCost: 260, preferredSupplierId: 1, location: 'Walk-in Fridge', expiryDate: '2026-08-13', lastUpdated: '2026-08-07', notes: '' },
-    { id: 12, sku: 'DAI-003', name: 'Butter', category: 'Dairy', unit: 'kg', currentStock: 6, parLevel: 20, reorderPoint: 8, unitCost: 1400, preferredSupplierId: 1, location: 'Walk-in Fridge', expiryDate: '2026-09-01', lastUpdated: '2026-08-06', notes: '' },
-    { id: 13, sku: 'BEV-001', name: 'Cola (1.5L)', category: 'Beverages', unit: 'pcs', currentStock: 96, parLevel: 120, reorderPoint: 48, unitCost: 130, preferredSupplierId: 4, location: 'Storage C', expiryDate: '2026-12-01', lastUpdated: '2026-08-05', notes: '' },
-    { id: 14, sku: 'BEV-002', name: 'Mineral Water (500ml)', category: 'Beverages', unit: 'pcs', currentStock: 30, parLevel: 200, reorderPoint: 60, unitCost: 35, preferredSupplierId: 4, location: 'Storage C', expiryDate: null, lastUpdated: '2026-08-08', notes: '' },
-    { id: 15, sku: 'BEV-003', name: 'Fresh Lime', category: 'Beverages', unit: 'kg', currentStock: 4, parLevel: 12, reorderPoint: 5, unitCost: 240, preferredSupplierId: 1, location: 'Bar', expiryDate: '2026-08-15', lastUpdated: '2026-08-07', notes: '' },
-    { id: 16, sku: 'SPC-001', name: 'Red Chili Powder', category: 'Spices', unit: 'kg', currentStock: 9, parLevel: 15, reorderPoint: 5, unitCost: 700, preferredSupplierId: 3, location: 'Dry Storage B', expiryDate: null, lastUpdated: '2026-08-03', notes: '' },
-    { id: 17, sku: 'SPC-002', name: 'Turmeric', category: 'Spices', unit: 'kg', currentStock: 3, parLevel: 10, reorderPoint: 4, unitCost: 520, preferredSupplierId: 3, location: 'Dry Storage B', expiryDate: null, lastUpdated: '2026-08-02', notes: '' },
-    { id: 18, sku: 'SPC-003', name: 'Garam Masala', category: 'Spices', unit: 'g', currentStock: 2400, parLevel: 3000, reorderPoint: 1000, unitCost: 3, preferredSupplierId: 3, location: 'Dry Storage B', expiryDate: null, lastUpdated: '2026-08-01', notes: '' },
-    { id: 19, sku: 'CLN-001', name: 'Dish Soap', category: 'Cleaning', unit: 'ltr', currentStock: 14, parLevel: 20, reorderPoint: 6, unitCost: 420, preferredSupplierId: 5, location: 'Storage C', expiryDate: null, lastUpdated: '2026-07-30', notes: '' },
-    { id: 20, sku: 'EQP-001', name: 'Takeaway Boxes', category: 'Equipment', unit: 'box', currentStock: 5, parLevel: 25, reorderPoint: 10, unitCost: 950, preferredSupplierId: 5, location: 'Storage C', expiryDate: null, lastUpdated: '2026-08-04', notes: 'Order in bulk' },
-    // Prepared / produced items. These are made in-house by the Production module
-    // (raw ingredients → prepared output) and start with zero stock: they only
-    // ever gain stock from a completed production run, never from a supplier.
-    { id: 21, sku: 'PRP-001', name: 'Marinated Chicken', category: 'Meat', unit: 'kg', currentStock: 0, parLevel: 20, reorderPoint: 6, unitCost: 0, preferredSupplierId: 2, location: 'Walk-in Freezer', expiryDate: null, lastUpdated: '2026-08-08', notes: 'Prepared in-house' },
-    { id: 22, sku: 'PRP-002', name: 'Pizza Dough', category: 'Dry Goods', unit: 'kg', currentStock: 0, parLevel: 15, reorderPoint: 5, unitCost: 0, preferredSupplierId: 3, location: 'Dry Storage B', expiryDate: null, lastUpdated: '2026-08-08', notes: 'Prepared in-house' },
-    { id: 23, sku: 'PRP-003', name: 'Prepared Curry Sauce', category: 'Produce', unit: 'ltr', currentStock: 0, parLevel: 12, reorderPoint: 4, unitCost: 0, preferredSupplierId: 1, location: 'Walk-in Fridge', expiryDate: null, lastUpdated: '2026-08-08', notes: 'Prepared in-house' },
-  ];
-  return raw.map((r) => {
-    // Beverages are bought and re-sold as-is, so they seed as visible,
-    // Purchasable items with a modest retail markup; everything else is an
-    // Ingredient used only for recipe costing.
-    const purchasable = r.category === 'Beverages';
-    return deriveItem({
-      ...r,
-      totalValue: 0,
-      status: 'In Stock',
-      itemType: purchasable ? 'Purchasable' : 'Ingredient',
-      sellPrice: purchasable ? +(r.unitCost * 1.5).toFixed(0) : null,
-      visibleInPos: purchasable,
-      // All seed/existing items are auto-approved so the Recipe builder and
-      // POS continue to work without disruption.
-      approvalStatus: 'Approved',
-    });
-  });
-}
-
 /**
  * Build the whole procurement chain and the opening stock ledger together, so
  * every batch that backs on-hand stock traces to a real GRN → PO → supplier and
@@ -1302,175 +1244,6 @@ function seedItems(): InventoryItem[] {
  * `reconcileLineage` leaves them untouched). Batch `qtyRemaining` equals the
  * item's on-hand quantity, keeping the Rule-13 balance in lock-step.
  */
-function buildSeededInventory(items: InventoryItem[]): {
-  purchaseOrders: PurchaseOrder[];
-  receipts: ReceivingLog[];
-  restockRequests: RestockRequest[];
-  batches: ItemBatch[];
-} {
-  const byId = new Map(items.map((i) => [i.id, i]));
-  const item = (id: number) => byId.get(id)!;
-
-  const batches: ItemBatch[] = [];
-  let batchSeq = 1;
-
-  // Seed a little Rule-13 encumbrance variety so the availability breakdown
-  // isn't uniformly "all available" — deterministic, driven by the item id.
-  const encumber = (it: InventoryItem, qtyRemaining: number): Partial<ItemBatch> => {
-    if (qtyRemaining <= 0) return {};
-    if (it.expiryDate) {
-      const reserved = it.id % 2 === 0 ? +Math.min(qtyRemaining, Math.floor(qtyRemaining * 0.2)).toFixed(2) : 0;
-      const allocated = it.id % 3 === 0 ? +Math.min(Math.max(0, qtyRemaining - reserved), Math.floor(qtyRemaining * 0.25)).toFixed(2) : 0;
-      return { reserved, allocated };
-    }
-    const quarantined = it.id % 4 === 0 ? +Math.min(qtyRemaining, Math.floor(qtyRemaining * 0.15)).toFixed(2) : 0;
-    return { quarantined };
-  };
-
-  const addBatch = (o: {
-    itemId: number; receivedDate: string; unitCost: number;
-    qtyReceived: number; qtyRemaining: number;
-    poId: number | null; sourceReceiptId: number; restockRequestId: number | null;
-  }): ItemBatch => {
-    const it = item(o.itemId);
-    const b: ItemBatch = {
-      id: batchSeq++, itemId: o.itemId, batchNo: `${it.sku}-B1`,
-      receivedDate: o.receivedDate, expiryDate: it.expiryDate,
-      qtyReceived: +o.qtyReceived.toFixed(2), qtyRemaining: +o.qtyRemaining.toFixed(2),
-      unitCost: o.unitCost, sourceReceiptId: o.sourceReceiptId, poId: o.poId,
-      restockRequestId: o.restockRequestId, receiptStatus: 'Received',
-      ...encumber(it, o.qtyRemaining),
-    };
-    batches.push(b);
-    return b;
-  };
-
-  const poLine = (itemId: number, qtyOrdered: number, qtyReceived: number): POItem => {
-    const it = item(itemId);
-    return { itemId, itemName: it.name, qtyOrdered, qtyReceived, unitCost: it.unitCost, total: +(qtyOrdered * it.unitCost).toFixed(2) };
-  };
-  const rcptLine = (itemId: number, qtyReceived: number, batchId: number): ReceivedItem => {
-    const it = item(itemId);
-    return { itemId, itemName: it.name, qtyReceived, unitCost: it.unitCost, condition: 'Good', batchId };
-  };
-
-  const purchaseOrders: PurchaseOrder[] = [];
-  const receipts: ReceivingLog[] = [];
-  const restockRequests: RestockRequest[] = [];
-
-  /* --------------------------- Recent activity ---------------------------- */
-  purchaseOrders.push(
-    {
-      id: 1, poNumber: 'PO-2026-0041', supplierId: 2, status: 'Partially Received',
-      createdAt: '2026-08-06', expectedDelivery: '2026-08-10', notes: 'Weekly meat restock',
-      kind: 'restock', restockRequestId: 1,
-      items: [poLine(5, 40, 30), poLine(6, 25, 18)], totalCost: 84000,
-    },
-    {
-      id: 2, poNumber: 'PO-2026-0042', supplierId: 3, status: 'Partially Received',
-      createdAt: '2026-08-05', expectedDelivery: '2026-08-09', notes: 'Oil short on delivery',
-      kind: 'restock', restockRequestId: 3,
-      items: [poLine(8, 60, 60), poLine(9, 40, 20)], totalCost: 31600,
-    },
-    {
-      id: 3, poNumber: 'PO-2026-0043', supplierId: 1, status: 'Draft',
-      createdAt: '2026-08-08', expectedDelivery: '2026-08-11', notes: 'Produce top-up',
-      kind: 'restock', restockRequestId: 4,
-      items: [poLine(2, 70, 0), poLine(3, 15, 0)], totalCost: 9300,
-    },
-    {
-      id: 4, poNumber: 'PO-2026-0040', supplierId: 4, status: 'Received',
-      createdAt: '2026-08-01', expectedDelivery: '2026-08-03', notes: '',
-      kind: 'restock', restockRequestId: 6,
-      items: [poLine(13, 96, 96)], totalCost: 12480,
-    },
-  );
-
-  // Receipt 1 — cola (PO 4), fully received.
-  {
-    const b = addBatch({ itemId: 13, receivedDate: '2026-08-03', unitCost: item(13).unitCost, qtyReceived: 96, qtyRemaining: item(13).currentStock, poId: 4, sourceReceiptId: 1, restockRequestId: 6 });
-    receipts.push({ id: 1, receiptNumber: 'RCP-2026-0029', poId: 4, supplierId: 4, dateReceived: '2026-08-03', condition: 'Good', receivedBy: 'Faisal (Store)', notes: '', restockRequestId: 6, items: [rcptLine(13, 96, b.id)] });
-  }
-  // Receipt 2 — flour full + oil short (PO 2).
-  {
-    const bf = addBatch({ itemId: 8, receivedDate: '2026-08-07', unitCost: item(8).unitCost, qtyReceived: 60, qtyRemaining: item(8).currentStock, poId: 2, sourceReceiptId: 2, restockRequestId: 3 });
-    const bo = addBatch({ itemId: 9, receivedDate: '2026-08-07', unitCost: item(9).unitCost, qtyReceived: 20, qtyRemaining: item(9).currentStock, poId: 2, sourceReceiptId: 2, restockRequestId: 3 });
-    receipts.push({ id: 2, receiptNumber: 'RCP-2026-0031', poId: 2, supplierId: 3, dateReceived: '2026-08-07', condition: 'Partial', receivedBy: 'Faisal (Store)', notes: 'Oil short by 20 ltr', restockRequestId: 3, items: [rcptLine(8, 60, bf.id), rcptLine(9, 20, bo.id)] });
-  }
-  // Receipt 3 — milk, direct receive (no PO).
-  {
-    const b = addBatch({ itemId: 10, receivedDate: '2026-08-08', unitCost: item(10).unitCost, qtyReceived: 24, qtyRemaining: item(10).currentStock, poId: null, sourceReceiptId: 3, restockRequestId: null });
-    receipts.push({ id: 3, receiptNumber: 'RCP-2026-0033', poId: null, supplierId: 1, dateReceived: '2026-08-08', condition: 'Good', receivedBy: 'Adnan (Store)', notes: 'Direct receive', restockRequestId: null, items: [rcptLine(10, 24, b.id)] });
-  }
-  // Receipt 4 — beef + mutton (PO 1), partial.
-  {
-    const bb = addBatch({ itemId: 5, receivedDate: '2026-08-08', unitCost: item(5).unitCost, qtyReceived: 30, qtyRemaining: item(5).currentStock, poId: 1, sourceReceiptId: 4, restockRequestId: 1 });
-    const bm = addBatch({ itemId: 6, receivedDate: '2026-08-08', unitCost: item(6).unitCost, qtyReceived: 18, qtyRemaining: item(6).currentStock, poId: 1, sourceReceiptId: 4, restockRequestId: 2 });
-    receipts.push({ id: 4, receiptNumber: 'RCP-2026-0030', poId: 1, supplierId: 2, dateReceived: '2026-08-08', condition: 'Good', receivedBy: 'Faisal (Store)', notes: 'Weekly meat delivery', restockRequestId: 1, items: [rcptLine(5, 30, bb.id), rcptLine(6, 18, bm.id)] });
-  }
-
-  // Restock requests (demand signals) that spawned the recent POs.
-  const mkReq = (
-    id: number, itemId: number, qtyRequested: number, reason: RestockReason,
-    status: RestockStatus, createdAt: string, purchaseOrderId: number | null, notes = '',
-  ): void => {
-    const it = item(itemId);
-    restockRequests.push({
-      id, requestNumber: `RSR-2026-${String(id).padStart(4, '0')}`, itemId,
-      itemName: it.name, qtyRequested, unit: it.unit, estUnitCost: it.unitCost,
-      reason, status, supplierId: it.preferredSupplierId, createdAt, createdBy: 'System',
-      notes, purchaseOrderId,
-    });
-  };
-  mkReq(1, 5, 40, 'Low Stock', 'Ordered', '2026-08-06', 1, 'Weekly meat restock');
-  mkReq(2, 6, 25, 'Low Stock', 'Ordered', '2026-08-06', 1, 'Weekly meat restock');
-  mkReq(3, 9, 40, 'Low Stock', 'Partially Received', '2026-08-05', 2, '');
-  mkReq(4, 2, 70, 'Low Stock', 'Ordered', '2026-08-08', 3, 'Produce top-up');
-  mkReq(5, 3, 15, 'Low Stock', 'Ordered', '2026-08-08', 3, 'Produce top-up');
-  mkReq(6, 13, 96, 'Low Stock', 'Received', '2026-08-01', 4, '');
-  mkReq(7, 17, 10, 'Low Stock', 'Requested', '2026-08-08', null, 'Turmeric running low');
-
-  /* ------------------------- Opening stock load --------------------------- */
-  // Every remaining on-hand item, grouped by preferred supplier into one
-  // received PO + GRN so all opening stock traces back to a supplier.
-  const recentBacked = new Set([5, 6, 8, 9, 10, 13]);
-  const openingItems = items.filter((it) => it.currentStock > 0 && !recentBacked.has(it.id));
-  const OPEN_DATE = '2026-07-20';
-  const bySupplier = new Map<number, InventoryItem[]>();
-  for (const it of openingItems) {
-    const arr = bySupplier.get(it.preferredSupplierId) ?? [];
-    arr.push(it);
-    bySupplier.set(it.preferredSupplierId, arr);
-  }
-  let openId = 101; // PO id === receipt id, kept ≥ 100 so they read as historical/settled.
-  let openNo = 20;  // document number suffix (PO-2026-00xx / RCP-2026-00xx).
-  for (const supplierId of [...bySupplier.keys()].sort((a, b) => a - b)) {
-    const group = bySupplier.get(supplierId)!;
-    const id = openId++;
-    const suffix = String(openNo++).padStart(4, '0');
-    const lines: POItem[] = [];
-    const rcptItems: ReceivedItem[] = [];
-    for (const it of group) {
-      const qty = it.currentStock;
-      const b = addBatch({ itemId: it.id, receivedDate: OPEN_DATE, unitCost: it.unitCost, qtyReceived: qty, qtyRemaining: qty, poId: id, sourceReceiptId: id, restockRequestId: null });
-      lines.push(poLine(it.id, qty, qty));
-      rcptItems.push(rcptLine(it.id, qty, b.id));
-    }
-    purchaseOrders.push({
-      id, poNumber: `PO-2026-${suffix}`, supplierId, status: 'Received',
-      createdAt: OPEN_DATE, expectedDelivery: OPEN_DATE, notes: 'Opening stock load',
-      kind: 'restock', restockRequestId: null, items: lines,
-      totalCost: +lines.reduce((s, l) => s + l.total, 0).toFixed(2),
-    });
-    receipts.push({
-      id, receiptNumber: `RCP-2026-${suffix}`, poId: id, supplierId, dateReceived: OPEN_DATE,
-      condition: 'Good', receivedBy: 'System (Opening)', notes: 'Opening balance',
-      restockRequestId: null, items: rcptItems,
-    });
-  }
-
-  return { purchaseOrders, receipts, restockRequests, batches };
-}
 
 /**
  * Recompute each supplier's headline figures from the seeded procurement so the
@@ -1507,79 +1280,6 @@ export function receiptPayable(r: ReceivingLog): number {
     .toFixed(2);
 }
 
-function deriveSupplierAggregates(
-  suppliers: Supplier[],
-  purchaseOrders: PurchaseOrder[],
-  receipts: ReceivingLog[],
-): Supplier[] {
-  const receiptValue = (r: ReceivingLog) => receiptPayable(r);
-  return suppliers.map((s) => {
-    const totalOrders = purchaseOrders.filter((p) => p.supplierId === s.id).length;
-    const supplierReceipts = receipts.filter((r) => r.supplierId === s.id);
-    const totalSpend = +supplierReceipts.reduce((t, r) => t + receiptValue(r), 0).toFixed(0);
-    const outstanding = s.paymentTerms === 'Prepaid'
-      ? 0
-      : +supplierReceipts.filter((r) => r.id < 100).reduce((t, r) => t + receiptValue(r), 0).toFixed(0);
-    return { ...s, totalOrders, totalSpend, outstanding };
-  });
-}
-
-function seedReceipts(): ReceivingLog[] {
-  return [
-    {
-      id: 1, receiptNumber: 'RCP-2026-0031', poId: 4, supplierId: 4, dateReceived: '2026-08-03', condition: 'Good', receivedBy: 'Faisal (Store)', notes: '',
-      items: [{ itemId: 13, itemName: 'Cola (1.5L)', qtyReceived: 96, unitCost: 130, condition: 'Good' }],
-    },
-    {
-      id: 2, receiptNumber: 'RCP-2026-0032', poId: 2, supplierId: 3, dateReceived: '2026-08-07', condition: 'Partial', receivedBy: 'Faisal (Store)', notes: 'Oil short by 20 ltr',
-      items: [
-        { itemId: 8, itemName: 'All-Purpose Flour', qtyReceived: 60, unitCost: 140, condition: 'Good' },
-        { itemId: 9, itemName: 'Cooking Oil', qtyReceived: 20, unitCost: 580, condition: 'Good' },
-      ],
-    },
-    {
-      id: 3, receiptNumber: 'RCP-2026-0033', poId: null, supplierId: 1, dateReceived: '2026-08-08', condition: 'Good', receivedBy: 'Adnan (Store)', notes: 'Direct receive',
-      items: [{ itemId: 10, itemName: 'Milk', qtyReceived: 24, unitCost: 200, condition: 'Good' }],
-    },
-    {
-      id: 4, receiptNumber: 'RCP-2026-0030', poId: 1, supplierId: 2, dateReceived: '2026-06-05', condition: 'Good', receivedBy: 'Faisal (Store)', notes: 'June meat delivery',
-      items: [
-        { itemId: 5, itemName: 'Beef (Boneless)', qtyReceived: 60, unitCost: 1100, condition: 'Good' },
-        { itemId: 6, itemName: 'Mutton', qtyReceived: 30, unitCost: 1600, condition: 'Good' },
-      ],
-    },
-  ];
-}
-
-function seedSupplierPayments(): SupplierPayment[] {
-  // Nothing is invented here: a payment the owner did not record must not show up
-  // as vendor cash on the Financials screen.
-  return [];
-}
-
-function seedWastage(): WastageLog[] {
-  // Historical entries: they already sit behind the current stock counts, so
-  // they carry no `consumed` breakdown and never reverse batch quantities.
-  const row = (
-    id: number, date: string, itemId: number, itemName: string, category: string,
-    qtyWasted: number, unit: string, costImpact: number, reason: WastageReason,
-    reportedBy: string, notes: string,
-  ): WastageLog => ({
-    id, date, itemId, itemName, category, qtyWasted, unit, costImpact, reason,
-    reportedBy, notes, comped: reason === COMP_REASON, consumed: [],
-  });
-  return [
-    row(1, '2026-08-08', 3, 'Green Chilies', 'Produce', 3, 'kg', 552, 'Spillage', 'Chef', ''),
-    row(2, '2026-08-07', 10, 'Milk', 'Dairy', 4, 'ltr', 736, 'Expired', 'Store', 'Past date'),
-    row(3, '2026-08-06', 1, 'Tomatoes', 'Produce', 5, 'kg', 552, 'Damaged', 'Chef', ''),
-    row(4, '2026-08-06', 4, 'Chicken (Whole)', 'Meat', 2, 'kg', 883, 'Overproduction', 'Chef', 'Extra portions'),
-    row(5, '2026-08-05', 12, 'Butter', 'Dairy', 0.5, 'kg', 700, 'Staff Meal/Comp', 'Manager', 'Staff lunch'),
-    row(6, '2026-08-05', 15, 'Fresh Lime', 'Beverages', 1.5, 'kg', 331, 'Damaged', 'Bar', ''),
-    row(7, '2026-08-04', 5, 'Beef (Boneless)', 'Meat', 1, 'kg', 1012, 'Theft/Loss', 'Manager', 'Unaccounted'),
-    row(8, '2026-08-03', 4, 'Chicken (Whole)', 'Meat', 1.5, 'kg', 662, 'Staff Meal/Comp', 'Manager', 'Comped meal'),
-  ];
-}
-
 /**
  * Derive opening batches from the seeded items so stock is lot-tracked from the
  * start. Perishable items (those with an expiry) open with two batches at
@@ -1587,85 +1287,6 @@ function seedWastage(): WastageLog[] {
  * first under FIFO — while non-perishables open with a single batch. The sum of
  * a batch group always equals the item's `currentStock`.
  */
-function seedBatches(items: InventoryItem[]): ItemBatch[] {
-  const batches: ItemBatch[] = [];
-  let id = 1;
-  for (const item of items) {
-    if (item.currentStock <= 0) continue;
-    if (item.expiryDate) {
-      const qtyA = +(item.currentStock * 0.4).toFixed(2);
-      const qtyB = +(item.currentStock - qtyA).toFixed(2);
-      // A few older lots carry an allocation (earmarked for a transfer/production).
-      const allocated = item.id % 3 === 0 ? +Math.min(qtyA, Math.floor(qtyA * 0.25)).toFixed(2) : 0;
-      // Some newer lots have stock reserved against open orders.
-      const reserved = item.id % 2 === 0 ? +Math.min(qtyB, Math.floor(qtyB * 0.2)).toFixed(2) : 0;
-      batches.push({
-        id: id++, itemId: item.id, batchNo: `${item.sku}-B1`,
-        receivedDate: addDays(item.lastUpdated, -12), expiryDate: item.expiryDate,
-        qtyReceived: qtyA, qtyRemaining: qtyA, unitCost: +(item.unitCost * 0.92).toFixed(2),
-        allocated,
-      });
-      batches.push({
-        id: id++, itemId: item.id, batchNo: `${item.sku}-B2`,
-        receivedDate: addDays(item.lastUpdated, -3), expiryDate: addDays(item.expiryDate, 12),
-        qtyReceived: qtyB, qtyRemaining: qtyB, unitCost: item.unitCost,
-        reserved,
-      });
-    } else {
-      // Some non-perishable lots hold a quarantined (QA-hold) portion.
-      const quarantined = item.id % 4 === 0 ? +Math.min(item.currentStock, Math.floor(item.currentStock * 0.15)).toFixed(2) : 0;
-      batches.push({
-        id: id++, itemId: item.id, batchNo: `${item.sku}-B1`,
-        receivedDate: addDays(item.lastUpdated, -5), expiryDate: null,
-        qtyReceived: item.currentStock, qtyRemaining: item.currentStock, unitCost: item.unitCost,
-        quarantined,
-      });
-    }
-  }
-  return batches;
-}
-
-function seedMovements(): StockMovement[] {
-  return [
-    { id: 1, itemId: 13, date: '2026-08-03', type: 'Purchase', qtyChange: 96, balanceAfter: 96, reason: 'PO-2026-0040 received', user: 'Faisal (Store)' },
-    { id: 2, itemId: 8, date: '2026-08-07', type: 'Purchase', qtyChange: 60, balanceAfter: 35, reason: 'PO-2026-0042 received', user: 'Faisal (Store)' },
-    { id: 3, itemId: 9, date: '2026-08-07', type: 'Purchase', qtyChange: 20, balanceAfter: 8, reason: 'PO-2026-0042 partial', user: 'Faisal (Store)' },
-    { id: 4, itemId: 10, date: '2026-08-08', type: 'Purchase', qtyChange: 24, balanceAfter: 24, reason: 'Direct receive', user: 'Adnan (Store)' },
-    { id: 5, itemId: 3, date: '2026-08-08', type: 'Wastage', qtyChange: -3, balanceAfter: 0, reason: 'Spoilage', user: 'Chef' },
-    { id: 6, itemId: 10, date: '2026-08-07', type: 'Wastage', qtyChange: -4, balanceAfter: 24, reason: 'Expired', user: 'Store' },
-    { id: 7, itemId: 1, date: '2026-08-06', type: 'Wastage', qtyChange: -5, balanceAfter: 42, reason: 'Spoilage', user: 'Chef' },
-    { id: 8, itemId: 4, date: '2026-08-05', type: 'Wastage', qtyChange: -2, balanceAfter: 68, reason: 'Overproduction', user: 'Chef' },
-    { id: 9, itemId: 15, date: '2026-08-04', type: 'Wastage', qtyChange: -1.5, balanceAfter: 4, reason: 'Damaged', user: 'Bar' },
-    { id: 10, itemId: 2, date: '2026-08-07', type: 'Order Deduction', qtyChange: -10, balanceAfter: 15, reason: 'Kitchen consumption', user: 'System' },
-    { id: 11, itemId: 5, date: '2026-08-07', type: 'Order Deduction', qtyChange: -8, balanceAfter: 22, reason: 'Kitchen consumption', user: 'System' },
-    { id: 12, itemId: 7, date: '2026-08-05', type: 'Manual Adjust', qtyChange: -5, balanceAfter: 140, reason: 'Stock count correction', user: 'Manager' },
-    { id: 13, itemId: 6, date: '2026-08-06', type: 'Order Deduction', qtyChange: -6, balanceAfter: 12, reason: 'Kitchen consumption', user: 'System' },
-    { id: 14, itemId: 9, date: '2026-08-08', type: 'Order Deduction', qtyChange: -12, balanceAfter: 8, reason: 'Kitchen consumption', user: 'System' },
-    { id: 15, itemId: 20, date: '2026-08-04', type: 'Manual Adjust', qtyChange: -3, balanceAfter: 5, reason: 'Damaged in storage', user: 'Store' },
-  ];
-}
-
-function seedRecipes(): InventoryRecipe[] {
-  return [
-    // A couple of starter recipes so the Recipes screen has saved entries and
-    // the delete-guard has something to protect against. Item ids map to the
-    // seeded inventory (1 Tomatoes, 2 Onions, 4 Chicken, 16 Red Chili Powder).
-    {
-      id: 1,
-      name: 'Chicken Karahi Base',
-      linkedProduct: 'Chicken Karahi (Full)',
-      variant: '',
-      sellingPrice: 950,
-      active: true,
-      lines: [
-        { itemId: 4, qty: 500 },
-        { itemId: 1, qty: 200 },
-        { itemId: 2, qty: 150 },
-        { itemId: 16, qty: 20 },
-      ],
-    },
-  ];
-}
 
 /**
  * Seed a handful of Restock Requests that map onto the seeded Purchase Orders,
@@ -1674,46 +1295,6 @@ function seedRecipes(): InventoryRecipe[] {
  * PO's `restockRequestId` back-link and normalizes each request's status from
  * its PO. One request (Turmeric) is left un-converted to show the pre-PO state.
  */
-function seedRestockRequests(items: InventoryItem[]): RestockRequest[] {
-  const byId = new Map(items.map((i) => [i.id, i]));
-  const mk = (
-    id: number,
-    itemId: number,
-    qtyRequested: number,
-    reason: RestockReason,
-    status: RestockStatus,
-    createdAt: string,
-    purchaseOrderId: number | null,
-    notes = '',
-  ): RestockRequest => {
-    const item = byId.get(itemId);
-    return {
-      id,
-      requestNumber: `RSR-2026-${String(id).padStart(4, '0')}`,
-      itemId,
-      itemName: item?.name ?? `Item #${itemId}`,
-      qtyRequested,
-      unit: item?.unit ?? '',
-      estUnitCost: item?.unitCost ?? 0,
-      reason,
-      status,
-      supplierId: item?.preferredSupplierId ?? 0,
-      createdAt,
-      createdBy: 'System',
-      notes,
-      purchaseOrderId,
-    };
-  };
-  return [
-    mk(1, 5, 40, 'Low Stock', 'Ordered', '2026-08-06', 1, 'Weekly meat restock'),
-    mk(2, 6, 25, 'Low Stock', 'Ordered', '2026-08-06', 1, 'Weekly meat restock'),
-    mk(3, 9, 40, 'Low Stock', 'Partially Received', '2026-08-05', 2, ''),
-    mk(4, 2, 70, 'Low Stock', 'Ordered', '2026-08-08', 3, 'Produce top-up'),
-    mk(5, 3, 15, 'Low Stock', 'Ordered', '2026-08-08', 3, 'Produce top-up'),
-    mk(6, 13, 96, 'Low Stock', 'Received', '2026-08-01', 4, ''),
-    mk(7, 17, 10, 'Low Stock', 'Requested', '2026-08-08', null, 'Turmeric running low'),
-  ];
-}
 
 /**
  * Derive a restock request's status from the state of the PO it was converted
@@ -1845,89 +1426,41 @@ function reconcileLineage(s: InventoryState): InventoryState {
  * very first movement. These are history-only rows — they never mutate batches
  * or item stock, which remain the source of truth.
  */
-function seedOpeningTransactions(
-  items: InventoryItem[],
-  batches: ItemBatch[],
-): InventoryTransaction[] {
-  const itemById = new Map(items.map((i) => [i.id, i]));
-  const running = new Map<number, number>();
-  const ordered = [...batches].sort((a, b) => {
-    if (a.receivedDate !== b.receivedDate) return a.receivedDate < b.receivedDate ? -1 : 1;
-    return a.id - b.id;
-  });
-  const rows: InventoryTransaction[] = [];
-  let id = 1;
-  for (const b of ordered) {
-    const item = itemById.get(b.itemId);
-    if (!item || b.qtyReceived <= 0) continue;
-    const prev = running.get(b.itemId) ?? 0;
-    const next = +(prev + b.qtyReceived).toFixed(3);
-    running.set(b.itemId, next);
-    rows.push({
-      id: id++,
-      itemId: b.itemId,
-      itemName: item.name,
-      batchId: b.id,
-      locationId: item.location ?? null,
-      type: 'OPENING_BALANCE',
-      quantity: +b.qtyReceived.toFixed(3),
-      unit: item.unit,
-      unitCost: +b.unitCost.toFixed(4),
-      totalCost: +(b.qtyReceived * b.unitCost).toFixed(2),
-      previousBalance: prev,
-      newBalance: next,
-      referenceType: 'Opening',
-      referenceId: b.batchNo,
-      reason: 'Opening stock balance',
-      supplierId: item.preferredSupplierId ?? null,
-      userId: 'System',
-      timestamp: `${b.receivedDate}T00:00:00`,
-      notes: 'Seeded opening balance',
-      sourceKey: `opening:batch:${b.id}`,
-    });
-  }
-  // Newest first, matching how recordInventoryTransaction prepends live entries.
-  return rows.reverse();
-}
 
-// The Stock Levels tab is live, so its underlying data is seeded: stock items,
-// their suppliers, and the recipes that reference them (used for the "used in"
-// list and the delete-blocking check). The remaining inventory tabs are still
-// placeholders, so their collections stay empty until each is built out.
-// Build a FRESH, fully-seeded state tree. Extracted into a function (rather
-// than an inline object) so the §25 test harness can rebuild an identical
-// pristine store between cases via `resetInventoryStore()` — every run starts
-// from the same deterministic baseline.
+// The seed builders below exist ONLY for the §25 test harness: they assemble a
+// deterministic pristine store that `resetInventoryStore()` rebuilds between
+// test cases. Production starts from the empty state in `buildInitialState()` —
+// every inventory row a venue sees is one the venue entered.
+
+/**
+ * Production initial state: an EMPTY inventory. A fresh venue starts with no
+ * items, suppliers, stock, or money movements — every row hereafter is one the
+ * venue entered itself. `expenseCategories` stays because a picklist is
+ * structure, not a record (the chart of accounts follows the same rule).
+ */
 function buildInitialState(): InventoryState {
-  const seededItems = seedItems();
-  // Build stock lots and the procurement chain (POs / GRNs / restock requests)
-  // together so every batch traces to a receipt → PO → supplier, then derive
-  // each supplier's headline totals from that same chain.
-  const { purchaseOrders, receipts, restockRequests, batches: seededBatches } =
-    buildSeededInventory(seededItems);
-  const suppliers = deriveSupplierAggregates(seedSuppliers(), purchaseOrders, receipts);
   return reconcileLineage({
-    items: seededItems,
-    suppliers,
-    restockRequests,
-    purchaseOrders,
-    receipts,
+    items: [],
+    suppliers: [],
+    restockRequests: [],
+    purchaseOrders: [],
+    receipts: [],
     deliveryAttempts: [],
     returns: [],
     batchEdits: [],
     expenses: [],
-    wastage: seedWastage(),
-    batches: seededBatches,
+    wastage: [],
+    batches: [],
     movements: [],
-    transactions: seedOpeningTransactions(seededItems, seededBatches),
-    recipes: seedRecipes(),
-    payments: seedSupplierPayments(),
+    transactions: [],
+    recipes: [],
+    payments: [],
     saleDeductions: {},
     stockCounts: [],
     stockCountSettings: { varianceValueThreshold: 1000, varianceQtyThreshold: 5 },
-    locations: seedLocations(),
+    locations: [],
     transfers: [],
-    productionRecipes: seedProductionRecipes(),
+    productionRecipes: [],
     productionBatches: [],
     expenseCategories: seedExpenseCategories(),
     pettyMovements: [],
@@ -1935,6 +1468,9 @@ function buildInitialState(): InventoryState {
     auditEvents: [],
   });
 }
+
+/** Deterministic seeded baseline — exists ONLY for the §25 test harness
+ *  (`resetInventoryStore`); production never builds this state. */
 
 let state: InventoryState = buildInitialState();
 
@@ -3089,7 +2625,7 @@ export function deactivateRecipesForProduct(productName: string): number {
  * conversion the Recipes builder uses when costing a line.
  */
 export function recipeUnitDivisor(unit: ItemUnit): number {
-  return unit === 'kg' || unit === 'ltr' ? 1000 : 1;
+  return unit === 'kg' || unit === 'ltr' || unit === 'L' ? 1000 : 1;
 }
 
 /** One ingredient's resolved draw for a whole order (aggregated across lines). */
@@ -5459,7 +4995,8 @@ interface WastageInput {
   if (input.claimSupplierId && costImpact > 0) {
     const supplier = state.suppliers.find((s) => s.id === input.claimSupplierId);
     if (supplier) {
-      const applied = +Math.min(costImpact, supplier.outstanding).toFixed(2);
+      const trueOwed = computeSupplierBalance(state.suppliers, state.expenses, state.payments, supplier.id).outstanding;
+      const applied = +Math.min(costImpact, trueOwed).toFixed(2);
       if (applied > 0) {
         state.suppliers = state.suppliers.map((s) =>
           s.id === supplier.id ? { ...s, outstanding: +(s.outstanding - applied).toFixed(2) } : s,
@@ -6108,16 +5645,6 @@ function locationCode(name: string): string {
  * by the seeded items (via the shared LOCATIONS list). This backs the existing
  * free-text locations with real records WITHOUT moving a single unit of stock.
  */
-function seedLocations(): InventoryLocation[] {
-  return LOCATIONS.map((name) => ({
-    id: slugLocation(name),
-    name,
-    code: locationCode(name),
-    type: inferLocationType(name),
-    active: true,
-    description: '',
-  }));
-}
 
 /** The home location id where an item's stock lives before any transfer. */
 export function itemHomeLocationId(item: InventoryItem): string {
@@ -6560,52 +6087,6 @@ export interface ProductionBatch {
   notes: string;
 }
 
-function seedProductionRecipes(): ProductionRecipe[] {
-  return [
-    {
-      id: 1,
-      name: 'Marinated Chicken',
-      outputItemId: 21,
-      outputQty: 10, // 10 kg per standard batch
-      active: true,
-      // Item ids: 4 Chicken(kg), 16 Red Chili Powder(kg), 17 Turmeric(kg), 9 Cooking Oil(ltr)
-      lines: [
-        { itemId: 4, qty: 8000 }, // 8 kg chicken
-        { itemId: 16, qty: 150 }, // 150 g chili powder
-        { itemId: 17, qty: 100 }, // 100 g turmeric
-        { itemId: 9, qty: 500 }, //  500 ml oil
-      ],
-    },
-    {
-      id: 2,
-      name: 'Pizza Dough',
-      outputItemId: 22,
-      outputQty: 5, // 5 kg per standard batch
-      active: true,
-      // 8 Flour(kg), 9 Cooking Oil(ltr)
-      lines: [
-        { itemId: 8, qty: 4000 }, // 4 kg flour
-        { itemId: 9, qty: 200 }, //  200 ml oil
-      ],
-    },
-    {
-      id: 3,
-      name: 'Prepared Curry Sauce',
-      outputItemId: 23,
-      outputQty: 8, // 8 ltr per standard batch
-      active: true,
-      // 1 Tomatoes(kg), 2 Onions(kg), 9 Oil(ltr), 16 Chili(kg), 17 Turmeric(kg)
-      lines: [
-        { itemId: 1, qty: 4000 },
-        { itemId: 2, qty: 2000 },
-        { itemId: 9, qty: 700 },
-        { itemId: 16, qty: 120 },
-        { itemId: 17, qty: 80 },
-      ],
-    },
-  ];
-}
-
 export interface ProductionPreviewLine {
   itemId: number;
   itemName: string;
@@ -6959,6 +6440,8 @@ export interface SupplierBalance {
   billed: number;
   /** Effective outstanding = receiving + unpaid linked expenses ��� payments (floored at 0). */
   outstanding: number;
+  /** Refund / credit owed BACK by the supplier when paid > net billed (e.g. paid goods returned). */
+  returnCredit?: number;
 }
 
 /**
@@ -6985,6 +6468,7 @@ export function computeSupplierBalance(
     .reduce((sum, p) => sum + p.amount, 0)
     .toFixed(2);
   const billed = +(fromReceiving + outstandingExpenses).toFixed(2);
+  const returnCredit = paid > 0 && paid > billed ? +(paid - Math.max(0, billed)).toFixed(2) : 0;
   return {
     fromReceiving,
     billedExpenses,
@@ -6992,6 +6476,7 @@ export function computeSupplierBalance(
     paid,
     billed,
     outstanding: +Math.max(0, billed - paid).toFixed(2),
+    returnCredit,
   };
 }
 
@@ -7043,6 +6528,7 @@ export function computeReceiptSettlements(
   receipts: ReceivingLog[],
   payments: SupplierPayment[],
   supplierId: number,
+  returns: SupplierReturn[] = state.returns,
 ): Map<number, ReceiptSettlement> {
   // Oldest GRN first (stable tie-break on id) so FIFO allocation is deterministic.
   const mine = receipts
@@ -7051,12 +6537,26 @@ export function computeReceiptSettlements(
     .sort((a, b) =>
       a.dateReceived !== b.dateReceived ? (a.dateReceived < b.dateReceived ? -1 : 1) : a.id - b.id,
     );
-  const supplierPayments = payments.filter((p) => p.supplierId === supplierId);
+  const supplierPayments = payments
+    .filter((p) => p.supplierId === supplierId)
+    .slice()
+    .sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.id - b.id));
+
+  // Returns credited against each receipt reduce that receipt's net payable bill.
+  const returnedByReceipt = new Map<number, number>();
+  for (const rt of returns) {
+    if (rt.supplierId !== supplierId) continue;
+    returnedByReceipt.set(
+      rt.receiptId,
+      +((returnedByReceipt.get(rt.receiptId) ?? 0) + rt.creditAmount).toFixed(2),
+    );
+  }
 
   const billed = new Map<number, number>();
   const paid = new Map<number, number>();
   for (const r of mine) {
-    billed.set(r.id, receiptPayable(r));
+    const netBill = +Math.max(0, receiptPayable(r) - (returnedByReceipt.get(r.id) ?? 0)).toFixed(2);
+    billed.set(r.id, netBill);
     paid.set(r.id, 0);
   }
 
@@ -7067,22 +6567,41 @@ export function computeReceiptSettlements(
     paid.set(id, +((paid.get(id) ?? 0) + take).toFixed(2));
     return take;
   };
+  const refundFrom = (id: number, amount: number): number => {
+    const current = paid.get(id) ?? 0;
+    const take = Math.min(current, amount);
+    if (take <= 0) return 0;
+    paid.set(id, +(current - take).toFixed(2));
+    return take;
+  };
 
-  // Only payments EXPLICITLY earmarked to a GRN settle that GRN. A general /
-  // unlinked supplier payment (e.g. a prepayment or "part payment against
-  // outstanding") is NOT auto-applied to any receipt: doing so used to dump the
-  // floating credit onto the supplier's OLDEST open GRN, so a freshly received
-  // FIRST batch came out silently paid / half-paid while later batches stayed
-  // open. Every receipt now starts unpaid and is only ever marked paid once the
-  // user records a payment against it in Receipt Details. (Unlinked money still
-  // reduces the supplier's overall balance via computeSupplierBalance.)
   for (const p of supplierPayments) {
-    let remaining = p.amount;
     const linked = p.linkedReceiptIds ?? [];
-    if (linked.length === 0) continue;
-    for (const r of mine) {
-      if (remaining <= 0) break;
+    const targets = mine.filter(
+      (r) => linked.includes(r.id) || (p.poId != null && r.poId === p.poId),
+    );
+    if (targets.length === 0) continue;
+
+    if (p.amount < 0) {
+      let refund = Math.abs(p.amount);
+      for (const r of targets) {
+        if (refund <= 0.005) break;
+        refund = +(refund - refundFrom(r.id, refund)).toFixed(2);
+      }
+      continue;
+    }
+
+    let remaining = p.amount;
+    // Apply to explicitly linked receipts first, then any sibling GRNs on the same PO.
+    for (const r of targets) {
+      if (remaining <= 0.005) break;
       if (linked.includes(r.id)) remaining = +(remaining - applyTo(r.id, remaining)).toFixed(2);
+    }
+    if (remaining > 0.005 && p.poId != null) {
+      for (const r of targets) {
+        if (remaining <= 0.005) break;
+        if (r.poId === p.poId) remaining = +(remaining - applyTo(r.id, remaining)).toFixed(2);
+      }
     }
   }
 
@@ -7099,9 +6618,10 @@ export function computeReceiptSettlements(
 export function useReceiptSettlements(supplierId: number): Map<number, ReceiptSettlement> {
   const receipts = useReceipts();
   const payments = useSupplierPayments();
+  const returns = useSupplierReturns();
   return useMemo(
-    () => computeReceiptSettlements(receipts, payments, supplierId),
-    [receipts, payments, supplierId],
+    () => computeReceiptSettlements(receipts, payments, supplierId, returns),
+    [receipts, payments, supplierId, returns],
   );
 }
 
@@ -7821,23 +7341,22 @@ export const useSupplierReturns = () => useStore((s) => s.returns);
 /** Rule 15 — reactive batch-metadata edit audit trail. */
 export const useBatchEdits = () => useStore((s) => s.batchEdits);
 
-/* ------------------------- §25 test-harness surface ----------------------- */
+/* ------------------------- snapshot read surface -------------------------- */
 //
-// A tiny, non-reactive window onto the store used ONLY by the automated
-// goods-receipt workflow tests (spec §25). `getInventoryState()` returns the
-// live snapshot so an assertion can read any slice (POs, receipts, batches,
-// items, ledger, audit) after an action, and `resetInventoryStore()` rebuilds
-// the pristine seeded baseline so every test case runs in isolation. Neither
-// touches production behaviour — the UI never calls these.
+// A tiny, non-reactive window onto the store used ONLY by the automated checks.
+// `getInventoryState()` returns the live snapshot so an assertion can read any
+// slice (POs, receipts, batches, items, ledger, audit) after an action. It does
+// not touch production behaviour — the UI never calls it.
 
 /** Read the current store snapshot (non-reactive) — for tests / debugging. */
 export function getInventoryState(): InventoryState {
   return state;
 }
 
-/** Rebuild the fully-seeded baseline and notify subscribers. */
-export function resetInventoryStore(): void {
+/** Production reset: every inventory record returns to the honest empty state
+ *  (the one-time demo purge uses this; the expense-category picklist stays). */
+export function resetInventoryToEmpty(): void {
   state = buildInitialState();
-  state.items.forEach((i) => recalcItemBalance(i.id));
+  persistState();
   emit();
 }

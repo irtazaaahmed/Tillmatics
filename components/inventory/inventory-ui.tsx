@@ -9,6 +9,8 @@ import { useEffect, useRef, useState, useCallback, createContext, useContext } f
 import { createPortal } from 'react-dom';
 import { X, Star, Minus, Plus, CheckCircle2, AlertCircle, Info, Package, Settings2, ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { DateField } from '@/components/ui/date-field';
+import { SelectField } from '@/components/ui/select-field';
 import { formatMoney } from '@/lib/pos-store';
 
 /* ----------------------------- Tab navigation ----------------------------- */
@@ -127,8 +129,8 @@ export const moneyExact = (n: number) => formatMoney(n, true);
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
 const BTN: Record<Variant, string> = {
-  primary: 'bg-gray-900 text-white hover:bg-black',
-  secondary: 'bg-gray-100 text-gray-700 border border-gray-200 hover:bg-gray-200',
+  primary: 'bg-black text-white hover:bg-gray-800 shadow-sm',
+  secondary: 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50',
   ghost: 'text-gray-400 hover:text-gray-900 hover:bg-gray-50',
   danger: 'bg-red-50 text-red-600 border border-red-100 hover:bg-red-100',
 };
@@ -141,7 +143,7 @@ export function Button({
 }: { variant?: Variant } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button
-      className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${BTN[variant]} ${className}`}
+      className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-[12px] font-normal transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${BTN[variant]} ${className}`}
       {...props}
     >
       {children}
@@ -244,16 +246,36 @@ export function ActionIconBtn({
 
 export function FieldLabel({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <span className={cn('mb-1 block text-[11px] font-semibold uppercase tracking-widest text-gray-500', className)}>
+    <span className={cn('mb-1 block text-[10px] font-semibold uppercase tracking-widest text-gray-500', className)}>
       {children}
     </span>
   );
 }
 
 const FIELD =
-  'w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 placeholder:text-gray-400 transition-all duration-150 focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900/5';
+  'w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-[12px] font-normal text-gray-900 placeholder:text-gray-400 transition-all duration-150 focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900/5';
 
 export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
+  if (props.type === 'date') {
+    return (
+      <DateField
+        id={props.id}
+        value={typeof props.value === 'string' ? props.value : ''}
+        onChange={(iso) => {
+          props.onChange?.({
+            target: { value: iso },
+            currentTarget: { value: iso },
+          } as React.ChangeEvent<HTMLInputElement>);
+        }}
+        placeholder={props.placeholder ?? 'Pick a date'}
+        ariaLabel={props['aria-label']}
+        className={props.className}
+        disabled={props.disabled}
+        min={typeof props.min === 'string' ? props.min : undefined}
+        max={typeof props.max === 'string' ? props.max : undefined}
+      />
+    );
+  }
   return <input {...props} className={cn(FIELD, props.className)} />;
 }
 
@@ -265,11 +287,7 @@ export function Select({
   children,
   ...props
 }: React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return (
-    <select className={`${FIELD} cursor-pointer appearance-none pr-8 ${props.className ?? ''}`} {...props}>
-      {children}
-    </select>
-  );
+  return <SelectField {...props}>{children}</SelectField>;
 }
 
 /* -------------------------------- Badges ---------------------------------- */
@@ -294,7 +312,7 @@ export const STATUS_BADGE: Record<string, string> = {
   'In Stock': 'bg-emerald-100 text-emerald-700',
   'Low Stock': 'bg-amber-100 text-amber-700',
   'Out of Stock': 'bg-red-100 text-red-700',
-  Expired: 'bg-gray-100 text-gray-500',
+  Expired: 'rounded-sm bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
 };
 
 export const PO_BADGE: Record<string, string> = {
@@ -308,7 +326,7 @@ export const PO_BADGE: Record<string, string> = {
 };
 
 export const RESTOCK_BADGE: Record<string, string> = {
-  Requested: 'bg-gray-200 text-gray-700',
+  Requested: 'rounded-sm bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
   Approved: 'bg-blue-100 text-blue-700',
   Ordered: 'bg-indigo-100 text-indigo-700',
   'Partially Received': 'bg-amber-100 text-amber-700',
@@ -329,9 +347,9 @@ export const EXPENSE_BADGE: Record<string, string> = {
   Supplies: 'bg-emerald-100 text-emerald-700',
   Maintenance: 'bg-amber-100 text-amber-700',
   Marketing: 'bg-pink-100 text-pink-700',
-  Payroll: 'bg-gray-100 text-gray-700',
+  Payroll: 'rounded-sm bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
   Insurance: 'bg-cyan-100 text-cyan-700',
-  Other: 'bg-gray-100 text-gray-600',
+  Other: 'rounded-sm bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
 };
 
 export const EXPENSE_STATUS_BADGE: Record<string, string> = {
@@ -347,10 +365,10 @@ export const WASTAGE_BADGE: Record<string, string> = {
   Overproduction: 'bg-blue-100 text-blue-700',
   'Theft/Loss': 'bg-purple-100 text-purple-700',
   'Staff Meal/Comp': 'bg-cyan-100 text-cyan-700',
-  Other: 'bg-gray-100 text-gray-600',
+  Other: 'rounded-sm bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
 };
 
-export const CATEGORY_BADGE = 'bg-gray-100 text-gray-600';
+export const CATEGORY_BADGE = 'rounded-sm bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15';
 
 /* -------------------------------- Summary --------------------------------- */
 
@@ -491,9 +509,9 @@ export function Toggle({ checked, onChange, label, activeClassName = 'bg-gray-90
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 ${checked ? activeClassName : 'bg-gray-200'}`}
+      className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 ease-in-out focus:outline-none ${checked ? activeClassName : 'bg-gray-300'}`}
     >
-      <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform duration-150 ${checked ? 'translate-x-6' : 'translate-x-1'}`} />
+      <span className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow-sm transition duration-200 ease-in-out ${checked ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
     </button>
   );
 }
@@ -545,7 +563,7 @@ export function Modal({
         <div className="absolute inset-0 bg-gray-900/40 backdrop-blur-[1px]" onClick={onClose} />
         {/* Uniform fixed footprint for every inventory pop-up: same 880x640 shell
             (capped to the viewport) and the same black header as the New Product screen. */}
-        <div className={`relative z-10 flex h-[640px] max-h-[calc(100vh-2rem)] w-[880px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl${panelClassName ? ` ${panelClassName}` : ''}`}>
+        <div role="dialog" aria-modal="true" className={`relative z-10 flex h-[640px] max-h-[calc(100vh-2rem)] w-[880px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl${panelClassName ? ` ${panelClassName}` : ''}`}>
           <div className="flex items-center justify-between bg-black px-6 py-4">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-white ring-1 ring-white/15">
@@ -572,7 +590,7 @@ export function Modal({
             </div>
           </div>
           <div className={`inv-scroll min-h-0 flex-1 px-6 py-5 ${bodyClassName ?? 'overflow-y-auto'}`}>{children}</div>
-          {footer && <div className={cn('flex items-center justify-end gap-2.5 border-t border-gray-100 px-6 py-4 [&_button]:h-auto [&_button]:rounded-lg [&_button]:px-5 [&_button]:py-2 [&_button]:text-sm [&_button]:font-semibold', footerClassName)}>{footer}</div>}
+          {footer && <div className={cn('flex items-center justify-end gap-2.5 border-t border-gray-100 px-6 py-4 [&_button]:h-auto [&_button]:rounded-md [&_button]:px-4 [&_button]:py-2 [&_button]:!text-xs [&_button]:!font-[500]', footerClassName)}>{footer}</div>}
         </div>
       </div>
     </Portal>
@@ -602,12 +620,22 @@ export function Drawer({
     <Portal>
       <div className="fixed inset-0 z-[100]">
         <div className="absolute inset-0 bg-gray-900/40 backdrop-blur-[1px]" onClick={onClose} />
-        <div className={`absolute right-0 top-0 flex h-full max-w-[92vw] ${width} flex-col bg-white shadow-2xl`}>
-          <div className="flex items-center justify-between border-b border-gray-100 px-5 py-4">
-            <div className="min-w-0 text-sm font-bold text-gray-900">{title}</div>
-            <IconButton label="Close" onClick={onClose}>
-              <X className="h-4 w-4" />
-            </IconButton>
+        <div role="dialog" aria-modal="true" className={`absolute right-0 top-0 flex h-full max-w-[92vw] ${width} flex-col overflow-hidden bg-white shadow-2xl`}>
+          <div className="flex items-center justify-between bg-black px-6 py-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 text-white ring-1 ring-white/15">
+                <Package className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 text-base font-bold text-white">{title}</div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-5 w-5" />
+            </button>
           </div>
           <div className="inv-scroll flex-1 overflow-y-auto px-5 py-4">{children}</div>
           {footer && <div className="flex items-center justify-end gap-2 border-t border-gray-100 px-5 py-3">{footer}</div>}
@@ -652,15 +680,22 @@ export function EmptyPanel({
   title,
   hint,
   tone = 'gray',
+  row,
 }: {
-  icon: React.ComponentType<{ className?: string }>;
+  /** Ignored when `row` is set — a table's empty state carries no artwork. */
+  icon?: React.ComponentType<{ className?: string }>;
   title: string;
+  /** Ignored when `row` is set. */
   hint?: string;
   tone?: 'gray' | 'emerald';
+  /** The quiet one-line empty state every ERP table shares (Stock Levels set the
+   *  pattern): no plate, no second sentence, centred inside the cell. */
+  row?: boolean;
 }) {
+  if (row) return <p className="text-center text-[11px] font-medium text-slate-500">{title}</p>;
   return (
     <div className="flex flex-col items-center justify-center py-12 text-center">
-      <Icon className={`h-8 w-8 ${tone === 'emerald' ? 'text-emerald-500' : 'text-gray-300'}`} />
+      {Icon && <Icon className={`h-8 w-8 ${tone === 'emerald' ? 'text-emerald-500' : 'text-gray-300'}`} />}
       <p className={`mt-3 text-sm ${tone === 'emerald' ? 'text-gray-500' : 'text-gray-400'}`}>{title}</p>
       {hint && <p className="mt-1 max-w-sm text-xs text-gray-400 text-pretty">{hint}</p>}
     </div>

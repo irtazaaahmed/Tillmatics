@@ -116,7 +116,7 @@ export default function ApiScreen() {
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Catalogue" value={INTEGRATIONS.length} hint="Cards shared with the Integrations tab — one list, two views" icon={KeyRound} />
+        <Metric label="Catalogue" value={INTEGRATIONS.length} hint="One list, two views" icon={KeyRound} />
         <Metric
           label="Records on this device"
           value={stats.present}
@@ -126,14 +126,14 @@ export default function ApiScreen() {
         <Metric
           label="Marked connected"
           value={stats.marked}
-          hint="A switch this screen records — not a live connection to anyone"
+          hint="A recorded switch, not a live link"
           icon={CheckCircle2}
           tone={stats.marked ? 'warn' : 'neutral'}
         />
         <Metric
           label="Genuinely live"
           value={HARDWARE_LIVE.size}
-          hint="escpos and kds read real stores; every other card stores configuration and waits"
+          hint="escpos and kds read real stores; others wait"
           icon={ShieldAlert}
           tone={HARDWARE_LIVE.size ? 'good' : 'neutral'}
         />

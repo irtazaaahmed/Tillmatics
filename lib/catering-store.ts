@@ -160,7 +160,10 @@ export function addPackage(input: { label: string; perHead: number | string; not
   if (state.packages.some((p) => p.label.toLowerCase() === label.toLowerCase())) {
     return { ok: false, error: `A package called "${label}" already exists.` };
   }
-  const id = `pkg-${Date.now().toString(36)}`;
+  // Entropy suffix: two packages registered in the same millisecond (the demo
+  // seed does exactly that) previously minted the same id, which per-record
+  // cloud sync then treats as one document.
+  const id = `pkg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   commit({
     ...state,
     packages: [...state.packages, { id, label, perHead, note: (input.note ?? '').trim() }],

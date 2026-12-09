@@ -14,8 +14,7 @@
 
 import { useMemo, useState } from 'react';
 import { cn } from '@/lib/utils';
-import { Badge } from '@/components/inventory/inventory-ui';
-import { LiveEmptyState } from '@/components/operations/live-orders';
+import { Badge, EmptyPanel } from '@/components/inventory/inventory-ui';
 import { Search, Eye, UserPlus } from 'lucide-react';
 import { getCurrency } from '@/lib/pos-store';
 import {
@@ -170,7 +169,7 @@ export function CleanEmployeeTable({
       {/* Table */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
         <div className="min-h-0 flex-1 overflow-auto">
-          <table className={`row-accent w-full table-fixed border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`} style={{ minWidth: TABLE_MIN_W }}>
+          <table data-erp-table="true" className={`row-accent w-full table-fixed border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`} style={{ minWidth: TABLE_MIN_W }}>
             <colgroup>
               <col style={{ width: EMP_COL_W }} />
               <col style={{ width: PILL_COL_W }} />
@@ -199,12 +198,7 @@ export function CleanEmployeeTable({
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={9} className="px-3 py-0 align-middle">
-                    <LiveEmptyState
-                      filtered={false}
-                      title="No employees found"
-                      body="Staff added with Add Staff Member appear here."
-                      glyph={<img src="/icons/cashier.png" alt="" aria-hidden="true" className="w-[28.8px] h-[28.8px]" />}
-                    />
+                    <EmptyPanel row title="No employees found" />
                   </td>
                 </tr>
               )}

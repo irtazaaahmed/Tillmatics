@@ -40,10 +40,13 @@ const mkOrder = (over = {}) => ({
 });
 
 const { getSegments } = await import('../lib/crm-store.ts');
-const { getDeals } = await import('../lib/pos-deals.ts');
+const { getDeals, addDeal } = await import('../lib/pos-deals.ts');
 const realSegmentId = getSegments()[0]?.id;
-const realDeal = getDeals().find((d) => d.name?.trim());
-assert.ok(realSegmentId !== undefined && realDeal, 'fixture needs the crm-seeded segment + catalog deal');
+// The catalog ships empty, so the fixture authors its own combo instead of
+// borrowing one from seed data.
+assert.equal(getDeals().length, 0, 'combos must not ship seeded');
+const realDeal = addDeal({ name: 'Fixture Combo', price: 1200, description: 'authored by this check', items: [] });
+assert.ok(realSegmentId !== undefined && realDeal, 'fixture needs a crm segment + the authored deal');
 
 /* ---- 2. every refusal returns a reason and writes nothing ---- */
 const bad = [
