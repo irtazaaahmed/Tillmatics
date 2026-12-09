@@ -10,19 +10,17 @@ import type { TooltipPayload } from 'recharts';
 
 /* ------------------------------- Palette ------------------------------- */
 
-// True black-and-white monochrome ramp (black -> faint grey).
-export const CHART_SERIES = ['#000000', '#404040', '#737373', '#a3a3a3', '#d4d4d4'];
-
-export const CHART_INK = '#000000';
-export const CHART_SLATE = '#525252';
-export const CHART_MID = '#737373';
-export const CHART_LIGHT = '#a3a3a3';
+export const CHART_INK = 'light-dark(#000000, #fafafa)';
+export const CHART_SLATE = 'light-dark(#525252, #bfbfbf)';
+export const CHART_MID = 'light-dark(#737373, #a3a3a3)';
+export const CHART_LIGHT = 'light-dark(#a3a3a3, #737373)';
+export const CHART_SERIES = [CHART_INK, 'light-dark(#404040, #d4d4d4)', CHART_MID, CHART_LIGHT, 'light-dark(#d4d4d4, #525252)'];
 
 // Axis / grid tokens shared across every chart.
-export const GRID_STROKE = '#eeeeee';
-export const AXIS_LINE = { stroke: '#e5e5e5' as const };
-export const AXIS_TICK = { fill: '#737373', fontSize: 11, fontWeight: 500 } as const;
-export const TOOLTIP_CURSOR = { fill: 'rgba(0,0,0,0.05)' } as const;
+export const GRID_STROKE = 'light-dark(#eeeeee, #333333)';
+export const AXIS_LINE = { stroke: 'var(--border)' } as const;
+export const AXIS_TICK = { fill: CHART_MID, fontSize: 11, fontWeight: 500 } as const;
+export const TOOLTIP_CURSOR = { fill: 'light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 8%))' } as const;
 export const TOOLTIP_LINE_CURSOR = { stroke: '#a3a3a3', strokeWidth: 1, strokeDasharray: '4 4' } as const;
 
 /* ------------------------------- Tooltip ------------------------------- */
@@ -33,12 +31,14 @@ export function ChartTooltip({
   label,
   nameMap = {},
   valueMap = {},
+  hideIndicators = false,
 }: {
   active?: boolean;
   payload?: TooltipPayload;
   label?: string | number;
   nameMap?: Partial<Record<string, string>>;
   valueMap?: Partial<Record<string, (v: number) => string>>;
+  hideIndicators?: boolean;
 }) {
   if (!active || !payload || payload.length === 0) return null;
 
@@ -61,7 +61,7 @@ export function ChartTooltip({
           return (
             <div key={`${key}-${i}`} className="flex items-center justify-between gap-6 text-xs">
               <span className="flex items-center gap-1.5 text-gray-500 dark:text-gray-400">
-                <span className="h-2 w-2 rounded-[3px]" style={{ backgroundColor: color }} />
+                {!hideIndicators && <span className="h-2 w-2 rounded-[3px]" style={{ backgroundColor: color }} />}
                 {nameMap[key] ?? entry.name ?? key}
               </span>
               <span className="font-bold tabular-nums text-gray-900 dark:text-gray-50">{value}</span>

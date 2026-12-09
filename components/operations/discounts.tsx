@@ -1,4 +1,5 @@
 'use client';
+import { Input } from '@/components/ui/input';
 
 import { useMemo, useState } from 'react';
 import {
@@ -27,7 +28,6 @@ import {
 } from '@/lib/pos-store';
 import {
   StatusBadge,
-  EmptyState,
   FilterBar,
   FilterSelect,
   SearchInput,
@@ -35,6 +35,7 @@ import {
   orderLabel,
   dateTimeLabel,
 } from '@/components/operations/operations-ui';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 
 /**
  * Discounts — Operations management screen.
@@ -111,13 +112,13 @@ function Toggle({
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-black/20 disabled:cursor-not-allowed disabled:opacity-40 ${
+      className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${
         checked ? 'bg-black' : 'bg-gray-300'
       }`}
     >
       <span
-        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-          checked ? 'translate-x-4' : 'translate-x-0.5'
+        className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow-sm transition duration-200 ease-in-out ${
+          checked ? 'translate-x-3.5' : 'translate-x-0.5'
         }`}
       />
     </button>
@@ -310,7 +311,7 @@ function DiscountForm({
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
               <FieldLabel>Start date (optional)</FieldLabel>
-              <input
+              <Input
                 type="date"
                 value={draft.startDate || ''}
                 onChange={(e) => set('startDate', e.target.value)}
@@ -319,7 +320,7 @@ function DiscountForm({
             </label>
             <label className="block">
               <FieldLabel>End date (optional)</FieldLabel>
-              <input
+              <Input
                 type="date"
                 value={draft.endDate || ''}
                 onChange={(e) => set('endDate', e.target.value)}
@@ -428,38 +429,37 @@ function UsageModal({ discount, onClose }: { discount: PosDiscount; onClose: () 
         </div>
 
         <div className="space-y-4 p-5">
-          {applied.length === 0 ? (
-            <EmptyState
-              icon={BarChart3}
-              title="No redemptions yet"
-              message="No orders have applied this discount yet. When the cashier uses it at checkout, those orders will appear here."
-            />
-          ) : (
-            <div className="overflow-hidden rounded-xl border border-gray-200">
-              <table className="w-full border-collapse text-sm">
-                <thead>
-                  <tr className="bg-gray-50 text-left text-xs font-bold uppercase tracking-wide text-gray-500">
-                    <th className="px-3 py-2">Order #</th>
-                    <th className="px-3 py-2">Date / Time</th>
-                    <th className="px-3 py-2 text-right">Discount</th>
-                    <th className="px-3 py-2 text-right">Order Total</th>
+          <div className="overflow-hidden rounded-xl border border-gray-200">
+            <table data-erp-table="true" className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="bg-gray-50 text-left text-xs font-bold uppercase tracking-wide text-gray-500">
+                  <th className="px-3 py-2">Order #</th>
+                  <th className="px-3 py-2">Date / Time</th>
+                  <th className="px-3 py-2 text-right">Discount</th>
+                  <th className="px-3 py-2 text-right">Order Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {applied.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No redemptions yet" />
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {applied.map((o) => (
-                    <tr key={`${o.orderNumber}-${o.createdAt}`} className="border-t border-gray-100">
-                      <td className="px-3 py-2 font-semibold text-gray-900">{orderLabel(o.orderNumber)}</td>
-                      <td className="px-3 py-2 text-gray-500">{dateTimeLabel(o.createdAt)}</td>
-                      <td className="px-3 py-2 text-right font-semibold tabular-nums text-red-600">
-                        -{currency(o.discount?.amount || 0)}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-gray-900">{currency(o.total)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                )}
+                {applied.map((o) => (
+                  <tr key={`${o.orderNumber}-${o.createdAt}`} className="border-t border-gray-100">
+                    <td className="px-3 py-2 font-semibold text-gray-900">{orderLabel(o.orderNumber)}</td>
+                    <td className="px-3 py-2 text-gray-500">{dateTimeLabel(o.createdAt)}</td>
+                    <td className="px-3 py-2 text-right font-semibold tabular-nums text-red-600">
+                      -{currency(o.discount?.amount || 0)}
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums text-gray-900">{currency(o.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
 
           <div className="flex justify-end">
             <button
@@ -631,7 +631,7 @@ export default function Discounts() {
 
       <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       {/* KPIs */}
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
@@ -671,35 +671,29 @@ export default function Discounts() {
         subtitle="Managed rules shared live with the cashier checkout"
         action={<ResultCount shown={filtered.length} total={discounts.filter((d) => !d.archived || statusFilter === 'archived' || statusFilter === 'all').length} noun="rules" />}
       >
-        {discounts.length === 0 ? (
-          <EmptyState
-            icon={Tag}
-            title="No discounts yet"
-            message="Create your first discount rule with the New Discount button. It will immediately be available to the cashier."
-          />
-        ) : filtered.length === 0 ? (
-          <EmptyState
-            icon={Tag}
-            title="No matching discounts"
-            message="No discount rules match the selected filters. Try changing the status or type filter."
-          />
-        ) : (
-          <div className="-mx-1 overflow-x-auto">
-            <table className="w-full min-w-[880px] border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
-                  <th className="px-3 py-2.5">Name</th>
-                  <th className="px-3 py-2.5">Type</th>
-                  <th className="px-3 py-2.5">Value</th>
-                  <th className="px-3 py-2.5">Applies To</th>
-                  <th className="px-3 py-2.5 text-center">Active</th>
-                  <th className="px-3 py-2.5 text-right">Usage</th>
-                  <th className="px-3 py-2.5">Valid Dates</th>
-                  <th className="px-3 py-2.5 text-right">Actions</th>
+        <div className="-mx-1 overflow-x-auto">
+          <table data-erp-table="true" className="w-full min-w-[880px] border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-gray-200 bg-black text-left text-xs font-bold uppercase tracking-wide text-gray-100">
+                <th className="px-3 py-2.5">Name</th>
+                <th className="px-3 py-2.5">Type</th>
+                <th className="px-3 py-2.5">Value</th>
+                <th className="px-3 py-2.5">Applies To</th>
+                <th className="px-3 py-2.5 text-center">Active</th>
+                <th className="px-3 py-2.5 text-right">Usage</th>
+                <th className="px-3 py-2.5">Valid Dates</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title={discounts.length === 0 ? 'No discounts yet' : 'No matching discounts'} />
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {filtered.map((d) => {
+              )}
+              {filtered.map((d) => {
                   const TypeIcon = TYPE_ICON[d.type];
                   const st = statusOf(d);
                   return (
@@ -782,7 +776,7 @@ export default function Discounts() {
                             className="rounded-md p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900"
                             title="Edit"
                           >
-                            <Pencil className="h-4 w-4" />
+                            <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                           </button>
                           <button
                             type="button"
@@ -791,7 +785,7 @@ export default function Discounts() {
                             className="rounded-md p-1.5 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600"
                             title="Delete"
                           >
-                            <Trash2 className="h-4 w-4" />
+                            <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                           </button>
                         </div>
                       </td>
@@ -801,7 +795,6 @@ export default function Discounts() {
               </tbody>
             </table>
           </div>
-        )}
       </Panel>
 
       {formFor && <DiscountForm initial={formFor} onClose={() => setFormFor(null)} onSave={handleSave} />}

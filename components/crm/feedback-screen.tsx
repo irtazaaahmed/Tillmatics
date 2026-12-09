@@ -1,44 +1,42 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+// CRM ▸ Feedback & Complaints — Guest Ratings, Replies, and Complaint Resolution Queue.
+
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  CalendarClock,
+  BarChart3,
   CheckCheck,
+  ChevronDown,
   CircleDollarSign,
-  Clock3,
   Inbox,
-  LifeBuoy,
   MessageSquare,
-  MessageSquareText,
-  PhoneCall,
-  Plus,
+  Search,
   Send,
-  ShieldAlert,
+  SlidersHorizontal,
   Star,
 } from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { DateField } from '@/components/ui/date-field';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  EmptyState,
-  FIELD,
-  Metric,
-  Panel,
-  Scroll,
-  StatusChip,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  Toolbar,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  Textarea,
+  useToast,
+} from '@/components/inventory/inventory-ui';
 import {
+  ageDays,
   assignComplaint,
   COMPLAINT_CATEGORIES,
   COMPLAINT_MOVES,
   complaintStats,
-  feedbackStats,
   FEEDBACK_CATEGORIES,
+  feedbackStats,
   moveComplaint,
   NOT_ON_FILE,
   openComplaint,
@@ -46,7 +44,6 @@ import {
   recordFeedback,
   respondToFeedback,
   ticketOnFile,
-  ageDays,
 } from '@/lib/feedback-log';
 import {
   useComplaints,
@@ -55,95 +52,153 @@ import {
   type Complaint,
   type ComplaintCategory,
   type ComplaintStatus,
+  type Feedback,
   type FeedbackCategory,
   type Priority,
 } from '@/lib/crm-store';
 import { formatMoney, usePosOrders } from '@/lib/pos-store';
-import { currency } from '@/components/reports/report-ui';
 import { useStaff } from '@/lib/staff-store';
 import { fullName, todayISO } from '@/components/staff/staff-data';
 import { actorName } from '@/lib/session-store';
-import { cn } from '@/lib/utils';
+import { registerExportProvider } from '@/lib/csv-export';
+import { clickToChatLink } from '@/lib/whatsapp-store';
 
-type Mode = 'feedback' | 'complaints';
-type UiFeedback = { kind: 'ok' | 'bad' | 'warn'; text: string } | null;
+/* -------------------------------- Constants ------------------------------- */
 
-const PRIORITY_TONE: Record<Priority, 'bad' | 'warn' | 'idle'> = {
-  Critical: 'bad',
-  High: 'warn',
-  Medium: 'idle',
-  Low: 'idle',
+const rs = (n: number) => formatMoney(n, true);
+
+type ViewMode = 'feedback' | 'complaints';
+
+const SENTIMENT_TONE: Record<string, string> = {
+  Positive: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  Neutral: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  Negative: 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/15',
 };
 
-const STATUS_TONE: Record<ComplaintStatus, 'good' | 'warn' | 'bad' | 'idle'> = {
-  Open: 'warn',
-  'In Progress': 'idle',
-  Escalated: 'bad',
-  Resolved: 'good',
-  Closed: 'idle',
+const PRIORITY_TONE: Record<Priority, string> = {
+  Critical: 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/15',
+  High: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  Medium: 'bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
+  Low: 'bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
 };
 
-const SENTIMENT_TONE: Record<string, 'good' | 'warn' | 'bad'> = {
-  Positive: 'good',
-  Neutral: 'warn',
-  Negative: 'bad',
+const STATUS_TONE: Record<ComplaintStatus, string> = {
+  Open: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  'In Progress': 'bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-600/15',
+  Escalated: 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/15',
+  Resolved: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  Closed: 'bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
 };
 
-/** The label a quoted ticket gets — derived from the till's own order list. */
-function TicketLabel({ orderId, onFile }: { orderId: string | null; onFile: boolean }) {
-  if (!orderId) return <span className="text-[11px] text-muted-foreground">no ticket quoted</span>;
-  return onFile ? (
-    <span className="tabular-nums text-foreground" title="This ticket exists in the till's order list">#{orderId} · on file</span>
-  ) : (
-    <span title="No settled or open order carries this ticket number on this till">
-      <StatusChip tone="warn" label={`${orderId} · not on file`} />
-    </span>
+const FB_COLS = [165, 110, 120, 270, 105, 115, 105];
+const FB_MIN_W = FB_COLS.reduce((a, b) => a + b, 0);
+
+const CO_COLS = [230, 95, 115, 80, 125, 115, 120, 100];
+const CO_MIN_W = CO_COLS.reduce((a, b) => a + b, 0);
+
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
   );
 }
 
-/**
- * Guest feedback and complaints — the CRM's intake screen.
- *
- * The two tables live inside the CRM store and nothing else in the app writes
- * them, so this screen leads with intake, not a buried modal. Every figure shown
- * is derived by lib/feedback-log from rows that actually exist; a rating, reply,
- * or compensation that was never written is reported as absent, never estimated.
- * All writes go through the log's validated mutators, each of which records its
- * own entry in the staff activity audit — this screen makes no audit calls.
- */
+/* ---------------------------------- Root ---------------------------------- */
+
 export default function FeedbackScreen() {
   const feedbackRows = useFeedback();
   const complaintRows = useComplaints();
   const customers = useCustomers();
   const staff = useStaff();
   const orders = usePosOrders();
+  const { push } = useToast();
 
-  const [mode, setMode] = useState<Mode>('feedback');
-  const [feedback, setFeedback] = useState<UiFeedback>(null);
+  const [mode, setMode] = useState<ViewMode>('feedback');
+  const [modeOpen, setModeOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [fbSentiment, setFbSentiment] = useState<'all' | 'Positive' | 'Neutral' | 'Negative'>('all');
+  const [fbCatFilter, setFbCatFilter] = useState<string>('all');
+  const [fbReplyFilter, setFbReplyFilter] = useState<'all' | 'unreplied' | 'replied'>('all');
+  const [coStatusFilter, setCoStatusFilter] = useState<'all' | ComplaintStatus>('all');
+  const [coPrioFilter, setCoPrioFilter] = useState<'all' | Priority>('all');
+  const [coFocusFilter, setCoFocusFilter] = useState<'all' | 'overdue' | 'unassigned'>('all');
+  const [insightsOpen, setInsightsOpen] = useState(false);
 
-  const [fbForm, setFbForm] = useState({
-    customerId: String(NOT_ON_FILE),
-    customerName: '',
-    rating: '',
-    category: '',
-    comment: '',
-    date: todayISO(),
-    orderId: '',
-    isPublic: false,
-  });
-  const [coForm, setCoForm] = useState({
-    customerId: String(NOT_ON_FILE),
-    customerName: '',
-    category: '',
-    priority: '',
-    subject: '',
-    description: '',
-    date: todayISO(),
-    orderId: '',
-    followUpDate: '',
-  });
-  const [reply, setReply] = useState<{ id: number; text: string } | null>(null);
-  const [resolving, setResolving] = useState<{ id: number; resolution: string; compensation: string } | null>(null);
+  // Log Feedback modal
+  const [fbOpen, setFbOpen] = useState(false);
+  const [fbCustomerId, setFbCustomerId] = useState(String(NOT_ON_FILE));
+  const [fbName, setFbName] = useState('');
+  const [fbRating, setFbRating] = useState('5');
+  const [fbCategory, setFbCategory] = useState<FeedbackCategory>('Food Quality');
+  const [fbComment, setFbComment] = useState('');
+  const [fbDate, setFbDate] = useState(() => todayISO());
+  const [fbOrderId, setFbOrderId] = useState('');
+  const [fbErr, setFbErr] = useState<string | null>(null);
+
+  // Log Complaint modal
+  const [coOpen, setCoOpen] = useState(false);
+  const [coCustomerId, setCoCustomerId] = useState(String(NOT_ON_FILE));
+  const [coName, setCoName] = useState('');
+  const [coCategory, setCoCategory] = useState<ComplaintCategory>('Food Quality');
+  const [coPriority, setCoPriority] = useState<Priority>('Medium');
+  const [coSubject, setCoSubject] = useState('');
+  const [coDesc, setCoDesc] = useState('');
+  const [coDate, setCoDate] = useState(() => todayISO());
+  const [coOrderId, setCoOrderId] = useState('');
+  const [coFollowUp, setCoFollowUp] = useState('');
+  const [coErr, setCoErr] = useState<string | null>(null);
+
+  // Reply modal
+  const [replyTarget, setReplyTarget] = useState<Feedback | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replyErr, setReplyErr] = useState<string | null>(null);
+
+  // Manage Complaint modal
+  const [manageTarget, setManageTarget] = useState<Complaint | null>(null);
+  const [assignee, setAssignee] = useState('');
+  const [nextStatus, setNextStatus] = useState<ComplaintStatus>('In Progress');
+  const [resolution, setResolution] = useState('');
+  const [compensation, setCompensation] = useState('0');
+  const [manageErr, setManageErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onFb = () => {
+      setMode('feedback');
+      setFbCustomerId(String(NOT_ON_FILE));
+      setFbName('');
+      setFbRating('5');
+      setFbCategory('Food Quality');
+      setFbComment('');
+      setFbDate(todayISO());
+      setFbOrderId('');
+      setFbErr(null);
+      setFbOpen(true);
+    };
+    const onCo = () => {
+      setMode('complaints');
+      setCoCustomerId(String(NOT_ON_FILE));
+      setCoName('');
+      setCoCategory('Food Quality');
+      setCoPriority('Medium');
+      setCoSubject('');
+      setCoDesc('');
+      setCoDate(todayISO());
+      setCoOrderId('');
+      setCoFollowUp('');
+      setCoErr(null);
+      setCoOpen(true);
+    };
+    window.addEventListener('pos:crm-log-feedback', onFb as EventListener);
+    window.addEventListener('pos:crm-log-complaint', onCo as EventListener);
+    return () => {
+      window.removeEventListener('pos:crm-log-feedback', onFb as EventListener);
+      window.removeEventListener('pos:crm-log-complaint', onCo as EventListener);
+    };
+  }, []);
 
   const stats = useMemo(() => feedbackStats(feedbackRows), [feedbackRows]);
   const cstats = useMemo(() => complaintStats(complaintRows), [complaintRows]);
@@ -154,820 +209,1140 @@ export default function FeedbackScreen() {
     return set;
   }, [feedbackRows, complaintRows, orders]);
 
-  const unanswered = feedbackRows.filter((r) => !r.response);
-  const needsMove = complaintRows.filter((c) => c.status === 'Open' || c.status === 'In Progress' || c.status === 'Escalated');
-  const awaitingClosure = complaintRows.filter((c) => c.status === 'Resolved');
+  const filteredFeedback = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return feedbackRows.filter((f) => {
+      if (fbSentiment !== 'all' && f.sentiment !== fbSentiment) return false;
+      if (fbCatFilter !== 'all' && f.category !== fbCatFilter) return false;
+      if (fbReplyFilter === 'unreplied' && !!f.response) return false;
+      if (fbReplyFilter === 'replied' && !f.response) return false;
+      if (!q) return true;
+      return [f.customerName, f.category, f.comment, f.sentiment, f.orderId ?? ''].some((v) =>
+        v.toLowerCase().includes(q),
+      );
+    });
+  }, [feedbackRows, fbSentiment, fbCatFilter, fbReplyFilter, search]);
 
-  function act(run: () => { ok: boolean; error?: string }, done: string) {
-    const out = run();
-    setFeedback(out.ok ? { kind: 'ok', text: done } : { kind: 'bad', text: out.error ?? 'That action was refused.' });
-    setReply(null);
-    setResolving(null);
-  }
+  const filteredComplaints = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const today = todayISO();
+    return complaintRows.filter((c) => {
+      if (coStatusFilter !== 'all' && c.status !== coStatusFilter) return false;
+      if (coPrioFilter !== 'all' && c.priority !== coPrioFilter) return false;
+      if (coFocusFilter === 'overdue') {
+        const active = c.status !== 'Resolved' && c.status !== 'Closed';
+        if (!active || !c.followUpDate || c.followUpDate >= today) return false;
+      }
+      if (coFocusFilter === 'unassigned' && c.assignedTo) return false;
+      if (!q) return true;
+      return [c.customerName, c.subject, c.category, c.status, c.priority, c.assignedTo ?? ''].some((v) =>
+        v.toLowerCase().includes(q),
+      );
+    });
+  }, [complaintRows, coStatusFilter, coPrioFilter, coFocusFilter, search]);
 
-  function submitFeedback(e: React.FormEvent) {
-    e.preventDefault();
-    const out = recordFeedback(
-      {
-        customerId: Number(fbForm.customerId),
-        customerName: fbForm.customerName,
-        rating: fbForm.rating,
-        category: fbForm.category as FeedbackCategory,
-        comment: fbForm.comment,
-        date: fbForm.date,
-        orderId: fbForm.orderId,
-        isPublic: fbForm.isPublic,
-      },
-      actorName(),
+  useEffect(() => {
+    return registerExportProvider('feedback', () => {
+      if (mode === 'feedback') {
+        return {
+          filename: 'crm-guest-feedback',
+          headers: ['Date', 'Guest', 'Rating', 'Sentiment', 'Category', 'Comment', 'Ticket', 'Reply', 'Responded By'],
+          rows: filteredFeedback.map((f) => [
+            f.date,
+            f.customerName,
+            f.rating,
+            f.sentiment,
+            f.category,
+            f.comment,
+            f.orderId ?? '',
+            f.response ?? '',
+            f.respondedBy ?? '',
+          ]),
+        };
+      }
+      return {
+        filename: 'crm-complaints-queue',
+        headers: ['Date', 'Guest', 'Subject', 'Category', 'Priority', 'Status', 'Age (Days)', 'Owner', 'Follow-Up', 'Compensation'],
+        rows: filteredComplaints.map((c) => [
+          c.date,
+          c.customerName,
+          c.subject,
+          c.category,
+          c.priority,
+          c.status,
+          ageDays(c.date),
+          c.assignedTo ?? 'Unassigned',
+          c.followUpDate ?? '',
+          c.compensation,
+        ]),
+      };
+    });
+  }, [mode, filteredFeedback, filteredComplaints]);
+
+  const categoryInsights = useMemo(() => {
+    const map = new Map<string, { category: string; count: number; ratingSum: number; neg: number; complaints: number }>();
+    for (const f of feedbackRows) {
+      const cur = map.get(f.category) ?? { category: f.category, count: 0, ratingSum: 0, neg: 0, complaints: 0 };
+      cur.count += 1;
+      cur.ratingSum += f.rating;
+      if (f.sentiment === 'Negative') cur.neg += 1;
+      map.set(f.category, cur);
+    }
+    for (const c of complaintRows) {
+      const cur = map.get(c.category) ?? { category: c.category, count: 0, ratingSum: 0, neg: 0, complaints: 0 };
+      cur.complaints += 1;
+      map.set(c.category, cur);
+    }
+    return [...map.values()].sort((a, b) => b.count + b.complaints - (a.count + a.complaints));
+  }, [feedbackRows, complaintRows]);
+
+  const escalateFeedbackToComplaint = (f: Feedback) => {
+    setMode('complaints');
+    setCoCustomerId(String(f.customerId || NOT_ON_FILE));
+    setCoName(f.customerName);
+    setCoCategory(
+      (COMPLAINT_CATEGORIES as readonly string[]).includes(f.category)
+        ? (f.category as ComplaintCategory)
+        : 'Food Quality',
     );
-    if (!out.ok) return setFeedback({ kind: 'bad', text: out.error });
-    setFeedback({ kind: 'ok', text: `Feedback from ${out.row.customerName} recorded at ${out.row.rating}/5. Its sentiment was derived from that rating.` });
-    setFbForm((f) => ({ ...f, customerName: '', rating: '', category: '', comment: '', orderId: '', isPublic: false }));
-  }
+    setCoPriority(f.rating <= 1 ? 'Critical' : 'High');
+    setCoSubject(`Escalated ${f.rating}★ review — ${f.category}`);
+    setCoDesc(f.comment);
+    setCoDate(todayISO());
+    setCoOrderId(f.orderId ?? '');
+    setCoFollowUp(todayISO());
+    setCoErr(null);
+    setCoOpen(true);
+  };
 
-  function submitComplaint(e: React.FormEvent) {
-    e.preventDefault();
-    const out = openComplaint(
-      {
-        customerId: Number(coForm.customerId),
-        customerName: coForm.customerName,
-        category: coForm.category as ComplaintCategory,
-        priority: coForm.priority as Priority,
-        subject: coForm.subject,
-        description: coForm.description,
-        date: coForm.date,
-        orderId: coForm.orderId,
-        followUpDate: coForm.followUpDate,
-      },
-      actorName(),
-    );
-    if (!out.ok) return setFeedback({ kind: 'bad', text: out.error });
-    setFeedback({ kind: 'ok', text: `Complaint “${out.row.subject}” opened. Nothing is promised yet — resolution and compensation stay empty until someone writes them.` });
-    setCoForm((f) => ({ ...f, customerName: '', subject: '', description: '', orderId: '', followUpDate: '' }));
-  }
-
-  const guestOptions = (
-    <>
-      <option value={String(NOT_ON_FILE)}>Walk-in / not on the CRM</option>
-      {customers.map((c) => (
-        <option key={c.id} value={String(c.id)}>
-          {c.name}
-        </option>
-      ))}
-    </>
+  const totalComp = useMemo(
+    () => filteredComplaints.reduce((s, c) => s + (c.compensation || 0), 0),
+    [filteredComplaints],
   );
 
-  const fbColumns: TableColumn[] = [
-    { label: 'Guest', width: 148 },
-    { label: 'Rating', width: 128 },
-    { label: 'Category', width: 100 },
-    { label: 'What they said', width: 264 },
-    { label: 'Logged', width: 100 },
-    { label: 'Ticket', width: 128 },
-    { label: 'Reply', width: 116 },
-  ];
+  const handleSaveFeedback = () => {
+    setFbErr(null);
+    const out = recordFeedback(
+      {
+        customerId: Number(fbCustomerId),
+        customerName: fbName,
+        rating: fbRating,
+        category: fbCategory,
+        comment: fbComment,
+        date: fbDate,
+        orderId: fbOrderId,
+      },
+      actorName(),
+    );
+    if (!out.ok) {
+      setFbErr(out.error);
+      return;
+    }
+    push(`Recorded ${out.row.rating}/5 feedback from ${out.row.customerName}`);
+    setFbOpen(false);
+  };
 
-  const coColumns: TableColumn[] = [
-    { label: 'Complaint', width: 224 },
-    { label: 'Priority', width: 92 },
-    { label: 'Status', width: 116 },
-    { label: 'Age', width: 76 },
-    { label: 'Owner', width: 128 },
-    { label: 'Follow-up', width: 112 },
-    { label: 'Ticket', width: 128 },
-    { label: 'Compensation', width: 112, align: 'right' },
-  ];
+  const handleSaveComplaint = () => {
+    setCoErr(null);
+    const out = openComplaint(
+      {
+        customerId: Number(coCustomerId),
+        customerName: coName,
+        category: coCategory,
+        priority: coPriority,
+        subject: coSubject,
+        description: coDesc,
+        date: coDate,
+        orderId: coOrderId,
+        followUpDate: coFollowUp,
+      },
+      actorName(),
+    );
+    if (!out.ok) {
+      setCoErr(out.error);
+      return;
+    }
+    push(`Opened complaint "${out.row.subject}"`);
+    setCoOpen(false);
+  };
+
+  const handleSendReply = () => {
+    if (!replyTarget) return;
+    setReplyErr(null);
+    const out = respondToFeedback(replyTarget.id, replyText, actorName());
+    if (!out.ok) {
+      setReplyErr(out.error);
+      return;
+    }
+    push(`Replied to ${replyTarget.customerName}`);
+    setReplyTarget(null);
+  };
+
+  const openManage = (c: Complaint) => {
+    const moves = COMPLAINT_MOVES[c.status];
+    setManageTarget(c);
+    setAssignee(c.assignedTo ?? '');
+    setNextStatus(moves[0] ?? c.status);
+    setResolution(c.resolution ?? '');
+    setCompensation(String(c.compensation || 0));
+    setManageErr(null);
+  };
+
+  const handleUpdateComplaint = () => {
+    if (!manageTarget) return;
+    setManageErr(null);
+    if (assignee && assignee !== manageTarget.assignedTo) {
+      const aOut = assignComplaint(manageTarget.id, assignee, actorName());
+      if (!aOut.ok) {
+        setManageErr(aOut.error);
+        return;
+      }
+    }
+    const moves = COMPLAINT_MOVES[manageTarget.status];
+    if (moves.includes(nextStatus)) {
+      const mOut = moveComplaint(
+        manageTarget.id,
+        nextStatus,
+        {
+          resolution: nextStatus === 'Resolved' ? resolution : undefined,
+          compensation: nextStatus === 'Resolved' ? compensation : undefined,
+        },
+        actorName(),
+      );
+      if (!mOut.ok) {
+        setManageErr(mOut.error);
+        return;
+      }
+    }
+    push(`Updated complaint "${manageTarget.subject}"`);
+    setManageTarget(null);
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {mode === 'feedback' ? (
           <>
-            <Metric label="Entries on file" value={stats.count} hint="Rows in the CRM feedback table. This screen is the only place the app writes them." icon={Inbox} tone="neutral" />
-            <Metric
-              label="Average rating"
-              value={stats.avg ?? '—'}
-              hint={stats.avg === null ? 'No rating is on file yet, so there is no average to show.' : 'Mean of the stored 1–5 ratings, to one decimal.'}
+            <StatCard
+              label="Feedback Entries"
+              value={String(stats.count)}
+              delta=""
+              positive
+              hint={`${stats.unanswered} awaiting reply`}
+              icon={Inbox}
+            />
+            <StatCard
+              label="Average Rating"
+              value={stats.avg !== null ? `${stats.avg.toFixed(1)} / 5` : '—'}
+              delta=""
+              positive={stats.avg === null || stats.avg >= 4}
+              hint="Derived from logged guest stars"
               icon={Star}
-              tone={stats.avg !== null && stats.avg < 3 ? 'bad' : 'neutral'}
             />
-            <Metric
-              label="Awaiting a reply"
-              value={stats.unanswered}
-              hint="Entries nobody has answered. Each can be answered exactly once."
-              icon={MessageSquareText}
-              tone={stats.unanswered ? 'warn' : 'good'}
+            <StatCard
+              label="Negative Reviews"
+              value={String(stats.negative)}
+              delta=""
+              positive={stats.negative === 0}
+              hint={`${stats.count - stats.negative} positive or neutral`}
+              icon={CheckCheck}
             />
-            <Metric
-              label="Negative entries"
-              value={stats.negative}
-              hint="Rated 2/5 or lower — the list worth a phone call."
-              icon={PhoneCall}
-              tone={stats.negative ? 'bad' : 'good'}
+            <StatCard
+              label="Active Complaints"
+              value={String(cstats.active + cstats.escalated)}
+              delta=""
+              positive={cstats.active + cstats.escalated === 0}
+              hint={`${cstats.count} total complaints logged`}
+              icon={AlertTriangle}
             />
           </>
         ) : (
           <>
-            <Metric label="Active complaints" value={cstats.active} hint="Open or In Progress on the register, counted from the rows themselves." icon={AlertTriangle} tone={cstats.active ? 'warn' : 'good'} />
-            <Metric label="Escalated" value={cstats.escalated} hint="Raised past counter level; every escalation is audited by the store." icon={ShieldAlert} tone={cstats.escalated ? 'bad' : 'good'} />
-            <Metric
-              label="Follow-up overdue"
-              value={cstats.followUpDue}
-              hint="Stored follow-up dates that passed on complaints that were never closed."
-              icon={CalendarClock}
-              tone={cstats.followUpDue ? 'warn' : 'good'}
+            <StatCard
+              label="Active Complaints"
+              value={String(cstats.active + cstats.escalated)}
+              delta=""
+              positive={cstats.active + cstats.escalated === 0}
+              hint={`${cstats.count} total logged`}
+              icon={AlertTriangle}
             />
-            <Metric
-              label="Compensation given"
-              value={currency(cstats.compensation)}
-              hint={`${formatMoney(cstats.compensation)} exact — only ever counted on complaints whose resolution is written down.`}
+            <StatCard
+              label="Escalated"
+              value={String(cstats.escalated)}
+              delta=""
+              positive={cstats.escalated === 0}
+              hint="Requires manager follow-up"
+              icon={MessageSquare}
+            />
+            <StatCard
+              label="Resolved / Closed"
+              value={String(cstats.awaitingClosure + cstats.closed)}
+              delta=""
+              positive
+              hint={`${cstats.awaitingClosure} resolved · ${cstats.closed} closed`}
+              icon={CheckCheck}
+            />
+            <StatCard
+              label="Compensation"
+              value={rs(cstats.compensation)}
+              delta=""
+              positive={cstats.compensation === 0}
+              hint="Total guest compensation issued"
               icon={CircleDollarSign}
-              tone={cstats.compensation ? 'warn' : 'good'}
             />
           </>
         )}
       </div>
 
-      <div className="flex shrink-0 items-start gap-2.5 rounded-xl border border-border bg-muted/40 px-4 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
-        {mode === 'feedback' ? (
-          <>
-            <MessageSquare className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <p>
-              <strong className="text-foreground">What a guest actually said, kept whole.</strong> Entries are typed in as staff heard
-              them; sentiment is derived from the stored rating, never chosen by hand, and each entry accepts exactly one reply so the
-              responder stays on record. The app keeps no record of tips, gratuities or per-waiter service scores, so nothing of the
-              kind is shown on this screen.
-            </p>
-          </>
-        ) : (
-          <>
-            <LifeBuoy className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <p>
-              <strong className="text-foreground">A complaint only closes through its states.</strong>{' '}
-              {`Open goes to In Progress or Escalated; only Escalated and In Progress can resolve, and a complaint must be Resolved before it is Closed — closing is final.`}{' '}
-              <strong className="text-foreground">Nothing is promised early:</strong> a resolution can only be recorded together with
-              the compensation given at that moment (0 if none), so the money figure above is the sum of real, written-down outcomes.
-            </p>
-          </>
-        )}
-      </div>
-
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="flex min-h-0 flex-col gap-3">
-          <Toolbar>
-            <div role="group" aria-label="Register mode" className="flex rounded-lg border border-border p-0.5">
-              {(
-                [
-                  { id: 'feedback', label: 'Guest feedback' },
-                  { id: 'complaints', label: 'Complaints' },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setMode(m.id)}
-                  aria-pressed={mode === m.id}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors motion-reduce:transition-none',
-                    mode === m.id ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-            <p className="ml-auto text-[11px] text-muted-foreground">
-              {mode === 'feedback'
-                ? `${feedbackRows.length} entr${feedbackRows.length === 1 ? 'y' : 'ies'} recorded`
-                : `${complaintRows.length} complaint${complaintRows.length === 1 ? '' : 's'} on the register`}
-            </p>
-          </Toolbar>
-
-          <Panel
-            title={mode === 'feedback' ? 'Feedback register' : 'Complaint register'}
-            subtitle={
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={
               mode === 'feedback'
-                ? 'One row per entry, newest first. A reply shows who answered and when.'
-                : 'One row per complaint, newest first. Age counts from the logged date; compensation only appears once a resolution is written.'
+                ? 'Search guest, category, or comment...'
+                : 'Search subject, guest, priority, or assignee...'
             }
-            className="min-h-0 flex-1"
-          >
-            {mode === 'feedback' ? (
-              feedbackRows.length === 0 ? (
-                <EmptyState
-                  icon={MessageSquare}
-                  title="No guest has been written down yet"
-                  description={
-                    <>
-                      Nothing is seeded here, and the register starts empty on purpose: an entry appears only when staff record what a
-                      guest actually said. Until then there is no average, no sentiment split — the figures above show that absence
-                      plainly. Use the form on the right to record the first one.
-                    </>
-                  }
-                />
-              ) : (
-                <Table columns={fbColumns} caption="Guest feedback register" ariaLabel="Feedback register">
-                  {feedbackRows.map((r) => (
-                    <tr key={r.id} className={TABLE_ROW}>
-                      <td className={TABLE_CELL}>
-                        <p className="truncate font-semibold text-foreground" title={r.customerId === NOT_ON_FILE ? 'Walk-in — not on the CRM' : `CRM customer id ${r.customerId}`}>
-                          {r.customerName}
-                        </p>
-                        {r.customerId === NOT_ON_FILE && <p className="mt-0.5 text-[10px] uppercase tracking-[0.06em] text-muted-foreground">walk-in</p>}
-                      </td>
-                      <td className={TABLE_CELL}>
-                        <span className="inline-flex items-center gap-1 text-foreground" title={`Stored rating ${r.rating} of 5`}>
-                          <Star className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
-                          <span className="text-[12px] font-bold tabular-nums">{r.rating}/5</span>
-                        </span>
-                        <p className="mt-0.5 text-[10px] uppercase tracking-[0.06em] text-muted-foreground">
-                          sentiment derived: {r.sentiment}
-                        </p>
-                      </td>
-                      <td className={cn(TABLE_CELL, 'text-muted-foreground')}>{r.category}</td>
-                      <td className={TABLE_CELL}>
-                        <p className="line-clamp-2 text-foreground" title={r.comment}>{r.comment}</p>
-                      </td>
-                      <td className={cn(TABLE_CELL, 'tabular-nums text-muted-foreground')} title={`${ageDays(r.date)} day${ageDays(r.date) === 1 ? '' : 's'} old`}>
-                        {r.date}
-                      </td>
-                      <td className={TABLE_CELL}>
-                        <TicketLabel orderId={r.orderId} onFile={r.orderId ? onFile.has(r.orderId) : false} />
-                      </td>
-                      <td className={TABLE_CELL}>
-                        {r.response ? (
-                          <span title={`Answered by ${r.respondedBy ?? 'the business'} on ${r.respondedAt ? new Date(r.respondedAt).toLocaleString() : '—'}: “${r.response}”`}>
-                            <StatusChip tone="good" label="Answered" icon={CheckCheck} />
-                          </span>
-                        ) : (
-                          <StatusChip tone="warn" label="No reply" icon={Clock3} />
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </Table>
-              )
-            ) : complaintRows.length === 0 ? (
-              <EmptyState
-                icon={Inbox}
-                title="No complaints on the register"
-                description={
-                  <>
-                    An empty complaint register is an honest one — the table ships empty and this screen is its only writer. The moment
-                    a guest is unhappy and staff write it down, it appears here with its age, owner and permitted moves.
-                  </>
-                }
-                />
-            ) : (
-              <Table columns={coColumns} caption="Complaint register" ariaLabel="Complaint register">
-                {complaintRows.map((c) => (
-                  <tr key={c.id} className={TABLE_ROW}>
-                    <td className={TABLE_CELL}>
-                      <p className="truncate font-semibold text-foreground" title={c.description}>{c.subject}</p>
-                      <p className="mt-0.5 truncate text-[10.5px] text-muted-foreground">
-                        {c.customerName} · {c.category}
-                      </p>
-                    </td>
-                    <td className={TABLE_CELL}>
-                      <StatusChip tone={PRIORITY_TONE[c.priority]} label={c.priority} />
-                    </td>
-                    <td className={TABLE_CELL}>
-                      <span
-                        title={
-                          [
-                            `Logged ${c.date}`,
-                            c.resolvedAt ? `Resolved ${new Date(c.resolvedAt).toLocaleString()}` : null,
-                            c.resolution ? `Resolution: ${c.resolution}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')
-                        }
-                      >
-                        <StatusChip tone={STATUS_TONE[c.status]} label={c.status} />
-                      </span>
-                    </td>
-                    <td className={cn(TABLE_CELL, 'tabular-nums text-muted-foreground')}>{ageDays(c.date)}d</td>
-                    <td className={cn(TABLE_CELL, 'truncate text-muted-foreground')}>{c.assignedTo ?? 'unassigned'}</td>
-                    <td className={cn(TABLE_CELL, 'tabular-nums text-muted-foreground')}>
-                      {c.followUpDate ? (
-                        <span className={c.followUpDate < todayISO() && c.status !== 'Closed' ? 'font-semibold text-red-700 dark:text-red-300' : undefined}>
-                          {c.followUpDate}
-                        </span>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td className={TABLE_CELL}>
-                      <TicketLabel orderId={c.orderId} onFile={c.orderId ? onFile.has(c.orderId) : false} />
-                    </td>
-                    <td className={cn(TABLE_CELL, 'text-right tabular-nums font-semibold text-foreground')}>
-                      {c.resolution && c.compensation > 0 ? formatMoney(c.compensation) : <span className="font-normal text-muted-foreground">—</span>}
-                    </td>
-                  </tr>
-                ))}
-              </Table>
-            )}
-          </Panel>
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
         </div>
 
-        <Scroll className="flex min-h-0 flex-col gap-3 xl:overflow-y-auto">
-          {mode === 'feedback' ? (
-            <>
-              <Panel title="Record guest feedback" subtitle="Type it as the guest said it. Sentiment is derived from the stars you pick.">
-                <form onSubmit={submitFeedback} className="flex flex-col gap-3 p-4">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label htmlFor="fb-guest" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        Guest
-                      </label>
-                      <select
-                        id="fb-guest"
-                        value={fbForm.customerId}
-                        onChange={(e) => setFbForm((f) => ({ ...f, customerId: e.target.value }))}
-                        className={cn(FIELD, 'w-full')}
-                      >
-                        {guestOptions}
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="fb-name" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        {fbForm.customerId === String(NOT_ON_FILE) ? 'Their name (optional)' : 'Guest name (from CRM)'}
-                      </label>
-                      <input
-                        id="fb-name"
-                        value={fbForm.customerId === String(NOT_ON_FILE) ? fbForm.customerName : (customers.find((c) => String(c.id) === fbForm.customerId)?.name ?? '')}
-                        onChange={(e) => setFbForm((f) => ({ ...f, customerName: e.target.value }))}
-                        disabled={fbForm.customerId !== String(NOT_ON_FILE)}
-                        autoComplete="off"
-                        placeholder="Leave blank for 'Walk-in guest'"
-                        className={cn(FIELD, 'w-full disabled:opacity-60')}
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-3">
-                    <div>
-                      <label htmlFor="fb-rating" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        Stars
-                      </label>
-                      <select
-                        id="fb-rating"
-                        value={fbForm.rating}
-                        onChange={(e) => setFbForm((f) => ({ ...f, rating: e.target.value }))}
-                        className={cn(FIELD, 'w-full tabular-nums')}
-                      >
-                        <option value="">1–5…</option>
-                        {[5, 4, 3, 2, 1].map((n) => (
-                          <option key={n} value={String(n)}>
-                            {n} / 5
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="fb-category" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        Category
-                      </label>
-                      <select
-                        id="fb-category"
-                        value={fbForm.category}
-                        onChange={(e) => setFbForm((f) => ({ ...f, category: e.target.value }))}
-                        className={cn(FIELD, 'w-full')}
-                      >
-                        <option value="">Pick one…</option>
-                        {FEEDBACK_CATEGORIES.map((k) => (
-                          <option key={k} value={k}>
-                            {k}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="fb-date" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        When
-                      </label>
-                      <input
-                        id="fb-date"
-                        type="date"
-                        value={fbForm.date}
-                        max={todayISO()}
-                        onChange={(e) => setFbForm((f) => ({ ...f, date: e.target.value }))}
-                        className={cn(FIELD, 'w-full tabular-nums')}
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label htmlFor="fb-comment" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                      What they said
-                    </label>
-                    <textarea
-                      id="fb-comment"
-                      value={fbForm.comment}
-                      onChange={(e) => setFbForm((f) => ({ ...f, comment: e.target.value }))}
-                      rows={3}
-                      placeholder="In the guest's own words — the store refuses a near-empty comment."
-                      className={cn(FIELD, 'h-auto w-full resize-y py-2 leading-relaxed')}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="fb-ticket" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                      Ticket no. <span className="font-normal normal-case">(if the guest quoted one)</span>
-                    </label>
-                    <input
-                      id="fb-ticket"
-                      value={fbForm.orderId}
-                      onChange={(e) => setFbForm((f) => ({ ...f, orderId: e.target.value }))}
-                      autoComplete="off"
-                      placeholder="Stored as typed; the register checks it against the till's orders"
-                      className={cn(FIELD, 'w-full tabular-nums')}
-                    />
-                  </div>
-                  <label className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={fbForm.isPublic}
-                      onChange={(e) => setFbForm((f) => ({ ...f, isPublic: e.target.checked }))}
-                      className="h-3.5 w-3.5 rounded border-border"
-                    />
-                    Show this entry publicly
-                  </label>
-                  <button type="submit" className={cn(BTN_PRIMARY, 'w-full justify-center')}>
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Record entry
-                  </button>
-                </form>
-              </Panel>
-
-              <Panel
-                title="Awaiting a reply"
-                subtitle="One reply per entry, then the responder and the moment stay on record."
+        <Popover open={modeOpen} onOpenChange={setModeOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{mode === 'feedback' ? 'Guest Feedback' : 'Complaints Queue'}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-gray-400 transition-transform ${modeOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {(
+              [
+                ['feedback', 'Guest Feedback'],
+                ['complaints', 'Complaints Queue'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => {
+                  setMode(k);
+                  setModeOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  mode === k ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
               >
-                {unanswered.length === 0 ? (
-                  <p className="px-4 py-6 text-center text-[11px] leading-relaxed text-muted-foreground">
-                    {feedbackRows.length === 0
-                      ? 'Nothing to answer yet — the queue fills as feedback is recorded.'
-                      : 'Every entry on file has an answer. Nobody is owed a reply.'}
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-2 p-2">
-                    {unanswered.map((r) => (
-                      <div key={r.id} className="rounded-lg border border-border bg-background/60 p-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="truncate text-[12px] font-semibold text-foreground">{r.customerName}</p>
-                            <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground" title={r.comment}>{r.comment}</p>
-                          </div>
-                          <StatusChip tone={SENTIMENT_TONE[r.sentiment] ?? 'idle'} label={`${r.rating}/5`} icon={Star} className="shrink-0" />
-                        </div>
-                        {reply?.id === r.id ? (
-                          <form
-                            className="mt-2 flex flex-col gap-2"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              act(() => respondToFeedback(r.id, reply.text, actorName()), `Reply recorded for ${r.customerName}. The entry is answered and can't be edited again.`);
-                            }}
-                          >
-                            <label className="sr-only" htmlFor={`fb-reply-${r.id}`}>
-                              Reply to {r.customerName}
-                            </label>
-                            <textarea
-                              id={`fb-reply-${r.id}`}
-                              value={reply.text}
-                              onChange={(e) => setReply({ id: r.id, text: e.target.value })}
-                              rows={2}
-                              placeholder="A sentence the guest can act on — ten characters minimum."
-                              className={cn(FIELD, 'h-auto w-full resize-y py-2 leading-relaxed')}
-                            />
-                            <div className="flex gap-2">
-                              <button type="submit" disabled={reply.text.trim().length === 0} className={cn(BTN_PRIMARY, 'h-7 text-[11px]')}>
-                                <Send className="h-3.5 w-3.5" aria-hidden="true" /> Send reply
-                              </button>
-                              <button type="button" onClick={() => setReply(null)} className={cn(BTN_GHOST, 'h-7 text-[11px]')}>
-                                Cancel
-                              </button>
-                            </div>
-                          </form>
-                        ) : (
-                          <button type="button" onClick={() => setReply({ id: r.id, text: '' })} className={cn(BTN_GHOST, 'mt-2 h-7 px-2 text-[11px]')}>
-                            <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" /> Reply · {ageDays(r.date)}d old
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </Panel>
-            </>
-          ) : (
-            <>
-              <Panel title="Raise a complaint" subtitle="What the guest reported, in their terms. Nothing is promised at this point.">
-                <form onSubmit={submitComplaint} className="flex flex-col gap-3 p-4">
-                  <div>
-                    <label htmlFor="co-guest" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                      Guest
-                    </label>
-                    <select
-                      id="co-guest"
-                      value={coForm.customerId}
-                      onChange={(e) => setCoForm((f) => ({ ...f, customerId: e.target.value }))}
-                      className={cn(FIELD, 'w-full')}
-                    >
-                      {guestOptions}
-                    </select>
-                  </div>
-                  {coForm.customerId === String(NOT_ON_FILE) && (
-                    <div>
-                      <label htmlFor="co-name" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        Their name <span className="font-normal normal-case">(optional)</span>
-                      </label>
-                      <input
-                        id="co-name"
-                        value={coForm.customerName}
-                        onChange={(e) => setCoForm((f) => ({ ...f, customerName: e.target.value }))}
-                        autoComplete="off"
-                        placeholder="Leave blank for 'Walk-in guest'"
-                        className={cn(FIELD, 'w-full')}
-                      />
-                    </div>
+                {lbl}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        {(() => {
+          const activeCount =
+            mode === 'feedback'
+              ? (fbSentiment !== 'all' ? 1 : 0) + (fbCatFilter !== 'all' ? 1 : 0) + (fbReplyFilter !== 'all' ? 1 : 0)
+              : (coStatusFilter !== 'all' ? 1 : 0) + (coPrioFilter !== 'all' ? 1 : 0) + (coFocusFilter !== 'all' ? 1 : 0);
+          return (
+            <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                    activeCount > 0
+                      ? 'border-gray-900 bg-gray-900 text-white hover:bg-neutral-800'
+                      : 'border-gray-200 bg-white text-gray-800 hover:border-gray-300'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>Filters</span>
+                  {activeCount > 0 && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white/20 px-1 text-[10px] font-semibold">
+                      {activeCount}
+                    </span>
                   )}
-                  <div className="grid grid-cols-2 gap-3">
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                sideOffset={6}
+                className="z-[120] w-68 rounded-xl border border-gray-200 bg-white p-3.5 shadow-xl"
+              >
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-xs font-semibold text-gray-900">
+                    {mode === 'feedback' ? 'Filter Feedback' : 'Filter Complaints'}
+                  </span>
+                  {activeCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (mode === 'feedback') {
+                          setFbSentiment('all');
+                          setFbCatFilter('all');
+                          setFbReplyFilter('all');
+                        } else {
+                          setCoStatusFilter('all');
+                          setCoPrioFilter('all');
+                          setCoFocusFilter('all');
+                        }
+                      }}
+                      className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+                {mode === 'feedback' ? (
+                  <div className="space-y-3">
                     <div>
-                      <label htmlFor="co-category" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        Category
-                      </label>
+                      <label className="mb-1 block text-[11px] font-medium text-gray-500">Sentiment</label>
                       <select
-                        id="co-category"
-                        value={coForm.category}
-                        onChange={(e) => setCoForm((f) => ({ ...f, category: e.target.value }))}
-                        className={cn(FIELD, 'w-full')}
+                        value={fbSentiment}
+                        onChange={(e) => setFbSentiment(e.target.value as typeof fbSentiment)}
+                        className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
                       >
-                        <option value="">Pick one…</option>
-                        {COMPLAINT_CATEGORIES.map((k) => (
-                          <option key={k} value={k}>
-                            {k}
+                        <option value="all">All Sentiments</option>
+                        <option value="Positive">Positive</option>
+                        <option value="Neutral">Neutral</option>
+                        <option value="Negative">Negative</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-gray-500">Category</label>
+                      <select
+                        value={fbCatFilter}
+                        onChange={(e) => setFbCatFilter(e.target.value)}
+                        className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                      >
+                        <option value="all">All Categories</option>
+                        {FEEDBACK_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
                           </option>
                         ))}
                       </select>
                     </div>
                     <div>
-                      <label htmlFor="co-priority" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        Priority
-                      </label>
+                      <label className="mb-1 block text-[11px] font-medium text-gray-500">Reply Status</label>
                       <select
-                        id="co-priority"
-                        value={coForm.priority}
-                        onChange={(e) => setCoForm((f) => ({ ...f, priority: e.target.value }))}
-                        className={cn(FIELD, 'w-full')}
+                        value={fbReplyFilter}
+                        onChange={(e) => setFbReplyFilter(e.target.value as typeof fbReplyFilter)}
+                        className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
                       >
-                        <option value="">Pick one…</option>
-                        {PRIORITIES.map((k) => (
-                          <option key={k} value={k}>
-                            {k}
+                        <option value="all">All</option>
+                        <option value="unreplied">Awaiting Reply</option>
+                        <option value="replied">Replied</option>
+                      </select>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-gray-500">Status</label>
+                      <select
+                        value={coStatusFilter}
+                        onChange={(e) => setCoStatusFilter(e.target.value as 'all' | ComplaintStatus)}
+                        className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                      >
+                        <option value="all">All Statuses</option>
+                        <option value="Open">Open</option>
+                        <option value="In Progress">In Progress</option>
+                        <option value="Escalated">Escalated</option>
+                        <option value="Resolved">Resolved</option>
+                        <option value="Closed">Closed</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-gray-500">Priority</label>
+                      <select
+                        value={coPrioFilter}
+                        onChange={(e) => setCoPrioFilter(e.target.value as 'all' | Priority)}
+                        className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                      >
+                        <option value="all">All Priorities</option>
+                        {PRIORITIES.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
                           </option>
                         ))}
                       </select>
                     </div>
-                  </div>
-                  <div>
-                    <label htmlFor="co-subject" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                      Subject
-                    </label>
-                    <input
-                      id="co-subject"
-                      value={coForm.subject}
-                      onChange={(e) => setCoForm((f) => ({ ...f, subject: e.target.value }))}
-                      autoComplete="off"
-                      placeholder="Cold starter, second visit"
-                      className={cn(FIELD, 'w-full')}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="co-desc" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                      What happened
-                    </label>
-                    <textarea
-                      id="co-desc"
-                      value={coForm.description}
-                      onChange={(e) => setCoForm((f) => ({ ...f, description: e.target.value }))}
-                      rows={3}
-                      placeholder="Ten words minimum, in the guest's own terms — the store refuses less."
-                      className={cn(FIELD, 'h-auto w-full resize-y py-2 leading-relaxed')}
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label htmlFor="co-date" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        Reported on
-                      </label>
-                      <input
-                        id="co-date"
-                        type="date"
-                        value={coForm.date}
-                        max={todayISO()}
-                        onChange={(e) => setCoForm((f) => ({ ...f, date: e.target.value }))}
-                        className={cn(FIELD, 'w-full tabular-nums')}
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="co-ticket" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        Ticket no. <span className="font-normal normal-case">(if quoted)</span>
-                      </label>
-                      <input
-                        id="co-ticket"
-                        value={coForm.orderId}
-                        onChange={(e) => setCoForm((f) => ({ ...f, orderId: e.target.value }))}
-                        autoComplete="off"
-                        placeholder="Checked against the till"
-                        className={cn(FIELD, 'w-full tabular-nums')}
-                      />
+                      <label className="mb-1 block text-[11px] font-medium text-gray-500">SLA / Focus</label>
+                      <select
+                        value={coFocusFilter}
+                        onChange={(e) => setCoFocusFilter(e.target.value as typeof coFocusFilter)}
+                        className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                      >
+                        <option value="all">All Complaints</option>
+                        <option value="overdue">Overdue Follow-Up</option>
+                        <option value="unassigned">Unassigned</option>
+                      </select>
                     </div>
                   </div>
-                  <div>
-                    <label htmlFor="co-followup" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                      Follow up by <span className="font-normal normal-case">(optional)</span>
-                    </label>
-                    <input
-                      id="co-followup"
-                      type="date"
-                      value={coForm.followUpDate}
-                      onChange={(e) => setCoForm((f) => ({ ...f, followUpDate: e.target.value }))}
-                      className={cn(FIELD, 'w-full tabular-nums')}
-                    />
-                  </div>
-                  <button type="submit" className={cn(BTN_PRIMARY, 'w-full justify-center')}>
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Open complaint
-                  </button>
-                </form>
-              </Panel>
-
-              <Panel
-                title="Needs a decision"
-                subtitle="Moves are limited to the ones the complaint machine allows from its current state."
-              >
-                {needsMove.length === 0 ? (
-                  <p className="px-4 py-6 text-center text-[11px] leading-relaxed text-muted-foreground">
-                    {complaintRows.length === 0
-                      ? 'Nothing waits on anyone yet — the queue fills as complaints are raised.'
-                      : 'No complaint is waiting on a manager decision.'}
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-2 p-2">
-                    {needsMove.map((c) => (
-                      <div key={c.id} className="rounded-lg border border-border bg-background/60 p-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="truncate text-[12px] font-semibold text-foreground" title={c.description}>{c.subject}</p>
-                            <p className="mt-0.5 text-[11px] text-muted-foreground">
-                              {c.customerName} · {ageDays(c.date)}d old{c.assignedTo ? ` · with ${c.assignedTo}` : ' · unassigned'}
-                            </p>
-                          </div>
-                          <StatusChip tone={PRIORITY_TONE[c.priority]} label={c.priority} className="shrink-0" />
-                        </div>
-                        {!c.assignedTo && (
-                          <div className="mt-2">
-                            <label className="sr-only" htmlFor={`co-assign-${c.id}`}>
-                              Assign complaint {c.id} to a staff member
-                            </label>
-                            <select
-                              id={`co-assign-${c.id}`}
-                              value=""
-                              onChange={(e) => e.target.value && act(() => assignComplaint(c.id, e.target.value, actorName()), `“${c.subject}” assigned to ${e.target.value}.`)}
-                              className={cn(FIELD, 'w-full text-muted-foreground')}
-                            >
-                              <option value="">Assign to a staff member…</option>
-                              {staff.map((s) => (
-                                <option key={s.id} value={fullName(s)}>
-                                  {fullName(s)}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                        {resolving?.id === c.id ? (
-                          <form
-                            className="mt-2 flex flex-col gap-2"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              act(
-                                () => moveComplaint(c.id, 'Resolved', { resolution: resolving.resolution, compensation: resolving.compensation }, actorName()),
-                                `“${c.subject}” resolved${resolving.compensation.trim() ? ` with ${formatMoney(Number(resolving.compensation.replace(/,/g, '')) || 0)} compensation` : ' — no compensation recorded'}. It can now be closed or re-opened.`,
-                              );
-                            }}
-                          >
-                            <label className="sr-only" htmlFor={`co-res-${c.id}`}>
-                              How this complaint was resolved
-                            </label>
-                            <textarea
-                              id={`co-res-${c.id}`}
-                              value={resolving.resolution}
-                              onChange={(e) => setResolving({ ...resolving, resolution: e.target.value })}
-                              rows={2}
-                              placeholder="What actually fixed it — ten words minimum, required to resolve."
-                              className={cn(FIELD, 'h-auto w-full resize-y py-2 leading-relaxed')}
-                            />
-                            <div className="flex gap-2">
-                              <input
-                                value={resolving.compensation}
-                                onChange={(e) => setResolving({ ...resolving, compensation: e.target.value })}
-                                inputMode="decimal"
-                                placeholder="Compensation, if any"
-                                aria-label={`Compensation given to resolve complaint ${c.id}`}
-                                className={cn(FIELD, 'min-w-0 flex-1 tabular-nums')}
-                              />
-                              <button type="submit" className={cn(BTN_PRIMARY, 'h-7 shrink-0 text-[11px]')}>Confirm resolve</button>
-                              <button type="button" onClick={() => setResolving(null)} className={cn(BTN_GHOST, 'h-7 shrink-0 text-[11px]')}>
-                                Cancel
-                              </button>
-                            </div>
-                          </form>
-                        ) : (
-                          <div className="mt-2 flex flex-wrap items-center gap-2">
-                            {COMPLAINT_MOVES[c.status].map((to) => (
-                              <button
-                                key={to}
-                                type="button"
-                                onClick={() =>
-                                  to === 'Resolved'
-                                    ? setResolving({ id: c.id, resolution: '', compensation: '' })
-                                    : act(
-                                        () => moveComplaint(c.id, to, {}, actorName()),
-                                        `“${c.subject}” → ${to}.${to === 'Escalated' ? ' The owner sees this in the audit trail.' : ''}`,
-                                      )
-                                }
-                                className={cn(to === 'Escalated' ? BTN_GHOST : to === 'In Progress' ? BTN_GHOST : BTN_PRIMARY, 'h-7 px-2 text-[11px]', to === 'Escalated' && 'text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950/40')}
-                              >
-                                {to === 'Resolved' ? <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" /> : to === 'Escalated' ? <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" /> : <Clock3 className="h-3.5 w-3.5" aria-hidden="true" />}
-                                {to === 'Resolved' ? 'Resolve…' : to === 'In Progress' ? 'Start work' : to}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
                 )}
-              </Panel>
+              </PopoverContent>
+            </Popover>
+          );
+        })()}
 
-              <Panel
-                title="Resolved · awaiting closure"
-                subtitle="Closing is final. Re-opening clears the stored resolution, because the guest was not satisfied."
-              >
-                {awaitingClosure.length === 0 ? (
-                  <p className="px-4 py-6 text-center text-[11px] leading-relaxed text-muted-foreground">
-                    No resolved complaint is sitting open for closure.
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-2 p-2">
-                    {awaitingClosure.map((c) => (
-                      <div key={c.id} className="rounded-lg border border-border bg-background/60 p-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="truncate text-[12px] font-semibold text-foreground">{c.subject}</p>
-                            <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground" title={c.resolution ?? ''}>
-                              {c.customerName} · resolved: {c.resolution}
-                              {c.compensation > 0 ? ` · ${formatMoney(c.compensation)} compensated` : ' · no compensation'}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="mt-2 flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => act(() => moveComplaint(c.id, 'Closed', {}, actorName()), `“${c.subject}” closed. This is final.`)}
-                            className={cn(BTN_PRIMARY, 'h-7 px-2 text-[11px]')}
-                          >
-                            <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" /> Close
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => act(() => moveComplaint(c.id, 'In Progress', {}, actorName()), `“${c.subject}” re-opened — the earlier resolution no longer stands.`)}
-                            className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')}
-                          >
-                            Reopen
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </Panel>
-            </>
-          )}
-        </Scroll>
+        <button
+          type="button"
+          onClick={() => setInsightsOpen(true)}
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300 hover:bg-gray-50"
+        >
+          <BarChart3 className="h-3.5 w-3.5 text-gray-500" />
+          Category Scores
+        </button>
       </div>
 
-      <p role="status" aria-live="polite" className="min-h-[16px] shrink-0 text-[11px] leading-relaxed">
-        {feedback && (
-          <span
-            className={
-              feedback.kind === 'ok'
-                ? 'text-emerald-700 dark:text-emerald-300'
-                : feedback.kind === 'warn'
-                  ? 'text-amber-700 dark:text-amber-300'
-                  : 'text-red-700 dark:text-red-300'
-            }
-          >
-            {feedback.text}
-          </span>
+      {/* Row 3: ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        {mode === 'feedback' ? (
+          <>
+            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+              <table
+                data-erp-table="true"
+                className={`w-full border-collapse text-[12px]${filteredFeedback.length === 0 ? ' h-full' : ''}`}
+                style={{ tableLayout: 'fixed', minWidth: FB_MIN_W }}
+              >
+                <ColGroup widths={FB_COLS} />
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Guest</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Rating</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Category</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Comment</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Date</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Ticket</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Reply</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredFeedback.length === 0 ? (
+                    <tr>
+                      <td colSpan={FB_COLS.length} className="px-3 py-0 align-middle">
+                        <EmptyPanel row title="No guest feedback logged yet" />
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredFeedback.map((f) => (
+                      <tr key={f.id} className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 align-middle font-semibold text-gray-900">
+                          {f.customerName}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <span
+                            className={`inline-flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${SENTIMENT_TONE[f.sentiment]}`}
+                          >
+                            {f.rating}/5 · {f.sentiment}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle text-gray-600">{f.category}</td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <p className="truncate text-gray-800" title={f.comment}>
+                            {f.comment}
+                          </p>
+                          {f.response && (
+                            <p className="truncate text-[10px] text-emerald-700" title={f.response}>
+                              Reply ({f.respondedBy}): {f.response}
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle text-gray-500">{f.date}</td>
+                        <td className="px-3 py-2.5 align-middle font-mono text-[11px] text-gray-500">
+                          {f.orderId
+                            ? onFile.has(f.orderId)
+                              ? `#${f.orderId}`
+                              : `${f.orderId} (unverified)`
+                            : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {f.rating <= 2 && (
+                              <button
+                                type="button"
+                                onClick={() => escalateFeedbackToComplaint(f)}
+                                title="Escalate negative review to complaint"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-600 transition-colors hover:bg-red-50"
+                              >
+                                <AlertTriangle className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {f.response ? (
+                              <span className="inline-flex items-center justify-center rounded-sm bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/15">
+                                Replied
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplyTarget(f);
+                                  setReplyText('');
+                                  setReplyErr(null);
+                                }}
+                                title="Reply to guest"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-700 transition-colors hover:bg-gray-100"
+                              >
+                                <Send className="h-4 w-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {filteredFeedback.length > 0 && (
+              <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+                <table
+                  data-erp-table="true"
+                  className="w-full border-collapse text-[12px]"
+                  style={{ tableLayout: 'fixed', minWidth: FB_MIN_W }}
+                >
+                  <ColGroup widths={FB_COLS} />
+                  <tfoot className="font-semibold">
+                    <tr className="tabular-nums">
+                      <td className="text-gray-900">Total ({filteredFeedback.length})</td>
+                      <td className="text-gray-700">
+                        {stats.avg !== null ? `Avg ${stats.avg.toFixed(1)}/5` : '—'}
+                      </td>
+                      <td />
+                      <td />
+                      <td />
+                      <td />
+                      <td className="text-right text-gray-500">
+                        {filteredFeedback.filter((f) => !!f.response).length} replied
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+              <table
+                data-erp-table="true"
+                className={`w-full border-collapse text-[12px]${filteredComplaints.length === 0 ? ' h-full' : ''}`}
+                style={{ tableLayout: 'fixed', minWidth: CO_MIN_W }}
+              >
+                <ColGroup widths={CO_COLS} />
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Complaint</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Priority</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Age</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Owner</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Follow-Up</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Compensation</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredComplaints.length === 0 ? (
+                    <tr>
+                      <td colSpan={CO_COLS.length} className="px-3 py-0 align-middle">
+                        <EmptyPanel row title="No complaints logged" />
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredComplaints.map((c) => (
+                      <tr key={c.id} className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 align-middle">
+                          <p className="truncate font-semibold text-gray-900">{c.subject}</p>
+                          <p className="truncate text-[10px] text-gray-400">
+                            {c.customerName} · {c.category}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <span
+                            className={`inline-flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${PRIORITY_TONE[c.priority]}`}
+                          >
+                            {c.priority}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <span
+                            className={`inline-flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${STATUS_TONE[c.status]}`}
+                          >
+                            {c.status}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle tabular-nums">
+                          {(() => {
+                            const age = ageDays(c.date);
+                            const active = c.status !== 'Resolved' && c.status !== 'Closed';
+                            const slaBreach =
+                              active &&
+                              ((c.priority === 'Critical' && age >= 1) || (c.priority === 'High' && age >= 2));
+                            return (
+                              <span className={slaBreach ? 'font-semibold text-red-600' : 'text-gray-600'}>
+                                {age}d{slaBreach ? ' !' : ''}
+                              </span>
+                            );
+                          })()}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle truncate text-gray-700">
+                          {c.assignedTo || 'Unassigned'}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          {c.followUpDate ? (
+                            <span
+                              className={
+                                c.status !== 'Resolved' && c.status !== 'Closed' && c.followUpDate < todayISO()
+                                  ? 'font-semibold text-red-600'
+                                  : 'text-gray-500'
+                              }
+                            >
+                              {c.followUpDate}
+                            </span>
+                          ) : (
+                            <span className="text-gray-400">—</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                          {c.compensation > 0 ? rs(c.compensation) : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {(() => {
+                              const cust = customers.find((x) => x.id === c.customerId);
+                              if (!cust?.phone) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const msg = `Hello ${c.customerName}, we are following up regarding your feedback ("${c.subject}"). Our manager is resolving this for you. Thank you for your patience!`;
+                                    const url = clickToChatLink(cust.phone, msg);
+                                    if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                                  }}
+                                  title="Send WhatsApp follow-up"
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
+                                >
+                                  <Send className="h-3.5 w-3.5" />
+                                </button>
+                              );
+                            })()}
+                            <button
+                              type="button"
+                              disabled={c.status === 'Closed'}
+                              onClick={() => openManage(c)}
+                              title="Update complaint status"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-30"
+                            >
+                              <img src="/icons/edit.png" alt="Manage" className="h-4 w-4 object-contain" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {filteredComplaints.length > 0 && (
+              <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+                <table
+                  data-erp-table="true"
+                  className="w-full border-collapse text-[12px]"
+                  style={{ tableLayout: 'fixed', minWidth: CO_MIN_W }}
+                >
+                  <ColGroup widths={CO_COLS} />
+                  <tfoot className="font-semibold">
+                    <tr className="tabular-nums">
+                      <td className="text-gray-900">Total ({filteredComplaints.length})</td>
+                      <td />
+                      <td />
+                      <td />
+                      <td />
+                      <td />
+                      <td className="text-gray-900">{rs(totalComp)}</td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </>
         )}
-      </p>
+      </div>
+
+      {/* Category Scores & Issue Breakdown Modal */}
+      {insightsOpen && (
+        <Modal
+          open={insightsOpen}
+          onClose={() => setInsightsOpen(false)}
+          title="Guest Experience by Category"
+          subtitle={`Average ratings and complaint volume across ${categoryInsights.length} categories`}
+          maxWidth="540px"
+          footer={<Button onClick={() => setInsightsOpen(false)}>Close</Button>}
+        >
+          {categoryInsights.length === 0 ? (
+            <div className="py-8 text-center text-xs text-gray-400">No feedback or complaints logged yet.</div>
+          ) : (
+            <div className="divide-y divide-gray-100 rounded-lg border border-gray-200 text-xs">
+              {categoryInsights.map((row) => {
+                const avg = row.count > 0 ? row.ratingSum / row.count : null;
+                return (
+                  <div key={row.category} className="flex items-center justify-between gap-4 px-4 py-2.5">
+                    <div>
+                      <p className="font-semibold text-gray-900">{row.category}</p>
+                      <p className="text-[11px] text-gray-400">
+                        {row.count} review{row.count === 1 ? '' : 's'}
+                        {row.neg > 0 ? ` · ${row.neg} negative` : ''}
+                        {row.complaints > 0 ? ` · ${row.complaints} complaint${row.complaints === 1 ? '' : 's'}` : ''}
+                      </p>
+                    </div>
+                    <div className="text-right tabular-nums">
+                      <p className="font-semibold text-gray-900">
+                        {avg !== null ? `${avg.toFixed(1)} / 5` : '—'}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {/* Log Feedback Modal */}
+      {fbOpen && (
+        <Modal
+          open={fbOpen}
+          onClose={() => setFbOpen(false)}
+          title="Log Guest Feedback"
+          subtitle="Sentiment is derived automatically from the star rating"
+          maxWidth="500px"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setFbOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSaveFeedback}>Save Feedback</Button>
+            </>
+          }
+        >
+          <div className="space-y-3.5">
+            {fbErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {fbErr}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Guest</FieldLabel>
+                <Select value={fbCustomerId} onChange={(e) => setFbCustomerId(e.target.value)}>
+                  <option value={String(NOT_ON_FILE)}>Walk-in / Not on CRM</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              {Number(fbCustomerId) === NOT_ON_FILE ? (
+                <div>
+                  <FieldLabel>Guest Name</FieldLabel>
+                  <Input
+                    value={fbName}
+                    onChange={(e) => setFbName(e.target.value)}
+                    placeholder="Walk-in guest"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <FieldLabel>Ticket #</FieldLabel>
+                  <Input
+                    value={fbOrderId}
+                    onChange={(e) => setFbOrderId(e.target.value)}
+                    placeholder="Optional receipt #"
+                  />
+                </div>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <FieldLabel>Rating *</FieldLabel>
+                <Select value={fbRating} onChange={(e) => setFbRating(e.target.value)}>
+                  {['5', '4', '3', '2', '1'].map((r) => (
+                    <option key={r} value={r}>
+                      {r} Stars
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Category *</FieldLabel>
+                <Select
+                  value={fbCategory}
+                  onChange={(e) => setFbCategory(e.target.value as FeedbackCategory)}
+                >
+                  {FEEDBACK_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Date</FieldLabel>
+                <DateField value={fbDate} onChange={setFbDate} />
+              </div>
+            </div>
+            <div>
+              <FieldLabel>What the Guest Said *</FieldLabel>
+              <Textarea
+                rows={3}
+                value={fbComment}
+                onChange={(e) => setFbComment(e.target.value)}
+                placeholder="Write down the guest's actual comment..."
+              />
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Log Complaint Modal */}
+      {coOpen && (
+        <Modal
+          open={coOpen}
+          onClose={() => setCoOpen(false)}
+          title="Log Guest Complaint"
+          subtitle="Opens an actionable ticket in the complaints queue"
+          maxWidth="520px"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setCoOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSaveComplaint}>Open Complaint</Button>
+            </>
+          }
+        >
+          <div className="space-y-3.5">
+            {coErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {coErr}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Guest</FieldLabel>
+                <Select value={coCustomerId} onChange={(e) => setCoCustomerId(e.target.value)}>
+                  <option value={String(NOT_ON_FILE)}>Walk-in / Not on CRM</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              {Number(coCustomerId) === NOT_ON_FILE ? (
+                <div>
+                  <FieldLabel>Guest Name</FieldLabel>
+                  <Input
+                    value={coName}
+                    onChange={(e) => setCoName(e.target.value)}
+                    placeholder="Walk-in guest"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <FieldLabel>Ticket #</FieldLabel>
+                  <Input
+                    value={coOrderId}
+                    onChange={(e) => setCoOrderId(e.target.value)}
+                    placeholder="Optional receipt #"
+                  />
+                </div>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <FieldLabel>Category *</FieldLabel>
+                <Select
+                  value={coCategory}
+                  onChange={(e) => setCoCategory(e.target.value as ComplaintCategory)}
+                >
+                  {COMPLAINT_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Priority *</FieldLabel>
+                <Select
+                  value={coPriority}
+                  onChange={(e) => setCoPriority(e.target.value as Priority)}
+                >
+                  {PRIORITIES.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Follow-Up Date</FieldLabel>
+                <DateField value={coFollowUp} onChange={setCoFollowUp} />
+              </div>
+            </div>
+            <div>
+              <FieldLabel>Subject *</FieldLabel>
+              <Input
+                value={coSubject}
+                onChange={(e) => setCoSubject(e.target.value)}
+                placeholder="e.g. Late delivery / cold food"
+              />
+            </div>
+            <div>
+              <FieldLabel>Description *</FieldLabel>
+              <Textarea
+                rows={3}
+                value={coDesc}
+                onChange={(e) => setCoDesc(e.target.value)}
+                placeholder="Describe what happened in detail..."
+              />
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Reply Modal */}
+      {replyTarget && (
+        <Modal
+          open={!!replyTarget}
+          onClose={() => setReplyTarget(null)}
+          title={`Reply to ${replyTarget.customerName}`}
+          subtitle={`${replyTarget.rating}/5 · ${replyTarget.category}`}
+          maxWidth="460px"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setReplyTarget(null)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSendReply}>Send Reply</Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            {replyErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {replyErr}
+              </div>
+            )}
+            <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700">
+              “{replyTarget.comment}”
+            </div>
+            <div>
+              <FieldLabel>Your Reply *</FieldLabel>
+              <Textarea
+                rows={3}
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                placeholder="Thank you for your feedback..."
+              />
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Manage Complaint Modal */}
+      {manageTarget && (
+        <Modal
+          open={!!manageTarget}
+          onClose={() => setManageTarget(null)}
+          title={`Manage Complaint — ${manageTarget.subject}`}
+          subtitle={`${manageTarget.customerName} · Currently ${manageTarget.status}`}
+          maxWidth="480px"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setManageTarget(null)}>
+                Cancel
+              </Button>
+              <Button onClick={handleUpdateComplaint}>Save Update</Button>
+            </>
+          }
+        >
+          <div className="space-y-3.5">
+            {manageErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {manageErr}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Assign Owner</FieldLabel>
+                <Select value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+                  <option value="">Unassigned</option>
+                  {staff.map((s) => (
+                    <option key={s.id} value={fullName(s)}>
+                      {fullName(s)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Next Status</FieldLabel>
+                <Select
+                  value={nextStatus}
+                  onChange={(e) => setNextStatus(e.target.value as ComplaintStatus)}
+                >
+                  {COMPLAINT_MOVES[manageTarget.status].map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+            {nextStatus === 'Resolved' && (
+              <>
+                <div>
+                  <FieldLabel>Resolution *</FieldLabel>
+                  <Textarea
+                    rows={2}
+                    value={resolution}
+                    onChange={(e) => setResolution(e.target.value)}
+                    placeholder="What was done to resolve the issue..."
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Compensation (Rs)</FieldLabel>
+                  <Input
+                    type="number"
+                    min="0"
+                    value={compensation}
+                    onChange={(e) => setCompensation(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

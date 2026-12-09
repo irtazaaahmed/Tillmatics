@@ -14,6 +14,7 @@ import { useState, useEffect } from 'react';
 import { actorName } from '@/lib/session-store';
 import { logActivity } from '@/lib/audit-store';
 import { getCurrency } from '@/lib/pos-store';
+import { invoiceLabel } from '@/lib/einvoice-store';
 
 /* ---------------------------------- Types --------------------------------- */
 
@@ -378,11 +379,16 @@ function loadState(): CrmState {
  * 'age' was a short-lived rule field that no longer exists. A saved segment
  * still referencing it can never match anything, so drop it on every load —
  * idempotent, and it cannot catch a segment built through the current picker.
+ * Segments written before the rule editor existed carry no `rules` at all, and
+ * localStorage is untyped, so the array is restored here once instead of being
+ * guarded at every read.
  */
 const RETIRED_RULE_FIELDS = new Set<string>(['age']);
 
-function pruneRetiredRules(segments: Segment[]): Segment[] {
-  return segments.filter((s) => !(s.rules ?? []).some((r) => RETIRED_RULE_FIELDS.has(String(r.field))));
+function normalizeSegments(segments: Segment[]): Segment[] {
+  return segments
+    .map((s) => (Array.isArray(s.rules) ? s : { ...s, rules: [] }))
+    .filter((s) => !s.rules.some((r) => RETIRED_RULE_FIELDS.has(String(r.field))));
 }
 
 /**
@@ -403,7 +409,7 @@ function normalizeAutoNames(customers: Customer[]): Customer[] {
 }
 
 let state: CrmState = loadState();
-state = { ...state, segments: pruneRetiredRules(state.segments), customers: normalizeAutoNames(state.customers) };
+state = { ...state, segments: normalizeSegments(state.segments), customers: normalizeAutoNames(state.customers) };
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -809,7 +815,7 @@ export function setComplaintsList(updater: (prev: Complaint[]) => Complaint[]) {
 }
 
 export function setSegmentsList(updater: (prev: Segment[]) => Segment[]) {
-  state.segments = updater(state.segments);
+  state.segments = normalizeSegments(updater(state.segments));
   emit();
 }
 
@@ -1188,7 +1194,7 @@ export function settleCustomerBill<T extends FifoOrder>(input: {
     const result = allocatePaymentToFifo(orders, phone, amount);
     if (result.allocations.length > 0) {
       const summary = result.allocations
-        .map((a) => `#${a.orderNumber} ${a.resultingStatus} (${rs(a.amountApplied)})`)
+        .map((a) => `${invoiceLabel(a.orderNumber)} ${a.resultingStatus} (${rs(a.amountApplied)})`)
         .join(', ');
       const n = result.allocations.length;
       const finalDescription =
@@ -1251,7 +1257,7 @@ export function recordCreditUsedOnOrder(
     customerId,
     type: 'Credit Used',
     amount,
-    description: `Order #${orderNumber} credited`,
+    description: `Invoice ${invoiceLabel(orderNumber)} credited`,
     orderId: orderNumber,
     staffName,
   }, { allowOverLimit: true });

@@ -6,22 +6,21 @@
  * `FinancialOverviewCard` and `OrderTrendCard` are the cards the previous board already drew,
  * carried across with their tuned geometry intact: bars on band centres so the two time axes line
  * up column for column, the period's own mean as the dashed `#dc2626` reference line, and one
- * accent colour only. `PaymentDistributionCard` keeps its hand-plotted elbow labels for the same
- * reason. `ExpenseBreakdownCard` is new: money out grouped by the category the expense was posted
+ * accent colour only. `ExpenseBreakdownCard` is new: money out grouped by the category the expense was posted
  * against, which is the one breakdown a P&L reader asks for after sales.
  */
 
 import { useMemo } from 'react';
-import { Area, Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, Bar, CartesianGrid, Cell, ComposedChart, Line, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AXIS_TICK, ChartTooltip, TOOLTIP_CURSOR } from '@/components/reports/chart-ui';
-import { PAY, arcSectorPath, paySegmentPath } from '@/lib/gauge-geometry';
 import { dayShort } from '@/lib/expense-model';
-import { businessDateOf, formatMoney, orderTypeIconSrc, type PosOrder } from '@/lib/pos-store';
-import { givenBackOf, paymentSplit, type FinanceDayRow } from '@/lib/finance-rollup';
+import { businessDateOf, formatMoney, type PosOrder } from '@/lib/pos-store';
+import { useReservations } from '@/lib/reservation-store';
+import { givenBackOf, type FinanceDayRow } from '@/lib/finance-rollup';
 import { expenseByCategory, type ExpenseCategoryLike } from '@/lib/overview-metrics';
 import { ORDER_TYPE_LABEL } from '@/components/operations/operations-ui';
-import { CardFrame, CardLink, FO_LINE_INK, SourceNote, formatKpiMoney } from './shell';
+import { OverviewTabLink, CardFrame, CardLink, FO_LINE_INK, formatKpiMoney } from './shell';
 
 type Totals = Omit<FinanceDayRow, 'day'>;
 
@@ -37,18 +36,18 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
   const quiet = data.every((d) => !d.revenue && !d.expenses);
 
   return (
-    <Card className={`h-[300.7px] pt-0 pb-0 ${className}`}>
-      <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
+    <Card className={`h-[352px] min-h-[352px] max-h-[352px] min-w-0 gap-3 border-border py-0 shadow-none ${className}`}>
+      <CardHeader className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-4 py-3.5 [.border-b]:pb-3.5">
         <div className="grid gap-1">
-          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">
-            Financial Overview
+          <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white">
+            <OverviewTabLink tab="rpt-financial">Financial Overview</OverviewTabLink>
             {rows.length > 1 && (
               <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
                 ({dayShort(rows[0].day)} - {dayShort(rows[rows.length - 1].day)})
               </span>
             )}
           </CardTitle>
-          <span className="text-[11px] text-gray-400">Daily amounts · {rangeLabel} · Separate scales</span>
+          <span className="text-xs text-muted-foreground">Daily totals · {rangeLabel}</span>
         </div>
         {/* Legend swatches drawn in each series' own grammar: a pill for the bars, a ringed dot
             on a stroke for the line, so the key reads even without colour. */}
@@ -66,13 +65,13 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
           </span>
         </div>
       </CardHeader>
-      <CardContent className="px-2 pb-2 sm:px-4">
+      <CardContent className="min-h-0 flex-1 px-2 pb-2 sm:px-4">
         {quiet ? (
-          <div className="flex h-[210px] items-center justify-center text-[12px] text-gray-400">
+          <div className="flex h-full items-center justify-center rounded-lg bg-muted/40 px-4 text-center text-xs text-muted-foreground">
             No sales and no expenses in this period
           </div>
         ) : (
-        <div className="h-[210px] w-full">
+        <div className="h-full w-full">
           <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
             <ComposedChart data={data} margin={{ top: 12, right: 8, left: 8, bottom: 0 }} barCategoryGap="16%">
               <CartesianGrid yAxisId="left" strokeDasharray="3 5" stroke="currentColor" className="text-gray-100 dark:text-neutral-800" vertical={false} syncWithTicks />
@@ -113,6 +112,8 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
 
 /* -------------------------------- ticket trend ---------------------------- */
 
+export const ORDER_TREND_HEIGHT = 'h-[352px] min-h-[352px] max-h-[352px]';
+
 export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: FinanceDayRow[]; rangeLabel: string; className?: string }) {
   const total = rows.reduce((sum, r) => sum + r.tickets, 0);
   const average = rows.length ? total / rows.length : 0;
@@ -126,18 +127,18 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
   );
 
   return (
-    <Card className={`h-[300.7px] pt-0 pb-0 ${className}`}>
-      <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
+    <Card className={`${ORDER_TREND_HEIGHT} min-w-0 gap-3 border-border py-0 shadow-none ${className}`}>
+      <CardHeader className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-4 py-3.5 [.border-b]:pb-3.5">
         <div className="grid gap-1">
-          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">
-            Order Trend
+          <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white">
+            <OverviewTabLink tab="rpt-sales">Order Trend</OverviewTabLink>
             {rows.length > 1 && (
               <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
                 ({dayShort(rows[0].day)} - {dayShort(rows[rows.length - 1].day)})
               </span>
             )}
           </CardTitle>
-          <span title="Cancelled orders excluded" className="text-[11px] text-gray-400">
+          <span title="Cancelled orders excluded" className="text-xs text-muted-foreground">
             Daily orders · {rangeLabel}
             {total > 0 && ` · Peak ${peak.tickets} on ${dayShort(peak.day)}`}
           </span>
@@ -158,8 +159,9 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
           )}
         </div>
       </CardHeader>
-      <CardContent className="px-2 pb-2 sm:px-4">
-        <div className="relative h-[210px] w-full text-black dark:text-white">
+      <CardContent className="min-h-0 flex-1 px-2 pb-2 sm:px-4">
+        {total > 0 ? (
+        <div className="h-full w-full text-black dark:text-white">
           <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
             <ComposedChart data={data} margin={{ top: 12, right: 8, left: 8, bottom: 0 }}>
               <defs>
@@ -210,10 +212,12 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
               )}
             </ComposedChart>
           </ResponsiveContainer>
-          {!total && (
-            <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11px] text-gray-400">No orders in this period</p>
-          )}
         </div>
+        ) : (
+          <p className="flex h-full items-center justify-center rounded-lg bg-muted/40 px-4 text-center text-xs text-muted-foreground">
+            No orders in this period
+          </p>
+        )}
       </CardContent>
     </Card>
   );
@@ -232,135 +236,88 @@ export function PaymentDistributionCard({ orders, inWindow, className = '' }: { 
     return result;
   }, [orders, inWindow]);
   const methods = [
-    { key: 'cash', name: 'Cash', color: '#dc2626' },
-    { key: 'card', name: 'Card', color: '#f59e0b' },
-    { key: 'online', name: 'Online', color: '#10b981' },
-    { key: 'split', name: 'Split', color: '#0ea5e9' },
+    { key: 'cash', name: 'Cash', wedge: 'fill-[#171717] dark:fill-[#e5e5e5]' },
+    { key: 'card', name: 'Card', wedge: 'fill-[#404040] dark:fill-[#d4d4d4]' },
+    { key: 'online', name: 'Online', wedge: 'fill-[#737373] dark:fill-[#a3a3a3]' },
+    { key: 'split', name: 'Split', wedge: 'fill-[#a3a3a3]' },
   ] as const;
-  const total = methods.reduce((sum, m) => sum + counts[m.key], 0);
-  // Boundaries as angles: fraction 0 at the top, running clockwise — what the circle's
-  // rotate(-90 100 90) did to a dasharray measured from 3 o'clock.
-  const payAngle = (f: number) => -Math.PI / 2 + 2 * Math.PI * f;
-  let sweep = 0;
-  const segments = methods.map((method, slot) => {
-    const fraction = total ? counts[method.key] / total : 0;
-    const start = sweep;
-    sweep += fraction;
-    return { ...method, slot, fraction, start, pct: Math.round(fraction * 100) };
-  });
-  // Elbow connectors: rim (PAY.rOuter) -> 93 -> 8.8 across, in the ring svg's own
-  // units; the label hangs off the elbow end in painted px. The reach is tuned so
-  // growing the ring does NOT move the labels — the square stays the same size.
-  const VB_X = 277.9 / 200;
-  const VB_Y = 242.8 / 180;
-  // With real tickets only the slices that exist get a label — a 0-count method
-  // would land on its neighbour's boundary and stack. With nothing settled all
-  // four sit at the quarter angles so the card still reads as a labelled donut.
-  const labelSource = total ? segments.filter((s) => s.fraction > 0) : segments;
-  const labels = labelSource.map((s) => {
-    // One fixed slot per method, whatever the data mix: a method that drops out
-    // takes its own label with it and never shifts its neighbours.
-    const mid = (s.slot + 0.5) / methods.length;
-    const angle = ((mid * 360 - 90) * Math.PI) / 180;
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-    const side = cos >= 0 ? 1 : -1;
-    const near = Math.abs(cos) < 0.2;
-    const p1 = { x: 100 + PAY.rOuter * cos, y: 90 + PAY.rOuter * sin };
-    const reach = near ? 91.1 : 95.1;
-    const p2 = { x: 100 + reach * cos, y: 90 + reach * sin };
-    const p3 = near ? p2 : { x: p2.x + side * 12.6, y: p2.y };
-    return {
-      ...s,
-      pts: [p1, p2, ...(near ? [] : [p3])]
-        .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-        .join(' '),
-      bx: +p3.x.toFixed(1),
-      by: +p3.y.toFixed(1),
-      // A straight radial line has no horizontal run, so the ball would land
-      // behind the two-line block instead of at the line's end — skip it there.
-      hasBall: !near,
-      // The ball sits on the line's end, so the label clears it by 2px.
-      x: +((p3.x - 100) * VB_X + (near ? 0 : side * 4.7)).toFixed(1),
-      y: +((p3.y - 90) * VB_Y + (near ? Math.sign(sin) * 2 : 0)).toFixed(1),
-      anchorX: near ? '-50%' : side > 0 ? '0%' : '-100%',
-    };
-  });
-  /** Rupees per tender, so the donut is not the only way in: `paymentSplit` is the same
-   *  expression the Financials screen totals, and change is never tender. */
-  const amounts = useMemo(() => paymentSplit(liveInWindow(orders, inWindow)), [orders, inWindow]);
+  const total = methods.reduce((sum, method) => sum + counts[method.key], 0);
+  const values = useMemo(() => {
+    const result: Record<PosOrder['paymentMethod'], number> = { cash: 0, card: 0, online: 0, split: 0 };
+    for (const order of orders) {
+      if (order.status !== 'PAID' && order.status !== 'PARTIAL') continue;
+      if (!inWindow.has(businessDateOf(order.createdAt))) continue;
+      result[order.paymentMethod] += order.total || 0;
+    }
+    return result;
+  }, [orders, inWindow]);
+  const slices = methods.map((method) => ({ ...method, count: counts[method.key], amount: values[method.key] })).filter((slice) => slice.count > 0);
 
   return (
-    <Card className={`h-[300.7px] gap-1 pt-0 pb-0 ${className}`}>
-      <CardHeader className="flex flex-row items-center justify-between gap-4 border-b px-4 py-2.5 [.border-b]:pb-2.5">
-        <div className="grid gap-1.5">
-          <CardTitle className="text-[13px] font-semibold text-black dark:text-white">Payment Distribution</CardTitle>
-          <span className="text-[11px] text-gray-400">Settled orders by payment method</span>
-        </div>
-      </CardHeader>
-      <CardContent className="relative flex min-h-0 flex-1 flex-col items-center justify-center px-3">
-        <div className="pointer-events-none absolute inset-0 flex -translate-y-[1.75px] flex-col items-center justify-center">
-          <div className="text-[19.6px] font-extrabold leading-none text-black dark:text-white">{total}</div>
-          <div className="mt-1 text-[12px] leading-none text-neutral-500">orders</div>
-        </div>
-        <svg viewBox="0 0 200 180" preserveAspectRatio="none" role="img" aria-label={`Payment distribution, ${total} settled orders`} className="mx-auto block h-[242.8px] w-full max-w-[277.9px] -translate-y-[1.75px] overflow-visible">
-          {total === 0 && (
-            <circle
-              cx="100"
-              cy="90"
-              r={PAY.rMid}
-              fill="none"
-              stroke="#dedede"
-              strokeWidth={PAY.rOuter - PAY.rInner}
-            />
-          )}
-          {segments.map((s) =>
-            s.fraction ? (
-              <path
-                key={s.key}
-                d={paySegmentPath(payAngle(s.start), payAngle(s.start + s.fraction))}
-                fill={s.color}
-              />
-            ) : null,
-          )}
-          {labels.map((l) => (
-            <polyline
-              key={`elbow-${l.key}`}
-              points={l.pts}
-              fill="none"
-              stroke="#000000"
-              strokeWidth="1.5"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-          {labels.filter((l) => l.hasBall).map((l) => (
-            <circle key={`ball-${l.key}`} cx={l.bx} cy={l.by} r={2} fill="#dc2626" />
-          ))}
-        </svg>
-        <div className="pointer-events-none absolute inset-0 -translate-y-[1.75px]">
-          {labels.map((l) => (
-            <div
-              key={l.key}
-              className="absolute whitespace-nowrap"
-              style={{ left: `calc(50% + ${l.x}px)`, top: `calc(50% + ${l.y}px)`, transform: `translate(${l.anchorX}, -50%)` }}
-            >
-              <p className="text-[12px] font-semibold leading-[14px] text-neutral-700">{l.name}</p>
-              <p className="text-[12px] leading-[14px] text-neutral-500">{l.pct}%</p>
+    <CardFrame
+      title={<OverviewTabLink tab="rpt-sales">Payment distribution</OverviewTabLink>}
+      sub="Settled orders"
+      className={className}
+      bodyClassName="flex min-h-0 flex-1 flex-col px-4 py-3"
+    >
+      <div className="flex min-h-0 flex-1 items-center justify-center [container-type:size]">
+        <div className="relative aspect-square w-[min(100cqw,100cqh)] shrink-0">
+          <div className="absolute inset-[2%]">
+            {slices.length ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={slices}
+                    dataKey="count"
+                    nameKey="name"
+                    innerRadius="75%"
+                    outerRadius="100%"
+                    paddingAngle={slices.length > 1 ? 2 : 0}
+                    cornerRadius={3}
+                    startAngle={90}
+                    endAngle={-270}
+                  >
+                    {slices.map((slice) => (
+                      <Cell key={slice.key} className={`${slice.wedge} stroke-none`} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    wrapperStyle={{ zIndex: 20 }}
+                    content={({ active, payload }) => {
+                      const slice = payload?.[0]?.payload as (typeof slices)[number] | undefined;
+                      if (!active || !slice) return null;
+                      return (
+                        <ChartTooltip
+                          active
+                          label={slice.name}
+                          hideIndicators
+                          payload={[
+                            { graphicalItemId: 'payment-count', dataKey: 'count', name: 'Orders', value: slice.count, color: 'var(--foreground)' },
+                            { graphicalItemId: 'payment-share', dataKey: 'share', name: 'Share', value: slice.count / total * 100, color: 'var(--muted-foreground)' },
+                            { graphicalItemId: 'payment-amount', dataKey: 'amount', name: 'Order value', value: slice.amount, color: 'var(--foreground)' },
+                          ]}
+                          valueMap={{ share: (value) => `${Math.round(value)}%`, amount: formatMoney }}
+                        />
+                      );
+                    }}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <svg viewBox="0 0 200 200" className="mx-auto block h-full w-auto">
+                <circle cx="100" cy="100" r="86" fill="none" strokeWidth="26" className="stroke-muted" />
+              </svg>
+            )}
+            <div className="pointer-events-none absolute inset-[18%] flex flex-col items-center justify-center gap-2 rounded-full border border-border/50 bg-card px-3 text-center shadow-sm">
+              <p className="text-[11px] leading-tight font-medium text-muted-foreground">Total Orders</p>
+              <p className="text-[19.6px] leading-[28.8px] font-bold tabular-nums">
+                {total.toLocaleString()}
+              </p>
             </div>
-          ))}
+          </div>
         </div>
-      </CardContent>
-      {amounts.length > 0 && (
-        <div className="grid grid-cols-2 gap-x-3 border-t border-gray-100 px-4 py-2 text-[11px] sm:grid-cols-4 dark:border-neutral-800">
-          {amounts.map((a) => (
-            <div key={a.name} className="flex items-baseline justify-between gap-2">
-              <span className="text-gray-500 dark:text-gray-400">{a.name}</span>
-              <span className="font-semibold tabular-nums text-black dark:text-white">{formatKpiMoney(a.amount)}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </Card>
+      </div>
+    </CardFrame>
   );
 }
 
@@ -372,6 +329,7 @@ function liveInWindow(orders: PosOrder[], inWindow: Set<string>): PosOrder[] {
 /* ------------------------------- channel mix ------------------------------ */
 
 export function ChannelMixCard({ orders, inWindow, className = 'col-span-12 md:col-span-6 xl:col-span-4' }: { orders: PosOrder[]; inWindow: Set<string>; className?: string }) {
+  const reservations = useReservations();
   const rows = useMemo(() => {
     const inRange = liveInWindow(orders, inWindow);
     const byType = new Map<string, { tickets: number; net: number; givenBack: number }>();
@@ -382,44 +340,72 @@ export function ChannelMixCard({ orders, inWindow, className = 'col-span-12 md:c
       slot.givenBack += givenBackOf(o);
       byType.set(o.orderType, slot);
     }
+    const activeReservations = reservations.filter(
+      (r) => r.status !== 'Cancelled' && inWindow.has(r.date),
+    );
+    const resKeys = new Set(activeReservations.map((r) => `${r.date}|${r.tableNumber}`));
+    let resNet = 0;
+    let resGivenBack = 0;
+    for (const o of inRange) {
+      if (o.orderType === 'dine-in' && o.tableNumber && resKeys.has(`${businessDateOf(o.createdAt)}|${o.tableNumber}`)) {
+        resNet += o.total || 0;
+        resGivenBack += givenBackOf(o);
+      }
+    }
     const totalNet = inRange.reduce((s, o) => s + (o.total || 0), 0);
-    return (Object.keys(ORDER_TYPE_LABEL) as Array<PosOrder['orderType']>).map((key) => {
+    const baseRows = (Object.keys(ORDER_TYPE_LABEL) as Array<PosOrder['orderType']>).map((key) => {
       const r = byType.get(key) ?? { tickets: 0, net: 0, givenBack: 0 };
-      return { key, name: ORDER_TYPE_LABEL[key], ...r, share: totalNet ? (r.net / totalNet) * 100 : 0 };
+      return {
+        key: key as string,
+        name: ORDER_TYPE_LABEL[key],
+        unit: r.tickets === 1 ? 'ticket' : 'tickets',
+        ...r,
+        share: totalNet ? (r.net / totalNet) * 100 : 0,
+      };
     });
-  }, [orders, inWindow]);
+    baseRows.push({
+      key: 'reservation',
+      name: 'Reservation',
+      unit: activeReservations.length === 1 ? 'booking' : 'bookings',
+      tickets: activeReservations.length,
+      net: resNet,
+      givenBack: resGivenBack,
+      share: totalNet ? (resNet / totalNet) * 100 : 0,
+    });
+    return baseRows;
+  }, [orders, inWindow, reservations]);
   const busiest = rows.reduce((best, r) => (r.tickets > best.tickets ? r : best), rows[0]);
 
+  const empty = !busiest || rows.every((r) => r.tickets === 0);
   return (
     <CardFrame
-      title="Channels"
-      sub="Tickets and net sales per order type · cancelled excluded"
+      title={<OverviewTabLink tab="channels">Channels</OverviewTabLink>}
+      sub="Tickets & net sales"
       className={className}
-      bodyClassName="px-4 py-3"
+      bodyClassName={empty ? "grid flex-1 place-items-center px-4 py-3" : "flex min-h-0 flex-1 flex-col px-4 py-3"}
     >
-      {!busiest || rows.every((r) => r.tickets === 0) ? (
-        <p className="py-6 text-center text-[11px] text-gray-400">No orders in this period</p>
+      {empty ? (
+        <p className="text-center text-xs text-muted-foreground">No orders</p>
       ) : (
-        <ul className="space-y-3">
+        <ul className="grid flex-1 auto-rows-fr gap-2">
           {rows.map((r) => (
-            <li key={r.key}>
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="flex items-center gap-2 text-[12px] font-semibold text-black dark:text-white">
-                  <img src={orderTypeIconSrc(r.key)} alt="" className="h-4 w-4 mix-blend-multiply" />
+            <li key={r.key} className="flex min-w-0 items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5 transition-colors hover:border-foreground/25 hover:bg-muted/25">
+              <div className="min-w-0 flex-1">
+                <p className="text-[12px] font-semibold text-foreground">
                   {r.name}
-                </span>
-                <span className="shrink-0 text-[12px] tabular-nums text-gray-500 dark:text-gray-400">
-                  {r.tickets} · {formatKpiMoney(r.net)}
-                </span>
+                </p>
+                <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
+                  {r.tickets} {r.unit}
+                </p>
               </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-neutral-800">
-                <div className="h-full rounded-full bg-black dark:bg-white" style={{ width: `${Math.min(100, Math.max(r.share, r.tickets ? 1.5 : 0))}%` }} />
+              <div className="shrink-0 text-right">
+                <p className="text-base leading-tight font-semibold tracking-tight tabular-nums text-foreground">{formatKpiMoney(r.net)}</p>
+                <p className="mt-1 inline-flex rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">{Math.round(r.share)}% of sales</p>
               </div>
             </li>
           ))}
         </ul>
       )}
-      <SourceNote>Share is each channel's net sales against the window's total.</SourceNote>
     </CardFrame>
   );
 }
@@ -443,13 +429,13 @@ export function ExpenseBreakdownCard({
   return (
     <CardFrame
       title="Money out"
-      sub="Expense lines by the category they were posted against"
+      sub="Expenses by category"
       right={<CardLink tab="fin-expenses">Expenses</CardLink>}
       className={className}
       bodyClassName="px-4 py-3"
     >
       {!rows.length ? (
-        <p className="py-6 text-center text-[11px] text-gray-400">No expense lines posted in this period</p>
+        <p className="py-6 text-center text-xs text-muted-foreground">No expense lines posted in this period</p>
       ) : (
         <ul className="space-y-2.5">
           {rows.map((r) => (

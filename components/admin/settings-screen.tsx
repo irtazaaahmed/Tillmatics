@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import {
   CURRENCIES,
+
   DEFAULT_ORDER_OVERTIME_MINUTES,
   getBusinessSettings,
   isLastVisibleOrderType,
@@ -494,9 +495,12 @@ function GeneralSection() {
 /** The switches live in `lib/receipt-sections.ts`, in slip order, because the
  *  cashier's own receipt reads the same record. */
 
-/** Sample order so the preview shows a realistic receipt — one line, and every
- *  figure below is what that line actually produces: 10% off 900 leaves 810,
- *  GST is 5% of the discounted 810, and 1,000 tendered returns 149.50. */
+/** A sample ticket so the receipt DESIGNER has something to lay out — one line,
+ *  and every figure below is what that line actually produces: 10% off 900
+ *  leaves 810, GST is 5% of the discounted 810, and 1,000 tendered returns
+ *  149.50. It carries NO business identity: the slip prints the real brand from
+ *  `lib/brand-store`, so an unset profile prints blank rather than a fake venue.
+ *  The panel labels it a sample so nobody reads the numbers as a sale. */
 const SAMPLE_RECEIPT: ReceiptTemplateData = {
   orderNumber: 42,
   tokenNumber: 17,
@@ -515,13 +519,8 @@ const SAMPLE_RECEIPT: ReceiptTemplateData = {
   status: 'PAID',
   timestamp: '2026-09-15T20:45:00',
   tableNumber: 'T-07',
-  waiterName: 'Bilal',
-  customerName: 'Ahmed Raza',
-  businessName: 'The Copper Fork',
-  businessTagline: 'Halal · Fresh · Fast',
-  businessPhone: '+92 300 1234567',
-  businessAddress: '12 Canal Road, Faisalabad',
-  taxNumber: 'NTN: 1234567-8',
+  waiterName: 'Waiter',
+  customerName: 'Customer',
   receiptNumber: 1042,
 };
 
@@ -669,6 +668,9 @@ function ReceiptSection({ profile, onLogoChange }: {
             {/* `pt-3` only — the slip itself keeps its own top margin, because the
                 till prints this same element. */}
             <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-3">
+              <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+                Layout sample — not a sale
+              </p>
               {/* The slip reads the switches from the store itself — the same read
                   the cashier's receipt does — so this demo cannot disagree with it. */}
               <ReceiptSlip {...SAMPLE_SLIP} />

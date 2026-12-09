@@ -1,6 +1,6 @@
 import { Children, isValidElement, type ComponentProps, type ComponentType, type ReactNode } from 'react';
-import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { StatCard } from '@/components/reports/report-ui';
 
 export function FinanceMetric({
   label,
@@ -8,7 +8,6 @@ export function FinanceMetric({
   hint,
   delta,
   positive = true,
-  icon: Icon,
   className,
 }: {
   label: string;
@@ -19,40 +18,9 @@ export function FinanceMetric({
   icon?: ComponentType<{ className?: string }>;
   className?: string;
 }) {
-  const trendingDown = delta?.trim().startsWith('−') || delta?.trim().startsWith('-');
+  // The Categories-page tile is the house KPI look; Finance renders it too.
   return (
-    <div
-      className={cn(
-        'group relative flex min-h-[132px] flex-col rounded-xl border border-border bg-card p-4 shadow-sm transition-all duration-200 motion-safe:hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md dark:hover:border-indigo-900 motion-reduce:transition-none',
-        className,
-      )}
-    >
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">{label}</p>
-        {Icon && (
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground transition-colors group-hover:bg-indigo-50 group-hover:text-indigo-700 dark:group-hover:bg-indigo-950 dark:group-hover:text-indigo-300">
-            <Icon className="h-4 w-4" />
-          </span>
-        )}
-      </div>
-      <div className="mt-3 flex items-end justify-between gap-3">
-        <p className="min-w-0 break-words text-[22px] font-bold leading-tight tracking-tight tabular-nums text-foreground">{value}</p>
-        {delta && (
-          <span
-            className={cn(
-              'mb-0.5 inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-1 text-[10px] font-bold tabular-nums',
-              positive
-                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                : 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300',
-            )}
-          >
-            {trendingDown ? <ArrowDownRight className="h-3 w-3" /> : <ArrowUpRight className="h-3 w-3" />}
-            {delta}
-          </span>
-        )}
-      </div>
-      {hint && <p className="mt-auto pt-3 text-[11px] leading-relaxed text-muted-foreground">{hint}</p>}
-    </div>
+    <StatCard label={label} value={value} hint={hint} delta={delta ?? ''} positive={positive} className={className} />
   );
 }
 
@@ -91,7 +59,7 @@ export function FinancePanel({
 
 export function FinanceToolbar({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn('flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-2.5 shadow-sm', className)}>
+    <div className={cn('page-filter-bar flex shrink-0 flex-wrap items-center gap-3 rounded border border-gray-200 bg-white p-3 shadow-sm', className)}>
       {children}
     </div>
   );
@@ -198,7 +166,7 @@ export function FinanceTable({
       role="region"
       aria-label={ariaLabel}
     >
-      <table
+      <table data-erp-table="true"
         aria-hidden={headerAriaHidden}
         role={headerAriaHidden ? undefined : 'presentation'}
         className="w-full table-fixed border-collapse text-[12px]"
@@ -223,7 +191,7 @@ export function FinanceTable({
         className={cn('inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto', bodyClassName)}
         style={{ minWidth }}
       >
-        <table
+        <table data-erp-table="true"
           className={cn('w-full table-fixed border-collapse text-[12px]', empty && 'h-full')}
           style={{ minWidth }}
         >

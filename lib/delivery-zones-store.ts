@@ -48,6 +48,8 @@ export interface DeliveryZone {
   keywords: string[];
   /** Circle radius in km for the map. Null = "no ring drawn" — never a guessed one. */
   radiusKm: number | null;
+  /** Optional custom drawn geofence polygon vertices as [lng, lat] pairs. */
+  polygon?: [number, number][] | null;
   active: boolean;
   createdAt: number;
 }
@@ -133,6 +135,7 @@ export function addZone(input: {
   fee: number;
   keywords: string[];
   radiusKm?: number | null;
+  polygon?: [number, number][] | null;
 }): { ok: boolean; error?: string; zone?: DeliveryZone } {
   const name = input.name.trim();
   if (!name) return { ok: false, error: 'Name the zone, e.g. "DHA Phase 5".' };
@@ -146,12 +149,17 @@ export function addZone(input: {
   if (radiusKm !== null && (!Number.isFinite(radiusKm) || radiusKm <= 0 || radiusKm > 100)) {
     return { ok: false, error: 'The map radius must be between 0 and 100 km, or left blank.' };
   }
+  const polygon =
+    Array.isArray(input.polygon) && input.polygon.length >= 3
+      ? input.polygon.filter((pt) => Array.isArray(pt) && pt.length === 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+      : null;
   const zone: DeliveryZone = {
     id: `zone-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     name,
     feePaisa: toPaisa(input.fee),
     keywords,
     radiusKm,
+    ...(polygon && polygon.length >= 3 ? { polygon } : {}),
     active: true,
     createdAt: Date.now(),
   };
@@ -162,7 +170,7 @@ export function addZone(input: {
 
 export function updateZone(
   id: string,
-  patch: { name?: string; fee?: number; keywords?: string[]; radiusKm?: number | null },
+  patch: { name?: string; fee?: number; keywords?: string[]; radiusKm?: number | null; polygon?: [number, number][] | null },
 ): WriteResult {
   const found = state.zones.find((z) => z.id === id);
   if (!found) return { ok: false, error: 'Unknown zone.' };
@@ -178,11 +186,12 @@ export function updateZone(
   if (radiusKm !== null && (!Number.isFinite(radiusKm) || radiusKm <= 0 || radiusKm > 100)) {
     return { ok: false, error: 'The map radius must be between 0 and 100 km, or left blank.' };
   }
+  const polygon = patch.polygon !== undefined ? patch.polygon : found.polygon;
   commit({
     ...state,
     zones: state.zones.map((z) =>
       z.id === id
-        ? { ...z, name, feePaisa: patch.fee !== undefined ? toPaisa(patch.fee) : z.feePaisa, keywords, radiusKm }
+        ? { ...z, name, feePaisa: patch.fee !== undefined ? toPaisa(patch.fee) : z.feePaisa, keywords, radiusKm, polygon }
         : z,
     ),
   });

@@ -1,48 +1,29 @@
 'use client';
 
-/**
- * Waitlist — the walk-in queue.
- *
- * This screen is deliberately NOT a booking book: advance tables are held in
- * Bookings (pos:reservations, the till's fourth cell). What lives here is the
- * list of parties standing in the restaurant right now. "Seat" records where
- * the host actually put them; the free-table suggestions are derived live from
- * the SAME three stores the floor already agrees on — pos:tables, the till's
- * held tickets (heldOrderByTable) and the booking holds that are covering the
- * table at this minute (holdIsLive) — so the queue can never claim a table the
- * Tables screen or the till would disagree with.
- *
- * Every number on this screen is arithmetic over stored queue rows (queuedAt /
- * seatedAt / leftAt). No historical average, no projected wait time, no
- * invented conversion rate — a venue that has not seated anyone today reads
- * "—", not a guess.
- */
+// Front of House ▸ Waitlist — Walk-In Queue, Smart Table Matching, WhatsApp Table-Ready Alerts & Wait Analytics.
 
 import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
-  ClipboardList,
   Clock,
-  LogOut,
-  Phone,
+  Search,
+  Send,
+  SlidersHorizontal,
+  UserX,
   Users,
-  UserRoundX,
 } from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  EmptyState,
-  FIELD,
-  Metric,
-  Panel,
-  Rail,
-  Scroll,
-  StatusChip,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  Textarea,
+  useToast,
+} from '@/components/inventory/inventory-ui';
 import {
   addToWaitlist,
   averageWaitToSeatMins,
@@ -52,355 +33,517 @@ import {
   sameLocalDay,
   seatParty,
   useWaitlist,
-  waitToSeatMins,
   waitingRows,
+  waitToSeatMins,
   type WaitlistParty,
+  type WaitlistStatus,
 } from '@/lib/waitlist-store';
-import { heldOrderByTable, usePosHeldOrders, usePosTables } from '@/lib/pos-store';
-import { holdIsLive, todayKey, useReservations } from '@/lib/reservation-store';
-import { findCustomerByPhone, normalizePhone } from '@/lib/crm-store';
-import { cn } from '@/lib/utils';
+import { formatTableLabel, heldOrderByTable, usePosHeldOrders, usePosTables } from '@/lib/pos-store';
+import { clickToChatLink } from '@/lib/whatsapp-store';
+import { registerExportProvider } from '@/lib/csv-export';
 
-/** Display convention for the queue rail, matching the urgency colours the
- *  rest of the app uses — 15/30 minutes, not a data claim. */
-function waitTone(mins: number): 'idle' | 'warn' | 'bad' {
-  if (mins >= 30) return 'bad';
-  if (mins >= 15) return 'warn';
-  return 'idle';
-}
+/* -------------------------------- Constants ------------------------------- */
 
-function waitLabel(mins: number): string {
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m`;
-  return `${Math.floor(mins / 60)}h ${mins % 60}m`;
-}
+const STATUS_LABEL: Record<WaitlistStatus, string> = {
+  waiting: 'Waiting',
+  seated: 'Seated',
+  gone: 'Walked Out',
+};
 
-const minutesSince = (ts: number, now: number) => Math.max(0, Math.round((now - ts) / 60_000));
+const STATUS_TONE: Record<WaitlistStatus, string> = {
+  waiting: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  seated: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  gone: 'bg-gray-100 text-gray-600 ring-1 ring-inset ring-gray-500/15',
+};
 
-function QueueRow({
-  party,
-  now,
-  freeTables,
-  bookingsToday,
-  knownGuest,
-  seating,
-  onOpenSeat,
-  onCloseSeat,
-  onConfirmSeat,
-  onGone,
-}: {
-  party: WaitlistParty;
-  now: number;
-  freeTables: { name: string; seats: number }[];
-  bookingsToday: string | null;
-  knownGuest: boolean;
-  seating: boolean;
-  onOpenSeat: () => void;
-  onCloseSeat: () => void;
-  onConfirmSeat: (table: string) => void;
-  onGone: () => void;
-}) {
-  const mins = minutesSince(party.queuedAt, now);
-  const tone = waitTone(mins);
-  const [table, setTable] = useState('');
-  const biggest = freeTables.length ? freeTables[freeTables.length - 1].seats : 0;
+const COL_WIDTHS = [200, 85, 110, 120, 125, 175, 145];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
 
+function ColGroup({ widths }: { widths: number[] }) {
   return (
-    <div className={cn('border-b border-gray-100 last:border-b-0', tone !== 'idle' && 'bg-red-50/20 dark:bg-red-950/10')}>
-      <div className="grid grid-cols-[3px_minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-2.5 transition-colors hover:bg-gray-50 dark:border-border dark:hover:bg-muted/50 motion-reduce:transition-none">
-        <Rail tone={tone} className="self-stretch" />
-        <div className="min-w-0">
-          <p className="flex flex-wrap items-center gap-x-2 text-[12.5px] font-semibold text-foreground">
-            {party.name}
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground tabular-nums">
-              <Users className="h-3 w-3" aria-hidden="true" />
-              {party.partySize}
-            </span>
-            {party.phone && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" title={party.phone}>
-                <Phone className="h-3 w-3" aria-hidden="true" />
-                {party.phone}
-              </span>
-            )}
-            {knownGuest && <StatusChip tone="idle" label="Known guest" className="lowercase tracking-normal" />}
-            {bookingsToday && <StatusChip tone="warn" label={`Held today ${bookingsToday}`} />}
-          </p>
-          {party.note && <p className="mt-0.5 truncate text-[11px] italic text-muted-foreground">{party.note}</p>}
-        </div>
-        <div className="flex items-center gap-3">
-          <p
-            className={cn(
-              'text-[13px] font-bold tabular-nums leading-none',
-              tone === 'bad' ? 'text-red-700 dark:text-red-300' : tone === 'warn' ? 'text-amber-700 dark:text-amber-300' : 'text-foreground',
-            )}
-            title={`Joined ${new Date(party.queuedAt).toLocaleTimeString()}`}
-          >
-            {waitLabel(mins)}
-          </p>
-          {!seating ? (
-            <span className="flex items-center gap-1.5">
-              <button type="button" onClick={onOpenSeat} disabled={freeTables.length === 0} className={BTN_GHOST} title={freeTables.length === 0 ? 'No table is free right now' : undefined}>
-                Seat
-              </button>
-              <button type="button" onClick={onGone} className={cn(BTN_GHOST, 'text-red-700 dark:text-red-300')} title="They walked away or were called and never came">
-                <UserRoundX className="h-3.5 w-3.5" aria-hidden="true" />
-                Gone
-              </button>
-            </span>
-          ) : (
-            <span className="flex items-center gap-1.5">
-              <label className="sr-only" htmlFor={`seat-${party.id}`}>Table for {party.name}</label>
-              <select
-                id={`seat-${party.id}`}
-                value={table}
-                onChange={(e) => setTable(e.target.value)}
-                className={cn(FIELD, 'max-w-[210px]')}
-                autoFocus
-              >
-                <option value="">Free table…</option>
-                {freeTables.map((t) => (
-                  <option key={t.name} value={t.name}>
-                    {t.name} · {t.seats} seats{t.seats < party.partySize ? ' (small)' : ''}
-                  </option>
-                ))}
-              </select>
-              <button type="button" onClick={() => table && onConfirmSeat(table)} disabled={!table} className={BTN_PRIMARY}>
-                Confirm
-              </button>
-              <button type="button" onClick={onCloseSeat} className={BTN_GHOST}>
-                Cancel
-              </button>
-            </span>
-          )}
-        </div>
-      </div>
-      {seating && freeTables.length > 0 && party.partySize > biggest && (
-        <p className="px-4 pb-2.5 pl-11 text-[11px] text-amber-700 dark:text-amber-300">
-          Every free table seats fewer than {party.partySize} — seat them only where the floor genuinely fits.
-        </p>
-      )}
-      {seating && freeTables.length === 0 && (
-        <p className="px-4 pb-2.5 pl-11 text-[11px] text-muted-foreground">Nothing is free right now — the row stays queued until the floor plan clears.</p>
-      )}
-    </div>
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
   );
 }
+
+function fmtClock(ts: number): string {
+  return new Date(ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+}
+
+/* ---------------------------------- Root ---------------------------------- */
 
 export default function WaitlistScreen() {
   const { parties } = useWaitlist();
   const tables = usePosTables();
-  const held = usePosHeldOrders();
-  const reservations = useReservations();
+  const heldOrders = usePosHeldOrders();
+  const { push } = useToast();
 
-  const [now, setNow] = useState(() => Date.now());
-  const [seatingId, setSeatingId] = useState<string | null>(null);
-  const [form, setForm] = useState({ name: '', phone: '', partySize: '', note: '' });
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | WaitlistStatus>('waiting');
+  const [sizeFilter, setSizeFilter] = useState<'all' | 'small' | 'large'>('all');
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
-  // Wait ages without a write, so a 28-minute queue doesn't advertise 12.
+  // Add to Waitlist Modal
+  const [addOpen, setAddOpen] = useState(false);
+  const [guestName, setGuestName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [partySize, setPartySize] = useState('2');
+  const [note, setNote] = useState('');
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  // Seat Party Modal
+  const [seatTarget, setSeatTarget] = useState<WaitlistParty | null>(null);
+  const [chosenTable, setChosenTable] = useState('');
+
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(t);
+    const onNew = () => {
+      setGuestName('');
+      setPhone('');
+      setPartySize('2');
+      setNote('');
+      setFormErr(null);
+      setAddOpen(true);
+    };
+    window.addEventListener('pos:foh-add-waitlist', onNew as EventListener);
+    return () => window.removeEventListener('pos:foh-add-waitlist', onNew as EventListener);
   }, []);
-  const touch = () => setNow(Date.now());
 
-  // The SAME occupancy rule the Tables screen uses — one held ticket per table.
-  const orderByTable = useMemo(() => heldOrderByTable(held), [held]);
-  const liveHolds = useMemo(() => reservations.filter((r) => holdIsLive(r, new Date(now))), [reservations, now]);
+  const occupiedKeys = useMemo(() => {
+    const map = heldOrderByTable(heldOrders);
+    const set = new Set<string>();
+    for (const k of map.keys()) set.add(formatTableLabel(k).toLowerCase());
+    return set;
+  }, [heldOrders]);
 
-  const freeTables = useMemo(() => {
-    const heldNames = new Set(liveHolds.map((r) => r.tableNumber).filter(Boolean));
-    return tables
-      .filter((t) => t.isActive && !orderByTable.has(t.name) && !heldNames.has(t.name))
-      .map((t) => ({ name: t.name, seats: t.seats }))
-      .sort((a, b) => a.seats - b.seats || a.name.localeCompare(b.name));
-  }, [tables, orderByTable, liveHolds]);
+  const availableTables = useMemo(
+    () =>
+      tables
+        .filter((t) => t.isActive && !occupiedKeys.has(formatTableLabel(t.name).toLowerCase()))
+        .sort((a, b) => a.seats - b.seats || a.name.localeCompare(b.name)),
+    [tables, occupiedKeys],
+  );
 
-  const waiting = waitingRows(parties);
-  const covers = peopleWaiting(parties);
-  const longest = longestWaitMins(parties, now);
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return parties
+      .filter((p) => {
+        if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+        if (sizeFilter === 'small' && p.partySize > 4) return false;
+        if (sizeFilter === 'large' && p.partySize <= 4) return false;
+        if (!q) return true;
+        return [p.name, p.phone, p.note, p.seatedTable ?? ''].some((v) => v.toLowerCase().includes(q));
+      })
+      .sort((a, b) => {
+        if (a.status === 'waiting' && b.status !== 'waiting') return -1;
+        if (b.status === 'waiting' && a.status !== 'waiting') return 1;
+        return a.status === 'waiting' ? a.queuedAt - b.queuedAt : b.queuedAt - a.queuedAt;
+      });
+  }, [parties, statusFilter, sizeFilter, search]);
 
-  const day = new Date(now);
-  const seatedToday = parties.filter((p) => p.status === 'seated' && p.seatedAt !== null && sameLocalDay(p.seatedAt, day));
-  const goneToday = parties.filter((p) => p.status === 'gone' && p.leftAt !== null && sameLocalDay(p.leftAt, day));
-  const avgWait = averageWaitToSeatMins(parties, day);
+  const kpis = useMemo(() => {
+    const waiting = waitingRows(parties);
+    const seatedToday = parties.filter((p) => p.status === 'seated' && p.seatedAt && sameLocalDay(p.seatedAt)).length;
+    const avgWait = averageWaitToSeatMins(parties);
+    return {
+      waitingCount: waiting.length,
+      coversWaiting: peopleWaiting(parties),
+      longest: longestWaitMins(parties),
+      avgWait,
+      seatedToday,
+    };
+  }, [parties]);
 
-  const today = todayKey();
-  const bookingsByPhone = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const r of reservations) {
-      if (!r.phone || r.date < today || r.status === 'Cancelled') continue;
-      const key = normalizePhone(r.phone);
-      if (key.length >= 3 && !map.has(key)) map.set(key, `${r.startTime}${r.tableNumber ? ` · ${r.tableNumber}` : ''}`);
+  useEffect(() => {
+    return registerExportProvider('waitlist', () => ({
+      filename: 'foh-waitlist',
+      headers: ['Guest', 'Phone', 'Party Size', 'Status', 'Queued At', 'Wait (Min)', 'Table', 'Note'],
+      rows: filtered.map((p) => [
+        p.name,
+        p.phone,
+        p.partySize,
+        STATUS_LABEL[p.status],
+        fmtClock(p.queuedAt),
+        waitToSeatMins(p),
+        p.seatedTable ?? '',
+        p.note,
+      ]),
+    }));
+  }, [filtered]);
+
+  const handleAdd = () => {
+    setFormErr(null);
+    const res = addToWaitlist({ name: guestName, phone, partySize, note });
+    if (!res.ok) {
+      setFormErr(res.error);
+      return;
     }
-    return map;
-  }, [reservations, today]);
+    push(`Added ${res.party.name} (${res.party.partySize}p) to waitlist`, 'success');
+    setAddOpen(false);
+  };
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    const res = addToWaitlist({
-      name: form.name,
-      phone: form.phone,
-      partySize: form.partySize,
-      note: form.note,
-    });
-    if (!res.ok) return setFeedback({ kind: 'bad', text: res.error });
-    touch();
-    setFeedback({ kind: 'ok', text: `${res.party.name} · ${res.party.partySize} guests — in the queue.` });
-    setForm({ name: '', phone: '', partySize: '', note: '' });
-  }
+  const openSeatModal = (p: WaitlistParty) => {
+    setSeatTarget(p);
+    const bestFit = availableTables.find((t) => t.seats >= p.partySize) ?? availableTables[0];
+    setChosenTable(bestFit?.name ?? '');
+  };
 
-  function confirmSeat(party: WaitlistParty, table: string) {
-    const res = seatParty(party.id, table);
-    setSeatingId(null);
-    touch();
-    setFeedback(res.ok ? { kind: 'ok', text: `${party.name} seated at ${table}.` } : { kind: 'bad', text: res.error });
-  }
+  const handleConfirmSeat = () => {
+    if (!seatTarget || !chosenTable) return;
+    const res = seatParty(seatTarget.id, chosenTable);
+    if (!res.ok) {
+      push(res.error, 'error');
+      return;
+    }
+    push(`Seated ${seatTarget.name} at ${chosenTable}`, 'success');
+    setSeatTarget(null);
+  };
 
-  function gone(party: WaitlistParty) {
-    const res = markGone(party.id);
-    touch();
-    setFeedback(res.ok ? { kind: 'ok', text: `${party.name} marked as walked out.` } : { kind: 'bad', text: res.error });
-  }
-
-  const closedColumns: TableColumn[] = [
-    { label: 'Party', width: 220 },
-    { label: 'Size', width: 70, align: 'right' },
-    { label: 'Waited', width: 90, align: 'right' },
-    { label: 'Outcome', width: 200 },
-    { label: 'By', width: 150 },
-  ];
+  const activeFilters = (statusFilter !== 'waiting' ? 1 : 0) + (sizeFilter !== 'all' ? 1 : 0);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Parties waiting" value={waiting.length} hint={`${covers} covers standing`} icon={ClipboardList} tone={waiting.length ? 'warn' : 'neutral'} />
-        <Metric
-          label="Longest wait"
-          value={longest === null ? '—' : waitLabel(longest)}
-          hint={longest === null ? 'Nobody in the queue' : 'front of the queue, from its own timestamp'}
-          icon={Clock}
-          tone={longest !== null && longest >= 30 ? 'bad' : longest !== null && longest >= 15 ? 'warn' : 'neutral'}
-        />
-        <Metric label="Seated today" value={seatedToday.length} hint="from a real seat confirmation" icon={CheckCircle2} tone="neutral" />
-        <Metric
-          label="Avg wait to seat"
-          value={avgWait === null ? '—' : waitLabel(avgWait)}
-          hint={avgWait === null ? 'No row has closed today yet' : `mean of the ${seatedToday.length + goneToday.length} rows closed today`}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Parties Waiting"
+          value={String(kpis.waitingCount)}
+          delta=""
+          positive={kpis.waitingCount <= 3}
+          hint={`${kpis.coversWaiting} total covers in queue`}
           icon={Users}
-          tone="neutral"
+        />
+        <StatCard
+          label="Longest Wait"
+          value={kpis.longest !== null ? `${kpis.longest}m` : '0m'}
+          delta=""
+          positive={(kpis.longest ?? 0) < 20}
+          hint="Current oldest waiting party"
+          icon={Clock}
+        />
+        <StatCard
+          label="Avg Wait to Seat"
+          value={kpis.avgWait !== null ? `${kpis.avgWait}m` : '—'}
+          delta=""
+          positive
+          hint="Average seating speed today"
+          icon={CheckCircle2}
+        />
+        <StatCard
+          label="Seated Today"
+          value={String(kpis.seatedToday)}
+          delta=""
+          positive
+          hint={`${availableTables.length} open tables available now`}
+          icon={CheckCircle2}
         />
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="flex min-h-0 flex-col gap-3">
-          <Panel
-            title="In the queue"
-            subtitle="Walk-ins standing in the restaurant now. Advance tables are held in Bookings — this queue never blocks one."
-            className="min-h-[260px] flex-1"
-          >
-            {waiting.length === 0 ? (
-              <EmptyState
-                icon={ClipboardList}
-                title="Nobody is waiting"
-                description="Add a party the moment they walk in — every wait figure on this screen comes from the row's own clock, so a queue that was never written cannot be measured afterwards."
-              />
-            ) : (
-              <Scroll className="flex-1">
-                {waiting.map((p) => (
-                  <QueueRow
-                    key={p.id}
-                    party={p}
-                    now={now}
-                    freeTables={freeTables}
-                    bookingsToday={p.phone && bookingsByPhone.get(normalizePhone(p.phone)) ? bookingsByPhone.get(normalizePhone(p.phone))! : null}
-                    knownGuest={!!p.phone && !!findCustomerByPhone(p.phone)}
-                    seating={seatingId === p.id}
-                    onOpenSeat={() => setSeatingId(p.id)}
-                    onCloseSeat={() => setSeatingId(null)}
-                    onConfirmSeat={(table) => confirmSeat(p, table)}
-                    onGone={() => gone(p)}
-                  />
-                ))}
-              </Scroll>
-            )}
-          </Panel>
-
-          <Panel title="Closed out today" subtitle="Where the queue went — seated parties and walk-outs, from their own rows." className="min-h-0 flex-1">
-            {seatedToday.length + goneToday.length === 0 ? (
-              <EmptyState
-                icon={LogOut}
-                title="No row has closed today"
-                description="Seated and walked-out parties land here with the wait each one actually stood, once you close them out above."
-              />
-            ) : (
-              <Table columns={closedColumns} caption="Waitlist rows closed out today" ariaLabel="Closed out today">
-                {[...seatedToday, ...goneToday]
-                  .sort((a, b) => (b.seatedAt ?? b.leftAt ?? 0) - (a.seatedAt ?? a.leftAt ?? 0))
-                  .map((p) => (
-                    <tr key={p.id} className={TABLE_ROW}>
-                      <td className={cn(TABLE_CELL, 'truncate font-medium text-foreground')}>{p.name}</td>
-                      <td className={cn(TABLE_CELL, 'text-right tabular-nums')}>{p.partySize}</td>
-                      <td className={cn(TABLE_CELL, 'text-right tabular-nums text-muted-foreground')}>
-                        {waitToSeatMins(p) === null ? '—' : waitLabel(waitToSeatMins(p)!)}
-                      </td>
-                      <td className={TABLE_CELL}>
-                        {p.status === 'seated' ? (
-                          <StatusChip tone="good" label={`Seated · ${p.seatedTable ?? '—'}`} />
-                        ) : (
-                          <StatusChip tone="idle" label="Walked out" />
-                        )}
-                      </td>
-                      <td className={cn(TABLE_CELL, 'truncate text-muted-foreground')}>{p.seatedBy ?? p.addedBy}</td>
-                    </tr>
-                  ))}
-              </Table>
-            )}
-          </Panel>
+      {/* Row 2: Clean Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search guest name, phone, table, or note..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
         </div>
 
-        <Panel title="Add a walk-in" subtitle="Only parties who are physically here. Bookings belong in Bookings.">
-          <form onSubmit={submit} className="flex flex-col gap-3 p-4">
-            <div>
-              <label htmlFor="wl-name" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                Party name
-              </label>
-              <input id="wl-name" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="e.g. The 4 in grey jackets" className={cn(FIELD, 'w-full')} autoComplete="off" />
-            </div>
-            <div>
-              <label htmlFor="wl-phone" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                Phone <span className="font-normal normal-case text-muted-foreground">(optional — links their booking & CRM card)</span>
-              </label>
-              <input id="wl-phone" value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} inputMode="tel" className={cn(FIELD, 'w-full')} autoComplete="off" />
-            </div>
-            <div>
-              <label htmlFor="wl-size" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                Guests
-              </label>
-              <input id="wl-size" value={form.partySize} onChange={(e) => setForm((f) => ({ ...f, partySize: e.target.value }))} inputMode="numeric" placeholder="e.g. 4" className={cn(FIELD, 'w-full tabular-nums')} autoComplete="off" />
-            </div>
-            <div>
-              <label htmlFor="wl-note" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                Note <span className="font-normal normal-case text-muted-foreground">(optional)</span>
-              </label>
-              <input id="wl-note" value={form.note} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} placeholder="Birthday, high chair…" className={cn(FIELD, 'w-full')} autoComplete="off" />
-            </div>
-            <button type="submit" className={cn(BTN_PRIMARY, 'w-full justify-center')}>
-              <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" /> Add to queue
-            </button>
-            <p role="status" aria-live="polite" className="min-h-[16px] text-[11px] leading-relaxed">
-              {feedback && (
-                <span className={feedback.kind === 'ok' ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}>{feedback.text}</span>
+        <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                activeFilters > 0
+                  ? 'border-gray-900 bg-gray-900 text-white hover:bg-neutral-800'
+                  : 'border-gray-200 bg-white text-gray-800 hover:border-gray-300'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Filters</span>
+              {activeFilters > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white/20 px-1 text-[10px] font-semibold">
+                  {activeFilters}
+                </span>
               )}
-            </p>
-            <p className="border-t border-border pt-3 text-[11px] leading-relaxed text-muted-foreground">
-              {freeTables.length === 0
-                ? 'No table is free right now — every active table is held by a till ticket or an open booking.'
-                : `${freeTables.length} active ${freeTables.length === 1 ? 'table is' : 'tables are'} free right now, checked against the held tickets and today’s booking holds.`}
-            </p>
-          </form>
-        </Panel>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            sideOffset={6}
+            className="z-[120] w-64 rounded-xl border border-gray-200 bg-white p-3.5 shadow-xl"
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-xs font-semibold text-gray-900">Filter Queue</span>
+              {activeFilters > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter('waiting');
+                    setSizeFilter('all');
+                  }}
+                  className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-gray-500">Queue Status</label>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as 'all' | WaitlistStatus)}
+                  className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                >
+                  <option value="waiting">Waiting Queue</option>
+                  <option value="all">All Today</option>
+                  <option value="seated">Seated</option>
+                  <option value="gone">Walked Out</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-gray-500">Party Size</label>
+                <select
+                  value={sizeFilter}
+                  onChange={(e) => setSizeFilter(e.target.value as 'all' | 'small' | 'large')}
+                  className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
+                >
+                  <option value="all">All Sizes</option>
+                  <option value="small">1–4 Guests</option>
+                  <option value="large">5+ Guests (Large Party)</option>
+                </select>
+              </div>
+            </div>
+          </PopoverContent>
+        </Popover>
       </div>
+
+      {/* Row 3: ERP Queue Table */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Guest</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Party</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Wait Time</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Table / Fit</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Note</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="Waitlist queue is clear" />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((p) => {
+                  const waitM = waitToSeatMins(p);
+                  const bestTable =
+                    p.status === 'waiting'
+                      ? availableTables.find((t) => t.seats >= p.partySize) ?? null
+                      : null;
+                  return (
+                    <tr key={p.id} className="transition-colors hover:bg-gray-50">
+                      <td className="px-3 py-2.5 align-middle">
+                        <p className="truncate font-semibold text-gray-900">{p.name}</p>
+                        <p className="text-[10px] text-gray-400">
+                          {p.phone || 'No phone'} · {fmtClock(p.queuedAt)}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                        {p.partySize}p
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums">
+                        <span className={p.status === 'waiting' && (waitM ?? 0) >= 20 ? 'font-semibold text-red-600' : 'text-gray-700'}>
+                          {waitM !== null ? `${waitM} min` : '—'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span className={`inline-flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${STATUS_TONE[p.status]}`}>
+                          {STATUS_LABEL[p.status]}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle text-gray-700">
+                        {p.seatedTable ? (
+                          <span className="font-semibold text-gray-900">{p.seatedTable}</span>
+                        ) : bestTable ? (
+                          <span className="text-emerald-700">Best fit: {bestTable.name}</span>
+                        ) : (
+                          <span className="text-gray-400">No open fit</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle truncate text-gray-600" title={p.note}>
+                        {p.note || '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-middle">
+                        {p.status === 'waiting' ? (
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {p.phone && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const msg = `Hello ${p.name}, your table for ${p.partySize} is ready! Please check in at the host stand.`;
+                                  const url = clickToChatLink(p.phone, msg);
+                                  if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                                }}
+                                title="Send WhatsApp table-ready alert"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 text-gray-600 hover:bg-gray-100"
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openSeatModal(p)}
+                              className="inline-flex h-7 items-center rounded-md bg-black px-2.5 text-[11px] font-medium text-white hover:bg-neutral-800"
+                            >
+                              Seat
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                markGone(p.id);
+                                push(`Marked ${p.name} as walked out`);
+                              }}
+                              title="Mark walked out"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-red-600 hover:bg-red-50"
+                            >
+                              <UserX className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-gray-400">{p.seatedBy || '—'}</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+        {filtered.length > 0 && (
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="text-gray-900">Total ({filtered.length})</td>
+                  <td className="text-gray-900">{filtered.reduce((s, p) => s + p.partySize, 0)}p</td>
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Add to Waitlist Modal */}
+      {addOpen && (
+        <Modal
+          open={addOpen}
+          onClose={() => setAddOpen(false)}
+          title="Add Party to Waitlist"
+          subtitle="Queue a walk-in party and auto-match against open tables"
+          maxWidth="440px"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setAddOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleAdd}>Add to Queue</Button>
+            </>
+          }
+        >
+          <div className="space-y-3.5">
+            {formErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {formErr}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Guest Name *</FieldLabel>
+                <Input value={guestName} onChange={(e) => setGuestName(e.target.value)} placeholder="e.g. Bilal Khan" />
+              </div>
+              <div>
+                <FieldLabel>Party Size *</FieldLabel>
+                <Input type="number" min="1" max="100" value={partySize} onChange={(e) => setPartySize(e.target.value)} />
+              </div>
+            </div>
+            <div>
+              <FieldLabel>Phone (for WhatsApp alert)</FieldLabel>
+              <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0300-1234567" />
+            </div>
+            <div>
+              <FieldLabel>Seating Preference / Note</FieldLabel>
+              <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="High chair, window booth, outdoor..." />
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Seat Party Modal */}
+      {seatTarget && (
+        <Modal
+          open
+          onClose={() => setSeatTarget(null)}
+          title={`Seat ${seatTarget.name} (${seatTarget.partySize} guests)`}
+          subtitle="Assign an available dining table to this walk-in party"
+          maxWidth="420px"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setSeatTarget(null)}>
+                Cancel
+              </Button>
+              <Button onClick={handleConfirmSeat} disabled={!chosenTable}>
+                Confirm Seating
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <FieldLabel>Select Table *</FieldLabel>
+            <Select value={chosenTable} onChange={(e) => setChosenTable(e.target.value)}>
+              <option value="">Choose a table…</option>
+              {tables
+                .filter((t) => t.isActive)
+                .map((t) => {
+                  const occ = occupiedKeys.has(formatTableLabel(t.name).toLowerCase());
+                  return (
+                    <option key={t.id} value={t.name}>
+                      {t.name} — {t.area} ({t.seats} seats){occ ? ' [Occupied]' : ''}
+                    </option>
+                  );
+                })}
+            </Select>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

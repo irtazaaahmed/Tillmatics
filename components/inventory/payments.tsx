@@ -165,7 +165,7 @@ export default function PaymentsCredit() {
   return (
     <div className="flex h-full flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 bg-gray-50 pb-5">
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Total Payable" value={money(summary.outstanding)} delta="" positive hint="Owed across suppliers" icon={Wallet} />
         <StatCard label="Credit Utilized" value={`${summary.util}%`} delta="" positive hint="Of total credit limits" icon={CircleDollarSign} />
         <StatCard label="Overdue Suppliers" value={String(summary.overdue)} delta="" positive hint="Past payment terms" icon={Clock} />
@@ -255,7 +255,7 @@ export default function PaymentsCredit() {
 
       <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="inv-no-scrollbar min-h-0 flex-1 overflow-x-auto overflow-y-auto">
-          <table className="w-full min-w-[920px] table-fixed border-collapse text-sm">
+          <table data-erp-table="true" className={`w-full min-w-[920px] table-fixed border-collapse text-sm${visible.length === 0 ? ' h-full' : ''}`}>
             <colgroup>
               {[160, 110, 110, 240, 200, 100].map((w, i) => (
                 <col key={i} style={{ width: w }} />
@@ -271,7 +271,20 @@ export default function PaymentsCredit() {
               </tr>
             </thead>
             <tbody>
-              {visible.map(({ s, bal }) => {
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No suppliers yet" />
+                  </td>
+                </tr>
+              ) : visible.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No suppliers match your filters" />
+                  </td>
+                </tr>
+              ) : (
+              visible.map(({ s, bal }) => {
                 const hasLimit = s.creditLimit > 0;
                 const util = hasLimit ? bal.outstanding / s.creditLimit : 0;
                 const over = hasLimit && bal.outstanding > s.creditLimit;
@@ -319,12 +332,11 @@ export default function PaymentsCredit() {
                     </td>
                   </tr>
                 );
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>
-        {rows.length === 0 && <EmptyPanel icon={Wallet} title="No suppliers yet" hint="A supplier appears here as soon as one is saved on the Suppliers tab." />}
-        {rows.length > 0 && visible.length === 0 && <EmptyPanel icon={Search} title="No suppliers match your filters" />}
       </Card>
 
       {pay && <RecordPaymentModal supplier={pay} onClose={() => setPay(null)} onRecorded={setLast} />}
@@ -554,72 +566,75 @@ function LedgerDrawer({ supplier, onClose, onPay }: { supplier: Supplier; onClos
           </div>
         )}
 
-        {ledger.length === 0 ? (
-          <EmptyPanel icon={BookOpen} title="No ledger activity yet" />
-        ) : (
-          <div>
-            <FieldLabel>Statement</FieldLabel>
-            <div className="overflow-hidden rounded-xl border border-gray-200">
-              <table className="w-full border-collapse text-[13px]">
-                <thead>
-                  <tr className="border-b border-gray-200 bg-gray-50 text-left text-[13px] text-gray-500">
-                    <th className="text-[11px] px-2.5 py-2 font-normal">Date</th>
-                    <th className="text-[11px] px-2.5 py-2 font-normal">Details</th>
-                    <th className="text-[11px] px-2.5 py-2 text-right font-normal">Debit</th>
-                    <th className="text-[11px] px-2.5 py-2 text-right font-normal">Credit</th>
-                    <th className="text-[11px] px-2.5 py-2 text-right font-normal">Balance</th>
-                    <th className="text-[11px] w-10 px-2.5 py-2 font-normal" aria-label="Row actions" />
+        <div>
+          <FieldLabel>Statement</FieldLabel>
+          <div className="overflow-hidden rounded-xl border border-gray-200">
+            <table data-erp-table="true" className="w-full border-collapse text-[13px]">
+              <thead>
+                <tr className="border-b border-gray-200 bg-gray-50 text-left text-[13px] text-gray-500">
+                  <th className="text-[11px] px-2.5 py-2 font-normal">Date</th>
+                  <th className="text-[11px] px-2.5 py-2 font-normal">Details</th>
+                  <th className="text-[11px] px-2.5 py-2 text-right font-normal">Debit</th>
+                  <th className="text-[11px] px-2.5 py-2 text-right font-normal">Credit</th>
+                  <th className="text-[11px] px-2.5 py-2 text-right font-normal">Balance</th>
+                  <th className="text-[11px] w-10 px-2.5 py-2 font-normal" aria-label="Row actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {ledger.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No ledger activity yet" />
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {ledger.map((e) => (
-                    <tr key={e.id} className="border-b border-gray-100 last:border-0">
-                      <td className="text-[13px] font-normal whitespace-nowrap px-2.5 py-2 text-gray-500">{e.date}</td>
-                      <td className="text-[13px] font-normal px-2.5 py-2">
-                        <div className="flex items-center gap-1.5">
-                          {e.credit > 0 ? <ArrowDownRight className="h-3.5 w-3.5 text-emerald-500" /> : <ArrowUpRight className="h-3.5 w-3.5 text-gray-400" />}
-                          <span className="font-normal text-gray-900">{e.description}</span>
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 pl-5">
-                          <span className="font-mono text-[13px] text-gray-400">{e.ref}</span>
-                          {e.overdue && <Badge className="bg-red-100 text-red-700">Overdue</Badge>}
-                          {!e.overdue && e.dueDate && e.debit > 0 && <span className="text-[13px] text-gray-400">due {e.dueDate}</span>}
-                        </div>
-                      </td>
-                      <td className="text-[13px] font-normal px-2.5 py-2 text-right tabular-nums text-gray-700">{e.debit > 0 ? money(e.debit) : ''}</td>
-                      <td className="text-[13px] font-normal px-2.5 py-2 text-right tabular-nums text-emerald-600">{e.credit > 0 ? money(e.credit) : ''}</td>
-                      <td className="text-[13px] font-normal px-2.5 py-2 text-right tabular-nums text-gray-900">{moneyExact(e.balanceAfter)}</td>
-                      <td className="px-2.5 py-2 text-right">
-                        {(() => {
-                          if (e.type !== 'Payment') return null;
-                          const pid = Number(e.id.replace(/^pay-/, ''));
-                          const p = payments.find((x) => x.id === pid);
-                          if (!p) return null;
-                          if (isPaymentLocked(p, now)) {
-                            return (
-                              <span className="text-[11px] text-gray-300" title="A payment locks 5 minutes after it is recorded">
-                                Locked
-                              </span>
-                            );
-                          }
+                )}
+                {ledger.map((e) => (
+                  <tr key={e.id} className="border-b border-gray-100 last:border-0">
+                    <td className="text-[13px] font-normal whitespace-nowrap px-2.5 py-2 text-gray-500">{e.date}</td>
+                    <td className="text-[13px] font-normal px-2.5 py-2">
+                      <div className="flex items-center gap-1.5">
+                        {e.credit > 0 ? <ArrowDownRight className="h-3.5 w-3.5 text-emerald-500" /> : <ArrowUpRight className="h-3.5 w-3.5 text-gray-400" />}
+                        <span className="font-normal text-gray-900">{e.description}</span>
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 pl-5">
+                        <span className="font-mono text-[13px] text-gray-400">{e.ref}</span>
+                        {e.overdue && <Badge className="bg-red-100 text-red-700">Overdue</Badge>}
+                        {!e.overdue && e.dueDate && e.debit > 0 && <span className="text-[13px] text-gray-400">due {e.dueDate}</span>}
+                      </div>
+                    </td>
+                    <td className="text-[13px] font-normal px-2.5 py-2 text-right tabular-nums text-gray-700">{e.debit > 0 ? money(e.debit) : ''}</td>
+                    <td className="text-[13px] font-normal px-2.5 py-2 text-right tabular-nums text-emerald-600">{e.credit > 0 ? money(e.credit) : ''}</td>
+                    <td className="text-[13px] font-normal px-2.5 py-2 text-right tabular-nums text-gray-900">{moneyExact(e.balanceAfter)}</td>
+                    <td className="px-2.5 py-2 text-right">
+                      {(() => {
+                        if (e.type !== 'Payment') return null;
+                        const pid = Number(e.id.replace(/^pay-/, ''));
+                        const p = payments.find((x) => x.id === pid);
+                        if (!p) return null;
+                        if (isPaymentLocked(p, now)) {
                           return (
-                            <ActionIconBtn
-                              label="Undo this payment"
-                              tone="danger"
-                              onClick={() => deleteSupplierPayment(pid)}
-                            >
-                              <Undo2 className="h-3.5 w-3.5" />
-                            </ActionIconBtn>
+                            <span className="text-[11px] text-gray-300" title="A payment locks 5 minutes after it is recorded">
+                              Locked
+                            </span>
                           );
-                        })()}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        }
+                        return (
+                          <ActionIconBtn
+                            label="Undo this payment"
+                            tone="danger"
+                            onClick={() => deleteSupplierPayment(pid)}
+                          >
+                            <Undo2 className="h-3.5 w-3.5" />
+                          </ActionIconBtn>
+                        );
+                      })()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        )}
+        </div>
       </div>
     </Drawer>
   );

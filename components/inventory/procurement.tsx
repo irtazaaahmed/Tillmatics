@@ -3,7 +3,6 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { registerExportProvider } from '@/lib/csv-export';
-import { LiveEmptyState } from '@/components/operations/live-orders';
 import { getCurrency } from '@/lib/pos-store';
 import {
   ClipboardList, Search, AlertTriangle, ChevronDown, Trash2, Archive, X, CalendarDays, Lock, PackageX, History, Minus, Plus, Package,
@@ -11,6 +10,8 @@ import {
 } from 'lucide-react';
 import { ReceiveInboxIcon } from '@/components/inventory/receive-inbox-icon';
 import { useBrand } from '@/lib/brand-store';
+import { printScreenNode } from '@/components/cashier/direct-printer';
+import { ReceiveGoodsModal } from '@/components/inventory/receive-goods-modal';
 import { ReceiptIcon } from '@/components/inventory/receipt-icon';
 import { WalletIcon } from '@/components/inventory/wallet-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -47,6 +48,7 @@ import {
   Badge,
   Button,
   Card,
+  EmptyPanel,
   FieldLabel,
   IconButton,
   Input,
@@ -291,11 +293,19 @@ export default function Procurement({ range }: { range?: RangeId }) {
         const matchesQuery =
           !q ||
           p.poNumber.toLowerCase().includes(q) ||
-          supplierName(p.supplierId).toLowerCase().includes(q);
+          supplierName(p.supplierId).toLowerCase().includes(q) ||
+          p.items.some((it) => {
+            const sku = items.find((i) => i.id === it.itemId)?.sku ?? '';
+            return it.itemName.toLowerCase().includes(q) || sku.toLowerCase().includes(q);
+          }) ||
+          batches.some((b) =>
+            receipts.some((r) => r.poId === p.id && b.sourceReceiptId === r.id) &&
+            b.batchNo.toLowerCase().includes(q),
+          );
         return matchesStatus && matchesSupplier && matchesQuery && matchesPeriod;
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pos, status, supplierId, query, suppliers, range],
+    [pos, status, supplierId, query, suppliers, items, batches, receipts, range],
   );
 
   // One row per received lot. Each purchase line resolves to its OWN inventory
@@ -312,9 +322,10 @@ export default function Procurement({ range }: { range?: RangeId }) {
       key: string;
       supplierId: number;
       poId: number;
+      grossBilled: number;
       billed: number;
       createdAt: string;
-      receiptId: number | null;
+      receiptIds: number[];
     };
     // Payable value of ONE received line, honoring the receipt's damaged
     // exclusion EXACTLY as the supplier accrual does (a Damaged line on a
@@ -326,15 +337,22 @@ export default function Procurement({ range }: { range?: RangeId }) {
         ? 0
         : (l.qtyAccepted ?? l.qtyReceived) * l.unitCost;
 
-    // Damaged-excluded, credit-return-netted billed for one PO line, summed
-    // across EVERY GRN logged against it (receipts are additive). Matches the
-    // accrual, so Σ billed for a supplier === their receiving payable.
-    const billedForPoLine = (poId: number, itemId: number) => {
+    // Gross payable before returns (used as the payment allocation ceiling so
+    // payments recorded BEFORE a return still surface as `returnCredit`).
+    const grossBilledForPoLine = (poId: number, itemId: number) => {
       let gross = 0;
       for (const r of receipts) {
         if (r.poId !== poId) continue;
         for (const l of r.items) if (l.itemId === itemId) gross += linePayable(r, l);
       }
+      return +gross.toFixed(2);
+    };
+
+    // Damaged-excluded, credit-return-netted billed for one PO line, summed
+    // across EVERY GRN logged against it (receipts are additive). Matches the
+    // accrual, so Σ billed for a supplier === their receiving payable.
+    const billedForPoLine = (poId: number, itemId: number) => {
+      const gross = grossBilledForPoLine(poId, itemId);
       const credit = creditReturnedByLine.get(`${poId}-${itemId}`) ?? 0;
       return +Math.max(0, gross - credit).toFixed(2);
     };
@@ -382,17 +400,21 @@ export default function Procurement({ range }: { range?: RangeId }) {
     const billLines: BillLine[] = [];
     for (const po of pos) {
       if (po.status === 'Cancelled' || isSettled(po)) continue;
-      const firstReceipt = receipts.find((r) => r.poId === po.id) ?? null;
       for (const it of po.items) {
+        const grossBilled = grossBilledForPoLine(po.id, it.itemId);
         const billed = billedForPoLine(po.id, it.itemId);
-        if (billed <= 0) continue;
+        if (grossBilled <= 0) continue;
+        const lineReceiptIds = receipts
+          .filter((r) => r.poId === po.id && r.items.some((ri) => ri.itemId === it.itemId))
+          .map((r) => r.id);
         billLines.push({
           key: `${po.id}-${it.itemId}`,
           supplierId: po.supplierId,
           poId: po.id,
+          grossBilled,
           billed,
           createdAt: po.createdAt,
-          receiptId: firstReceipt?.id ?? null,
+          receiptIds: lineReceiptIds,
         });
       }
     }
@@ -409,20 +431,29 @@ export default function Procurement({ range }: { range?: RangeId }) {
           key: `direct-${r.id}-${l.itemId}`,
           supplierId: r.supplierId,
           poId: -r.id,
+          grossBilled: billed,
           billed,
           createdAt: r.dateReceived,
-          receiptId: r.id,
+          receiptIds: [r.id],
         });
       }
     }
     const linePaid = new Map<string, number>();
-    const lineRemaining = new Map(billLines.map((l) => [l.key, l.billed]));
+    const lineRemaining = new Map(billLines.map((l) => [l.key, l.grossBilled]));
     const settle = (l: BillLine, amt: number) => {
       const rem = lineRemaining.get(l.key) ?? 0;
       const take = Math.min(rem, amt);
       if (take <= 0) return 0;
       lineRemaining.set(l.key, +(rem - take).toFixed(2));
       linePaid.set(l.key, +((linePaid.get(l.key) ?? 0) + take).toFixed(2));
+      return take;
+    };
+    const refundLine = (l: BillLine, amt: number) => {
+      const cur = linePaid.get(l.key) ?? 0;
+      const take = Math.min(cur, amt);
+      if (take <= 0) return 0;
+      linePaid.set(l.key, +(cur - take).toFixed(2));
+      lineRemaining.set(l.key, +((lineRemaining.get(l.key) ?? 0) + take).toFixed(2));
       return take;
     };
     // Oldest bills first, oldest payments first — deterministic FIFO.
@@ -433,6 +464,23 @@ export default function Procurement({ range }: { range?: RangeId }) {
       a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.id - b.id,
     );
     for (const p of paymentsAsc) {
+      if (p.amount < 0) {
+        // Negative entry = supplier refund / reversal against a paid line or receipt.
+        let refund = Math.abs(p.amount);
+        if (p.poId != null && p.itemId != null) {
+          const exact = linesAsc.find((l) => l.key === `${p.poId}-${p.itemId}`);
+          if (exact) refund -= refundLine(exact, refund);
+        }
+        if (refund > 0.005 && p.linkedReceiptIds.length > 0) {
+          for (const l of linesAsc) {
+            if (refund <= 0.005) break;
+            if (l.receiptIds.some((rid) => p.linkedReceiptIds.includes(rid))) {
+              refund -= refundLine(l, refund);
+            }
+          }
+        }
+        continue;
+      }
       let pool = p.amount;
       // 0) Line-earmarked payment — the exact batch row the owner paid from
       //    is settled first, so their amount lands precisely where they put it.
@@ -440,22 +488,16 @@ export default function Procurement({ range }: { range?: RangeId }) {
         const exact = linesAsc.find((l) => l.key === `${p.poId}-${p.itemId}`);
         if (exact) pool -= settle(exact, pool);
       }
-      // 1) Receipt-earmarked payment — settles the linked receipt's lines next.
+      // 1) Receipt-earmarked payment — settles ANY linked receipt's lines next
+      //    (including multi-delivery partial GRNs paid from Suppliers or Payments).
       if (pool > 0.005 && p.linkedReceiptIds.length > 0) {
         for (const l of linesAsc) {
           if (pool <= 0.005) break;
-          if (l.receiptId != null && p.linkedReceiptIds.includes(l.receiptId)) pool -= settle(l, pool);
+          if (l.receiptIds.some((rid) => p.linkedReceiptIds.includes(rid))) {
+            pool -= settle(l, pool);
+          }
         }
       }
-      // 2) General remainder — a plain supplier payment with NO line/receipt
-      //    earmark (e.g. a prepayment) is deliberately NOT spread across the
-      //    supplier's lines. Auto-applying it FIFO used to settle the OLDEST
-      //    open line, so a freshly received FIRST batch showed up paid /
-      //    half-paid on its own while later batches stayed open. Each line now
-      //    stays unpaid until the user records a payment against it in Receipt
-      //    Details. (The Suppliers tab still nets every payment off the
-      //    supplier's overall balance, so the money is never lost — it simply
-      //    isn't forced onto an arbitrary line here.)
       void pool;
     }
 
@@ -691,7 +733,6 @@ export default function Procurement({ range }: { range?: RangeId }) {
       .filter((r) => supplierId === 'All' || r.supplierId === Number(supplierId))
       .filter((r) => status === 'All' || status === 'Received')
       .filter((r) => isDayInListWindow(r.dateReceived, range))
-      .filter((r) => !q || r.receiptNumber.toLowerCase().includes(q) || supplierName(r.supplierId).toLowerCase().includes(q))
       .flatMap((r) =>
         r.items.map((l) => {
           const prepaid = suppliers.find((s) => s.id === r.supplierId)?.paymentTerms === 'Prepaid';
@@ -740,12 +781,28 @@ export default function Procurement({ range }: { range?: RangeId }) {
         }),
       );
 
-    // Newest first, then by PO number so repeat orders read top-to-bottom.
-    return [...out, ...directRows].sort((a, b) =>
-      a.createdAt !== b.createdAt
-        ? a.createdAt < b.createdAt ? 1 : -1
-        : a.poNumber < b.poNumber ? 1 : -1,
-    );
+    // Filter individual rows when a search query is active so searching an item,
+    // SKU, or batch number on a multi-item PO shows only the matching rows.
+    const matched = !q
+      ? [...out, ...directRows]
+      : [...out, ...directRows].filter((row) => {
+          const sku = items.find((i) => i.id === row.itemId)?.sku ?? '';
+          return (
+            row.poNumber.toLowerCase().includes(q) ||
+            row.supplier.toLowerCase().includes(q) ||
+            row.itemName.toLowerCase().includes(q) ||
+            sku.toLowerCase().includes(q) ||
+            row.batchNos.some((bn) => bn.toLowerCase().includes(q))
+          );
+        });
+
+    // Newest first, then by numeric PO number (so PO-10 sorts above PO-9), then item name.
+    return matched.sort((a, b) => {
+      if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1;
+      const poCmp = b.poNumber.localeCompare(a.poNumber, undefined, { numeric: true });
+      if (poCmp !== 0) return poCmp;
+      return a.itemName.localeCompare(b.itemName);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filtered, pos, receipts, transactions, batches, suppliers, payments, items, returns, query, status, supplierId, range]);
 
@@ -785,10 +842,10 @@ export default function Procurement({ range }: { range?: RangeId }) {
   );
 
   const summary = useMemo(() => {
-    // Pending Delivery: sent and awaiting (or partially) received — not drafts, not done.
-    const pending = pos.filter((p) => ['Sent', 'Acknowledged', 'Partially Received'].includes(p.status));
+    // Pending Delivery: sent and awaiting (or partially) received — reactive to active filters.
+    const pending = filtered.filter((p) => ['Sent', 'Acknowledged', 'Partially Received'].includes(p.status));
     // Committed Value: every PO not fully received and not cancelled (includes drafts).
-    const committed = pos
+    const committed = filtered
       .filter((p) => p.status !== 'Received' && p.status !== 'Over Received' && p.status !== 'Cancelled')
       .reduce((s, p) => s + p.totalCost, 0);
     // Payment management: what is still owed to suppliers across every billed line.
@@ -796,15 +853,15 @@ export default function Procurement({ range }: { range?: RangeId }) {
     // Credit management: money already paid for goods returned for credit — the
     // suppliers owe this back to us.
     const credits = +rows.reduce((s, r) => s + r.returnCredit, 0).toFixed(2);
-    // Delivery management: lines received short (reorder needed) or over (review).
-    const short = rows.filter((r) => r.delivery === 'short').length;
+    // Delivery management: lines received short (excluding fully-returned lines) or over.
+    const short = rows.filter((r) => r.delivery === 'short' && !r.fullyReturned).length;
     const over = rows.filter((r) => r.delivery === 'over').length;
-    return { total: pos.length, pending: pending.length, committed, outstanding, credits, short, over };
-  }, [pos, rows]);
+    return { total: filtered.length, pending: pending.length, committed, outstanding, credits, short, over };
+  }, [filtered, rows]);
 
   return (
     <div className="flex h-full flex-col gap-5">
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Total POs" value={String(summary.total)} delta="" positive hint="All purchase orders" icon={ClipboardList} />
         <StatCard label="Pending Delivery" value={String(summary.pending)} delta="" positive={summary.pending === 0} hint="Awaiting receipt" />
         <StatCard
@@ -832,7 +889,7 @@ export default function Procurement({ range }: { range?: RangeId }) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search PO number or supplier..."
+            placeholder="Search item, SKU, batch, PO or supplier..."
             className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
@@ -896,7 +953,7 @@ export default function Procurement({ range }: { range?: RangeId }) {
       <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-hidden">
           {/* Fixed header — the vertical scrollbar below affects only the PO rows */}
-          <table className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: PO_TABLE_MIN_WIDTH }}>
+          <table data-erp-table="true" className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: PO_TABLE_MIN_WIDTH }}>
             <PoColGroup />
             <thead>
               <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
@@ -914,13 +971,13 @@ export default function Procurement({ range }: { range?: RangeId }) {
           </table>
           {/* Scrollable body — vertical scrollbar starts here, below the header */}
           <div className="inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto" style={{ minWidth: PO_TABLE_MIN_WIDTH }}>
-            <table className={`w-full table-fixed border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`} style={{ minWidth: PO_TABLE_MIN_WIDTH }}>
+            <table data-erp-table="true" className={`w-full table-fixed border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`} style={{ minWidth: PO_TABLE_MIN_WIDTH }}>
               <PoColGroup />
               <tbody>
                 {rows.length === 0 && (
                   <tr>
                     <td colSpan={9} className="px-3 py-0 align-middle">
-                      <LiveEmptyState filtered={false} title="No purchase orders found" body="Purchase orders created with New PO appear here." glyph={<img src="/icons/procurement-basket.png" alt="" aria-hidden="true" className="w-7 h-7" />} />
+                      <EmptyPanel row title={status !== 'All' || supplierId !== 'All' || query.trim() !== '' ? 'No matching orders' : 'No purchase orders found'} />
                     </td>
                   </tr>
                 )}
@@ -1092,11 +1149,12 @@ export default function Procurement({ range }: { range?: RangeId }) {
                           const po = pos.find((p) => p.id === row.poId);
                           const canReceive =
                             !!po &&
-                            (row.pending > 0 || row.replacementPending > 0) &&
-                            !row.fullyReturned &&
                             po.status !== 'Cancelled' &&
-                            po.status !== 'Received' &&
-                            po.status !== 'Over Received';
+                            (row.replacementPending > 0 ||
+                              (row.pending > 0 &&
+                                !row.fullyReturned &&
+                                po.status !== 'Received' &&
+                                po.status !== 'Over Received'));
                           return (
                             <button
                               type="button"
@@ -1164,7 +1222,7 @@ export default function Procurement({ range }: { range?: RangeId }) {
       </Card>
 
       {create && <CreatePOModal onClose={() => setCreate(false)} />}
-      {receive && <ReceivePOModal po={receive.po} focusItemId={receive.focusItemId} onClose={() => setReceive(null)} />}
+      {receive && <ReceiveGoodsModal po={receive.po} focusItemId={receive.focusItemId} onClose={() => setReceive(null)} />}
       {/* Two SEPARATE popup screens: payment details vs the receipt slip.
           Both always receive the LIVE row so Total/Paid/Balance update the
           moment a receipt is generated or deleted, without closing the popup. */}
@@ -1231,6 +1289,7 @@ function ReceiptView({
   const items = useInventoryItems();
   const brand = useBrand();
   const unit = items.find((i) => i.id === row.itemId)?.unit ?? '';
+  const sym = getCurrency().symbol;
   const paid = +installments.reduce((sum, p) => sum + p.amount, 0).toFixed(2);
   const balance = +Math.max(0, total - paid).toFixed(2);
   const isFullyReturned = row.returnedQty > 0 && row.qtyReceived <= 0;
@@ -1248,185 +1307,204 @@ function ReceiptView({
   const invoiceNo = row.receiptNo ?? row.poNumber;
   const lastInstallment = schedule[schedule.length - 1];
   const issuedDate = lastInstallment?.date ?? row.date;
+  const issuedTime = lastInstallment?.time || '';
+  const statusLabel = isRefundDue
+    ? 'Refund Due'
+    : isReturnedUnpaid
+      ? 'Credited'
+      : balance <= 0 && total > 0
+        ? 'Settled'
+        : paid > 0
+          ? 'Partial'
+          : 'Unpaid';
+  const grossQty = row.qtyAcceptedGross > 0 ? row.qtyAcceptedGross : row.qtyOrdered;
+  const grossAmount = +(grossQty * row.unitCost).toFixed(2);
 
   return (
-    <div className="mx-auto w-full max-w-[380px] bg-white text-[11px] leading-relaxed text-slate-900 shadow-sm rounded-2xl border border-slate-200 overflow-hidden" style={{ fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, sans-serif' }}>
-      {/* Thermal Top Accent Strip */}
-      <div className="h-2 w-full bg-gradient-to-r from-slate-900 via-amber-500 to-slate-900" />
-
-      <div className="px-5 py-5 space-y-4">
-        {/* Brand Header */}
-        <div className="text-center pb-3 border-b border-dashed border-slate-300">
+    <div className="mx-auto w-full max-w-[300px] bg-white py-2 text-black">
+      {/* Store Branding — mirrors Cashier ReceiptSlip */}
+      <div className="mx-2 mt-1 border-b-2 border-black px-2 pb-2 text-center">
+        <div className="mb-1">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/bro%20food-lpfl4fSz3d69nbbkHys7noMoXxbSvE.png"
             alt="Logo"
-            width={44}
-            height={44}
-            className="mx-auto drop-shadow-sm mb-1"
+            width={40}
+            height={40}
+            className="mx-auto"
           />
-          <h2 className="font-extrabold text-sm tracking-wide text-slate-900">{brand.name.toUpperCase()}</h2>
-          <p className="text-[10px] text-amber-600 font-medium tracking-wide uppercase">{brand.tagline}</p>
-          <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 text-[10px] font-semibold text-slate-700 uppercase tracking-wider">
-            <Receipt className="w-3 h-3 text-slate-500" />
-            Procurement Voucher / Invoice
+        </div>
+        <h2 className="text-[10px] font-bold">{brand.name.toUpperCase()}</h2>
+        <p className="text-[10px] text-black">&quot;{brand.tagline}&quot;</p>
+      </div>
+
+      {/* Voucher / Invoice Meta */}
+      <div className="mx-2 mb-0.5 mt-1 border-b-2 border-black p-2">
+        <div className="space-y-1 text-[11px] font-semibold">
+          <div className="flex justify-between">
+            <span>Receipt #</span>
+            <span className="font-semibold tabular-nums">{invoiceNo}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>PO #</span>
+            <span className="font-semibold tabular-nums">{row.poNumber}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>Date</span>
+            <span className="font-semibold tabular-nums">{fmtDMY(issuedDate)}</span>
+          </div>
+          {issuedTime && (
+            <div className="flex justify-between">
+              <span>Time</span>
+              <span className="font-semibold tabular-nums">{issuedTime}</span>
+            </div>
+          )}
+          <div className="flex justify-between">
+            <span>Status</span>
+            <span className="font-semibold tabular-nums">{statusLabel}</span>
           </div>
         </div>
+      </div>
 
-        {/* Metadata Grid */}
-        <div className="bg-slate-50/80 rounded-xl p-3 border border-slate-200/70 text-[11px] space-y-1.5">
-          <div className="flex justify-between items-center">
-            <span className="text-slate-500 font-medium text-[10px] uppercase tracking-wider">Supplier</span>
-            <span className="font-semibold text-slate-900 truncate max-w-[200px]">{row.supplier}</span>
-          </div>
-          <div className="flex justify-between items-center">
-            <span className="text-slate-500 font-medium text-[10px] uppercase tracking-wider">PO / Batch No.</span>
-            <span className="font-mono font-medium text-slate-800">{row.poNumber} {row.batchNo ? `· ${row.batchNo}` : ''}</span>
-          </div>
-          <div className="flex justify-between items-center">
-            <span className="text-slate-500 font-medium text-[10px] uppercase tracking-wider">Voucher / Receipt</span>
-            <span className="font-mono font-semibold text-slate-900">{invoiceNo}</span>
-          </div>
-          <div className="flex justify-between items-center">
-            <span className="text-slate-500 font-medium text-[10px] uppercase tracking-wider">Date</span>
-            <span className="text-slate-800 tabular-nums">{issuedDate}</span>
-          </div>
+      {/* Batch Number Banner — mirrors Cashier Token Number */}
+      <div className="mx-2 mb-0.5 border-b-2 border-black">
+        <div className="p-1 text-center">
+          <p className="mb-0 text-[11px] font-semibold text-black">BATCH NUMBER</p>
+          <p className="text-[11px] font-bold tabular-nums">
+            {row.batchNos.length > 0 ? row.batchNos.join(' · ') : row.batchNo ?? '—'}
+          </p>
         </div>
+      </div>
 
-        {/* Line Items Details */}
-        <div>
-          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 px-0.5">Item Summary</p>
-          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden divide-y divide-slate-100">
-            <div className="p-3 bg-slate-50/50 flex justify-between items-start">
-              <div>
-                <p className="font-bold text-slate-900 text-xs">{row.itemName}</p>
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  Gross Accepted: <span className="font-semibold text-slate-700">{row.qtyAcceptedGross} {unit}</span> @ {money(row.unitCost)}/{unit}
-                </p>
-              </div>
-              <span className="font-bold text-slate-900 tabular-nums text-xs">
-                {money(row.qtyAcceptedGross * row.unitCost)}
-              </span>
-            </div>
-
-            {/* If any returns occurred */}
-            {row.returnedQty > 0 && (
-              <div className="p-2.5 bg-amber-50/40 text-[10px] flex justify-between items-center text-amber-900">
-                <span className="flex items-center gap-1">
-                  <Undo2 className="w-3 h-3 text-amber-600" />
-                  <span>Returned to Supplier ({row.returnedQty} {unit})</span>
-                </span>
-                <span className="font-semibold text-amber-700 tabular-nums">
-                  −{money(row.returnedQty * row.unitCost)}
-                </span>
-              </div>
-            )}
-
-            {/* Net Kept */}
-            {row.returnedQty > 0 && (
-              <div className="p-2 bg-emerald-50/30 text-[10px] flex justify-between items-center text-emerald-900">
-                <span className="font-medium text-emerald-800">Net Stock Kept</span>
-                <span className="font-semibold text-emerald-700 tabular-nums">
-                  {Math.max(0, row.qtyReceived)} {unit}
-                </span>
-              </div>
-            )}
-          </div>
+      {/* Supplier & Receiver Info — mirrors Cashier Order Type & Customer Info */}
+      <div className="mx-2 space-y-1 border-b-2 border-black p-2">
+        <div className="flex justify-between gap-2 text-[11px] font-semibold text-black">
+          <span>Supplier: {row.supplier}</span>
         </div>
-
-        {/* Installment History (if payments made) */}
-        {schedule.length > 0 && (
-          <div>
-            <div className="flex justify-between items-baseline mb-1.5 px-0.5">
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Installments ({schedule.length})</p>
-              <span className="text-[10px] font-medium text-emerald-600">Paid: {money(paid)}</span>
-            </div>
-            <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
-              {schedule.map((p, i) => (
-                <div
-                  key={p.id}
-                  className={`p-2.5 text-[10px] flex justify-between items-center transition-colors ${highlightId === p.id ? 'bg-amber-50/70 font-semibold' : 'bg-white'
-                    }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="w-4 h-4 rounded-full bg-slate-100 text-slate-600 text-[9px] font-bold flex items-center justify-center">
-                      {i + 1}
-                    </span>
-                    <div>
-                      <p className="text-slate-800 font-medium">{p.date} {p.note ? `· ${p.note}` : ''}</p>
-                      <p className="text-slate-400 text-[9px]">Balance after: {money(p.balanceAfter)}</p>
-                    </div>
-                  </div>
-                  <span className="font-bold text-slate-900 tabular-nums">{money(p.amount)}</span>
-                </div>
-              ))}
-            </div>
+        {row.receivedBy && (
+          <div className="flex justify-between gap-2 text-[11px] font-semibold text-black">
+            <span>Received By: {row.receivedBy}</span>
           </div>
         )}
+      </div>
 
-        {/* Financial Summary Card */}
-        <div className="rounded-xl bg-slate-900 text-white p-3.5 space-y-2">
-          <div className="flex justify-between items-center text-[10px] text-slate-400">
-            <span className="uppercase tracking-wider">Total Net Billed</span>
-            <span className="font-semibold text-white tabular-nums text-xs">{money(total)}</span>
-          </div>
-          <div className="flex justify-between items-center text-[10px] text-slate-400">
-            <span className="uppercase tracking-wider">Total Amount Paid</span>
-            <span className="font-semibold text-emerald-400 tabular-nums text-xs">{money(paid)}</span>
-          </div>
-          {row.returnCredit > 0 && (
-            <div className="flex justify-between items-center text-[10px] text-indigo-300">
-              <span className="uppercase tracking-wider">Credit Owed by Supplier</span>
-              <span className="font-bold text-indigo-300 tabular-nums text-xs">{money(row.returnCredit)}</span>
-            </div>
-          )}
-
-          <div className="pt-2 border-t border-slate-800 flex justify-between items-center">
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                {isRefundDue ? 'Supplier Refund Due' : isReturnedUnpaid ? 'Account Status' : 'Outstanding Due'}
-              </p>
-            </div>
-            <p className={`text-base font-extrabold tabular-nums ${isRefundDue ? 'text-indigo-400' : isReturnedUnpaid ? 'text-purple-400' : balance <= 0 ? 'text-emerald-400' : 'text-rose-400'
-              }`}>
-              {isRefundDue ? money(row.returnCredit) : isReturnedUnpaid ? 'CREDITED' : balance <= 0 ? `${getCurrency().symbol} 0 · SETTLED` : money(balance)}
-            </p>
-          </div>
+      {/* Product Header — mirrors Cashier 4-column grid */}
+      <div className="mx-2 border-b-2 border-black p-2">
+        <div
+          className="grid gap-1 text-[11px] font-semibold text-black"
+          style={{ gridTemplateColumns: '2fr 0.65fr 0.75fr 0.8fr' }}
+        >
+          <span>ITEM</span>
+          <span className="text-center">QTY</span>
+          <span className="text-center">RATE</span>
+          <span className="text-right">TOTAL</span>
         </div>
+      </div>
 
-        {/* Watermark / Stamp Badge */}
-        <div className="flex justify-center pt-1">
-          {isRefundDue ? (
-            <div className="border-2 border-indigo-600 border-dashed rounded-lg px-4 py-1 text-center bg-indigo-50/80">
-              <p className="text-[11px] font-extrabold text-indigo-700 tracking-wider uppercase">REFUND DUE FROM SUPPLIER</p>
-              <p className="text-[9px] text-indigo-600 font-medium">Reversal Amount: {money(row.returnCredit)}</p>
-            </div>
-          ) : isReturnedUnpaid ? (
-            <div className="border-2 border-purple-600 border-dashed rounded-lg px-4 py-1 text-center bg-purple-50/80">
-              <p className="text-[11px] font-extrabold text-purple-700 tracking-wider uppercase">INVOICE CLEARED · RETURNED</p>
-              <p className="text-[9px] text-purple-600 font-medium">No Cash Outflow · Account Reconciled</p>
-            </div>
-          ) : balance <= 0 && paid > 0 ? (
-            <div className="border-2 border-emerald-600 border-dashed rounded-lg px-4 py-1 text-center bg-emerald-50/80">
-              <p className="text-[11px] font-extrabold text-emerald-700 tracking-wider uppercase">PAID IN FULL · SETTLED</p>
-            </div>
-          ) : (
-            <div className="border-2 border-rose-500 border-dashed rounded-lg px-4 py-1 text-center bg-rose-50/80">
-              <p className="text-[11px] font-extrabold text-rose-700 tracking-wider uppercase">PAYMENT DUE: {money(balance)}</p>
+      {/* Item Row */}
+      <div className="mx-2 border-b-2 border-black">
+        <div className="px-2 py-1.5">
+          <div
+            className="grid gap-1 text-[11px] font-semibold tabular-nums"
+            style={{ gridTemplateColumns: '2fr 0.65fr 0.75fr 0.8fr' }}
+          >
+            <span className="truncate font-semibold">{row.itemName}</span>
+            <span className="text-center font-semibold">
+              {grossQty}
+              {unit ? ` ${unit}` : ''}
+            </span>
+            <span className="text-center font-semibold">
+              {sym}
+              {row.unitCost}
+            </span>
+            <span className="text-right font-semibold">
+              {sym}
+              {Math.round(grossAmount)}
+            </span>
+          </div>
+          {row.returnedQty > 0 && (
+            <div className="mt-1 flex justify-between text-[10px] font-semibold text-black tabular-nums">
+              <span>
+                Returned ({row.returnedQty}
+                {unit ? ` ${unit}` : ''}) · Kept {Math.max(0, row.qtyReceived)}
+                {unit ? ` ${unit}` : ''}
+              </span>
+              <span>
+                -{sym}
+                {Math.round(row.returnedQty * row.unitCost)}
+              </span>
             </div>
           )}
         </div>
+      </div>
 
-        {/* Footer Note & Simulated Barcode */}
-        <div className="text-center pt-3 border-t border-dashed border-slate-300 space-y-1">
-          <div className="flex justify-center gap-0.5 opacity-60">
-            {Array.from({ length: 32 }).map((_, i) => (
-              <div key={i} className={`h-4 bg-slate-900 ${i % 3 === 0 ? 'w-1' : i % 2 === 0 ? 'w-0.5' : 'w-1.5'}`} />
+      {/* Totals Breakdown */}
+      <div className="mx-2 space-y-0.5 px-2 py-1">
+        <div className="flex justify-between text-[11px] font-semibold tabular-nums">
+          <span>Net Billed</span>
+          <span>{money(total)}</span>
+        </div>
+        <div className="flex justify-between text-[11px] font-semibold tabular-nums">
+          <span>Total Paid</span>
+          <span>{money(paid)}</span>
+        </div>
+        {row.returnCredit > 0 && (
+          <div className="flex justify-between text-[11px] font-semibold tabular-nums">
+            <span>Credit Due Back</span>
+            <span>{money(row.returnCredit)}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Grand Total / Balance Due — mirrors Cashier Grand Total */}
+      <div className="mx-2 border-b-2 border-t-2 border-black p-2">
+        <div className="flex justify-between text-[11px] font-bold tabular-nums">
+          <span>
+            {isRefundDue ? 'Refund Due' : isReturnedUnpaid ? 'Status' : 'Balance Due'}
+          </span>
+          <span>
+            {isRefundDue
+              ? money(row.returnCredit)
+              : isReturnedUnpaid
+                ? 'CREDITED'
+                : balance <= 0
+                  ? `${sym} 0 (SETTLED)`
+                  : money(balance)}
+          </span>
+        </div>
+      </div>
+
+      {/* Installments — mirrors Cashier Payment section */}
+      {schedule.length > 0 && (
+        <div className="mx-2 border-b-2 border-black px-2 py-1.5">
+          <p className="mb-1 text-[10px] font-bold uppercase text-black">
+            Payments ({schedule.length})
+          </p>
+          <div className="space-y-1">
+            {schedule.map((p, i) => (
+              <div
+                key={p.id}
+                className={`flex justify-between gap-2 text-[10px] tabular-nums ${
+                  highlightId === p.id ? 'font-bold' : 'font-semibold'
+                }`}
+              >
+                <span className="truncate">
+                  #{i + 1} · {fmtDMY(p.date)}
+                  {p.note ? ` (${p.note})` : ''}
+                </span>
+                <span className="shrink-0">{money(p.amount)}</span>
+              </div>
             ))}
           </div>
-          <p className="text-[10px] font-bold text-slate-800">Thank you for choosing {brand.name}!</p>
-          <p className="text-[9px] text-slate-400">Powered by <span className="font-semibold text-slate-600">dev2desk ERP</span></p>
         </div>
+      )}
+
+      {/* Footer — mirrors Cashier ReceiptSlip verbatim */}
+      <div className="flex flex-col justify-center space-y-1 px-2 pt-2 text-center text-[10px]">
+        <p className="font-semibold">Thank you for choosing {brand.name}!</p>
+        <p className="text-[10px] text-gray-600">
+          Powered by <span className="font-semibold text-black">dev2desk</span>
+        </p>
       </div>
     </div>
   );
@@ -1435,19 +1513,29 @@ function ReceiptView({
 function ReceiptSlipModal({ row, onClose }: { row: PoRow; onClose: () => void }) {
   const payments = useSupplierPayments();
   const receipts = useReceipts();
+  const printRef = useRef<HTMLDivElement>(null);
   const total = row.billed > 0 ? row.billed : row.total;
 
-  const receiptId = receipts.find((rc) => rc.receiptNumber === row.receiptNo)?.id ?? null;
+  const rowReceiptIds = useMemo(() => {
+    if (row.poId < 0) return [-row.poId];
+    const matched = receipts
+      .filter((rc) => rc.poId === row.poId && rc.items.some((ri) => ri.itemId === row.itemId))
+      .map((rc) => rc.id);
+    if (matched.length > 0) return matched;
+    const byNo = receipts.find((rc) => rc.receiptNumber === row.receiptNo)?.id;
+    return byNo != null ? [byNo] : [];
+  }, [receipts, row.poId, row.itemId, row.receiptNo]);
   const lineReceipts = useMemo(
     () =>
       payments
         .filter(
           (p) =>
             (p.poId === row.poId && p.itemId === row.itemId) ||
-            (p.poId == null && receiptId != null && p.linkedReceiptIds.includes(receiptId)),
+            (rowReceiptIds.some((id) => p.linkedReceiptIds.includes(id)) &&
+              (p.itemId == null || p.itemId === row.itemId)),
         )
         .sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.id - b.id)),
-    [payments, row.poId, row.itemId, receiptId],
+    [payments, row.poId, row.itemId, rowReceiptIds],
   );
 
   const installments: Installment[] = lineReceipts.map((p) => ({
@@ -1459,31 +1547,50 @@ function ReceiptSlipModal({ row, onClose }: { row: PoRow; onClose: () => void })
   }));
   const last = lineReceipts[lineReceipts.length - 1] ?? null;
 
+  const handlePrint = () => {
+    if (printRef.current) {
+      void printScreenNode(
+        printRef.current,
+        `Receipt ${row.receiptNo ?? row.poNumber}`,
+        undefined,
+        undefined,
+        'Poppins, sans-serif',
+      );
+    } else {
+      window.print();
+    }
+  };
+
   return (
     <Modal
       open
       onClose={onClose}
-      title="Official Invoice Voucher"
+      title="Procurement Receipt"
       subtitle={row.receiptNo ?? row.poNumber}
-      panelClassName="!w-[420px] !max-w-[94vw] !h-auto !max-h-[92vh] overflow-y-auto"
+      panelClassName="!w-[360px] !max-w-[94vw] !h-auto !max-h-[92vh] overflow-y-auto"
       hideCloseButton
       headerAction={
         <button
           type="button"
-          onClick={() => window.print()}
-          aria-label="Print Invoice"
-          title="Print Invoice"
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-colors"
+          onClick={handlePrint}
+          aria-label="Print Receipt"
+          title="Print Receipt"
+          className="flex items-center gap-1.5 rounded-[4px] bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20"
         >
-          <Printer className="w-4 h-4" />
+          <Printer className="h-4 w-4" />
           <span>Print</span>
         </button>
       }
     >
-      <div className="flex flex-col gap-4">
-        <ReceiptView row={row} installments={installments} total={total} highlightId={last?.id ?? null} />
+      <div className="flex flex-col gap-3">
+        <div
+          ref={printRef}
+          className="rounded-[4px] border border-gray-200 bg-white py-1"
+        >
+          <ReceiptView row={row} installments={installments} total={total} highlightId={last?.id ?? null} />
+        </div>
         <Button variant="secondary" onClick={onClose} className="w-full justify-center text-xs">
-          Close Voucher
+          Close
         </Button>
       </div>
     </Modal>
@@ -1509,17 +1616,26 @@ function ReceiptDetailModal({ row, onClose }: { row: PoRow; onClose: () => void 
   const total = isReturnedUnpaid ? 0 : row.billed > 0 ? row.billed : row.total;
   const settled = isActuallyPaid || isReturnedUnpaid;
 
-  const receiptId = receipts.find((rc) => rc.receiptNumber === row.receiptNo)?.id ?? null;
+  const rowReceiptIds = useMemo(() => {
+    if (row.poId < 0) return [-row.poId];
+    const matched = receipts
+      .filter((rc) => rc.poId === row.poId && rc.items.some((ri) => ri.itemId === row.itemId))
+      .map((rc) => rc.id);
+    if (matched.length > 0) return matched;
+    const byNo = receipts.find((rc) => rc.receiptNumber === row.receiptNo)?.id;
+    return byNo != null ? [byNo] : [];
+  }, [receipts, row.poId, row.itemId, row.receiptNo]);
   const lineReceipts = useMemo(
     () =>
       payments
         .filter(
           (p) =>
             (p.poId === row.poId && p.itemId === row.itemId) ||
-            (p.poId == null && receiptId != null && p.linkedReceiptIds.includes(receiptId)),
+            (rowReceiptIds.some((id) => p.linkedReceiptIds.includes(id)) &&
+              (p.itemId == null || p.itemId === row.itemId)),
         )
         .sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.id - b.id)),
-    [payments, row.poId, row.itemId, receiptId],
+    [payments, row.poId, row.itemId, rowReceiptIds],
   );
 
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
@@ -1558,9 +1674,9 @@ function ReceiptDetailModal({ row, onClose }: { row: PoRow; onClose: () => void 
       reference: note.trim() || 'Installment Payment',
       notes: `Payment against ${row.receiptNo ?? row.poNumber} — ${row.itemName}`,
       date,
-      linkedReceiptIds: receiptId != null ? [receiptId] : [],
-      poId: row.poId,
-      itemId: row.itemId,
+      linkedReceiptIds: rowReceiptIds,
+      poId: row.poId > 0 ? row.poId : null,
+      itemId: row.poId > 0 ? row.itemId : null,
     });
     const after = +Math.max(0, row.balance - parsed).toFixed(2);
     setAmount('');
@@ -1577,9 +1693,9 @@ function ReceiptDetailModal({ row, onClose }: { row: PoRow; onClose: () => void 
       reference: 'Supplier Refund / Payment Reversal',
       notes: `Refund received for returned goods against ${row.receiptNo ?? row.poNumber} — ${row.itemName}`,
       date: new Date().toISOString().slice(0, 10),
-      linkedReceiptIds: receiptId != null ? [receiptId] : [],
-      poId: row.poId,
-      itemId: row.itemId,
+      linkedReceiptIds: rowReceiptIds,
+      poId: row.poId > 0 ? row.poId : null,
+      itemId: row.poId > 0 ? row.itemId : null,
     });
     toast.push(`Recorded supplier refund of ${money(row.returnCredit)} — account reconciled`);
   };
@@ -2087,7 +2203,7 @@ export function CreatePOModal({ onClose, prefill, supplierId: initialSupplierId 
                   <input type="number" value={l.qty} onChange={(e) => setLines((p) => p.map((x) => x.itemId === l.itemId ? { ...x, qty: Number(e.target.value) } : x))} className="w-16 rounded-lg border border-gray-200 px-2 py-1 text-center text-[13px]" />
                   <input type="number" value={l.unitCost} onChange={(e) => setLines((p) => p.map((x) => x.itemId === l.itemId ? { ...x, unitCost: Number(e.target.value) } : x))} className="w-20 rounded-lg border border-gray-200 px-2 py-1 text-center text-[13px]" />
                   <span className="w-24 text-right text-[13px] font-normal tabular-nums text-gray-900">{money(l.qty * l.unitCost)}</span>
-                  <IconButton label="Remove" onClick={() => setLines((p) => p.filter((x) => x.itemId !== l.itemId))}><Trash2 className="h-4 w-4" /></IconButton>
+                  <IconButton label="Remove" onClick={() => setLines((p) => p.filter((x) => x.itemId !== l.itemId))}><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></IconButton>
                 </div>
               );
             })}
@@ -2124,397 +2240,4 @@ const RECV_COLS = [
   'Item', 'Outstanding', 'Accepted', 'Damaged', 'Rejected', 'Receiving Now', 'Variance', 'Status',
 ];
 
-export function ReceivePOModal({ po, focusItemId, onClose }: { po: PurchaseOrder; focusItemId?: number; onClose: () => void }) {
-  const toast = useToast();
-  const suppliers = useSuppliers();
-  const restocks = useRestockRequests();
-  const receipts = useReceipts();
-  const batches = useBatches();
-  const supplierName = suppliers.find((s) => s.id === po.supplierId)?.name ?? '—';
-
-  // When opened from a specific procurement row, receive only that item.
-  // The PO-level "Receive Goods" action (no focus) still shows every line.
-  const poItems = focusItemId != null ? po.items.filter((it) => it.itemId === focusItemId) : po.items;
-
-  // Editing quantities default to the outstanding demand as fully accepted.
-  const [lines, setLines] = useState<RecvLine[]>(
-    poItems.map((it) => ({
-      itemId: it.itemId,
-      accepted: Math.max(0, +(it.qtyOrdered - it.qtyReceived - (it.qtyCancelled ?? 0)).toFixed(2)),
-      damaged: 0,
-      rejected: 0,
-    })),
-  );
-  const [notes, setNotes] = useState('');
-  const [receivedBy, setReceivedBy] = useState(actorName());
-
-  // Apply a patch. Quantities are only floored at 0 — the supplier may deliver
-  // less than ordered (short) or more than ordered (over), so we never cap the
-  // total at the outstanding quantity. Over/short is surfaced in the status
-  // column instead of being silently trimmed.
-  const set = (itemId: number, patch: Partial<RecvLine>) =>
-    setLines((p) =>
-      p.map((x) => {
-        if (x.itemId !== itemId) return x;
-        const next = { ...x, ...patch };
-        next.accepted = Math.max(0, next.accepted);
-        next.damaged = Math.max(0, next.damaged);
-        next.rejected = Math.max(0, next.rejected);
-        return next;
-      }),
-    );
-  const num = (v: string) => Math.max(0, Number(v) || 0);
-
-  // Per-line receiving maths. §20 columns are all derived here.
-  const detail = poItems.map((it) => {
-    const line = lines.find((l) => l.itemId === it.itemId)!;
-    const restock = restocks.find((r) => r.id === po.restockRequestId && r.itemId === it.itemId);
-    const demand = restock?.qtyRequested ?? it.qtyOrdered;
-    const prevReceived = +it.qtyReceived.toFixed(2);
-    const outstanding = Math.max(0, +(it.qtyOrdered - it.qtyReceived - (it.qtyCancelled ?? 0)).toFixed(2));
-    const accepted = line.accepted;
-    const damaged = line.damaged;
-    const rejected = line.rejected;
-    // Only ACCEPTED units enter usable inventory and fulfil the order.
-    // Damaged + rejected are physically handled but quarantined/returned, so
-    // they never enter stock and they keep the PO line open (supplier owes them).
-    const intoStock = +accepted.toFixed(2);                    // enters the GRN/batch
-    const quarantined = +(damaged + rejected).toFixed(2);      // handled but not stocked
-    const receivingNow = +(accepted + damaged + rejected).toFixed(2); // physically delivered
-    const totalReceived = intoStock;
-    // Outstanding balance the supplier still owes — only accepted units close it,
-    // so damaged/rejected units leave the line partially open for replacements.
-    const pending = Math.max(0, +(outstanding - accepted).toFixed(2));
-    // Fulfilment variance: accepted vs what was outstanding.
-    //   − short  = supplier fulfilled fewer usable units than ordered
-    //   + over   = supplier delivered more usable units than ordered
-    const variance = +(accepted - outstanding).toFixed(2);
-    const overDelivered = Math.max(0, +(receivingNow - outstanding).toFixed(2)); // total shipped beyond order
-    const cond: 'Good' | 'Damaged' = damaged > 0 ? 'Damaged' : 'Good';
-    const status: 'nothing' | 'short' | 'exact' | 'over' =
-      receivingNow <= 0 ? 'nothing' : variance > 0 ? 'over' : variance < 0 ? 'short' : 'exact';
-    return { it, line, demand, prevReceived, outstanding, accepted, damaged, rejected, intoStock, quarantined, receivingNow, totalReceived, pending, variance, overDelivered, cond, status };
-  });
-
-  const anyReceiving = detail.some((d) => d.intoStock > 0);
-  const anyRejected = detail.some((d) => d.rejected > 0);
-  const anyPending = detail.some((d) => d.pending > 0);
-  const anyOver = detail.some((d) => d.variance > 0);
-  const anyPosted = receipts.some((r) => r.poId === po.id);
-  // A receipt can be saved whenever units were physically handled — including a
-  // delivery that was entirely damaged/rejected (records the bad delivery even
-  // though nothing entered usable stock).
-  const canSave = detail.some((d) => d.receivingNow > 0);
-  // §9 — nothing arrived at all (no accepted, damaged or rejected units).
-  const nothingReceived = detail.every((d) => d.receivingNow <= 0);
-
-  // Roll-up analysis of the receiving worksheet above.
-  const summary = {
-    accepted: +detail.reduce((s, d) => s + d.accepted, 0).toFixed(2),
-    damaged: +detail.reduce((s, d) => s + d.damaged, 0).toFixed(2),
-    rejected: +detail.reduce((s, d) => s + d.rejected, 0).toFixed(2),
-    intoStock: +detail.reduce((s, d) => s + d.intoStock, 0).toFixed(2),
-    outstanding: +detail.reduce((s, d) => s + d.outstanding, 0).toFixed(2),
-    exactLines: detail.filter((d) => d.status === 'exact').length,
-    shortLines: detail.filter((d) => d.status === 'short').length,
-    overLines: detail.filter((d) => d.status === 'over').length,
-  };
-  const fulfillPct = summary.outstanding > 0
-    ? Math.min(100, Math.round((summary.intoStock / summary.outstanding) * 100))
-    : 0;
-
-  // --- Actions -------------------------------------------------------------
-  const buildItems = () =>
-    detail
-      .filter((d) => d.receivingNow > 0)
-      .map((d) => ({
-        itemId: d.it.itemId,
-        itemName: d.it.itemName,
-        qtyReceived: d.receivingNow,     // total arriving quantity: receiveGoods routes intoStock to inventory and qtyRejected to quarantine
-        qtyRejected: d.quarantined,     // damaged + rejected, kept out of stock
-        unitCost: d.it.unitCost,
-        condition: d.cond,
-      }));
-
-  const confirmGRN = (partial = false) => {
-    if (!canSave) return;
-    receiveGoods({
-      poId: po.id,
-      supplierId: po.supplierId,
-      dateReceived: new Date().toISOString().slice(0, 10),
-      receivedBy,
-      notes,
-      items: buildItems(),
-    });
-    const shorts = detail.filter((d) => d.status === 'short').length;
-    const overs = detail.filter((d) => d.status === 'over').length;
-    const tag = partial ? ' (partial receipt)' : shorts || overs ? ` (${[shorts && `${shorts} short`, overs && `${overs} over`].filter(Boolean).join(', ')})` : '';
-    toast.push(`GRN confirmed for ${po.poNumber}${tag}`);
-    onClose();
-  };
-
-  const cell = 'whitespace-nowrap px-2.5 py-2 text-center text-[12px] font-normal tabular-nums';
-  const qtyInput = 'w-14 rounded-md border border-gray-200 px-1.5 py-1 text-center text-[13px] tabular-nums outline-none focus:border-gray-400';
-
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title="Goods Receiving"
-      icon={<Archive className="h-5 w-5" />}
-      footer={
-        <div className="flex w-full items-center justify-end gap-2">
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => confirmGRN(false)} disabled={!canSave}>Confirm Receipt</Button>
-        </div>
-      }
-    >
-      <div className="flex h-full flex-col gap-4">
-        {/* Header summary */}
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gradient-to-r from-gray-50 to-white px-3 py-2.5 shadow-sm">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-black text-[13px] font-normal uppercase text-white">
-              {supplierName
-                .split(' ')
-                .filter(Boolean)
-                .slice(0, 2)
-                .map((w) => w[0])
-                .join('')}
-            </div>
-            <div className="flex min-w-0 flex-col">
-              <span className="text-[13px] font-normal uppercase tracking-widest text-gray-400">Supplier</span>
-              <span className="truncate text-[13px] font-normal text-gray-900">{supplierName}</span>
-            </div>
-          </div>
-          <div className="flex shrink-0 flex-col items-end gap-1">
-            <Badge className={`${PO_BADGE[po.status]} w-28 justify-center !px-1 !py-1 text-[12px]`}>{po.status}</Badge>
-            <span className="font-mono text-[13px] text-gray-500">{po.poNumber}</span>
-          </div>
-        </div>
-
-        {/* Receiving worksheet — core columns only */}
-        <div className="inv-no-scrollbar overflow-x-auto rounded-xl border border-gray-200">
-          <table className="w-full border-collapse text-[13px]">
-            <thead>
-              <tr className="bg-black text-[12px] font-normal text-white">
-                {RECV_COLS.map((h) => (
-                  <th key={h} className={`text-[12px] font-normal whitespace-nowrap px-2.5 py-2.5 ${h === 'Item' ? 'text-left' : 'text-center'}`}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {detail.map((d) => (
-                <tr key={d.it.itemId} className="border-b border-gray-100 last:border-0">
-                  <td className="text-[13px] font-normal whitespace-nowrap px-2.5 py-2 text-left text-[13px] text-gray-900">{d.it.itemName}</td>
-                  <td className={`text-[13px] font-normal ${cell} text-gray-900`}>{d.outstanding}</td>
-                  <td className={cell}>
-                    <div className="flex items-center justify-center">
-                      <div className="flex items-center rounded-lg border border-gray-200 bg-white">
-                        <button
-                          type="button"
-                          disabled={d.accepted <= 0}
-                          onClick={() => set(d.it.itemId, { accepted: Math.max(0, d.accepted - 1) })}
-                          className="flex h-6 w-6 items-center justify-center rounded-l-lg text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300"
-                          aria-label={`Decrease accepted for ${d.it.itemName}`}
-                        >
-                          <Minus className="h-2.5 w-2.5" strokeWidth={2.5} />
-                        </button>
-                        <input
-                          type="number"
-                          min={0}
-                          value={d.accepted}
-                          onChange={(e) => set(d.it.itemId, { accepted: num(e.target.value) })}
-                          className="h-6 w-10 border-x border-gray-200 text-center text-[13px] tabular-nums focus:outline-none focus:ring-2 focus:ring-inset focus:ring-gray-300 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                          aria-label={`Accepted for ${d.it.itemName}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => set(d.it.itemId, { accepted: d.accepted + 1 })}
-                          className="flex h-6 w-6 items-center justify-center rounded-r-lg text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300"
-                          aria-label={`Increase accepted for ${d.it.itemName}`}
-                        >
-                          <Plus className="h-2.5 w-2.5" strokeWidth={2.5} />
-                        </button>
-                      </div>
-                    </div>
-                  </td>
-                  <td className={cell}>
-                    <div className="flex items-center justify-center">
-                      <div className="flex items-center rounded-lg border border-gray-200 bg-white">
-                        <button
-                          type="button"
-                          disabled={d.damaged <= 0}
-                          onClick={() => set(d.it.itemId, { damaged: Math.max(0, d.damaged - 1) })}
-                          className="flex h-6 w-6 items-center justify-center rounded-l-lg text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300"
-                          aria-label={`Decrease damaged for ${d.it.itemName}`}
-                        >
-                          <Minus className="h-2.5 w-2.5" strokeWidth={2.5} />
-                        </button>
-                        <input
-                          type="number"
-                          min={0}
-                          value={d.damaged}
-                          onChange={(e) => set(d.it.itemId, { damaged: num(e.target.value) })}
-                          className="h-6 w-10 border-x border-gray-200 text-center text-[13px] tabular-nums focus:outline-none focus:ring-2 focus:ring-inset focus:ring-gray-300 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                          aria-label={`Damaged for ${d.it.itemName}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => set(d.it.itemId, { damaged: d.damaged + 1 })}
-                          className="flex h-6 w-6 items-center justify-center rounded-r-lg text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300"
-                          aria-label={`Increase damaged for ${d.it.itemName}`}
-                        >
-                          <Plus className="h-2.5 w-2.5" strokeWidth={2.5} />
-                        </button>
-                      </div>
-                    </div>
-                  </td>
-                  <td className={cell}>
-                    <div className="flex items-center justify-center">
-                      <div className="flex items-center rounded-lg border border-gray-200 bg-white">
-                        <button
-                          type="button"
-                          disabled={d.rejected <= 0}
-                          onClick={() => set(d.it.itemId, { rejected: Math.max(0, d.rejected - 1) })}
-                          className="flex h-6 w-6 items-center justify-center rounded-l-lg text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300"
-                          aria-label={`Decrease rejected for ${d.it.itemName}`}
-                        >
-                          <Minus className="h-2.5 w-2.5" strokeWidth={2.5} />
-                        </button>
-                        <input
-                          type="number"
-                          min={0}
-                          value={d.rejected}
-                          onChange={(e) => set(d.it.itemId, { rejected: num(e.target.value) })}
-                          className="h-6 w-10 border-x border-gray-200 text-center text-[13px] tabular-nums focus:outline-none focus:ring-2 focus:ring-inset focus:ring-gray-300 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                          aria-label={`Rejected for ${d.it.itemName}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => set(d.it.itemId, { rejected: d.rejected + 1 })}
-                          className="flex h-6 w-6 items-center justify-center rounded-r-lg text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300"
-                          aria-label={`Increase rejected for ${d.it.itemName}`}
-                        >
-                          <Plus className="h-2.5 w-2.5" strokeWidth={2.5} />
-                        </button>
-                      </div>
-                    </div>
-                  </td>
-                  <td className={`text-[13px] font-normal ${cell} text-gray-900`}>{d.receivingNow}</td>
-                  <td className={`text-[13px] font-normal ${cell} ${d.variance > 0 ? 'text-blue-600' : d.variance < 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
-                    {d.variance > 0 ? `+${d.variance}` : d.variance}
-                  </td>
-                  <td className={cell}>
-                    <div className="flex flex-col items-center gap-0.5">
-                      {d.status === 'nothing' ? (
-                        <span className="text-[13px] font-normal text-gray-400">Nothing Received</span>
-                      ) : d.status === 'short' ? (
-                        <span className="text-[13px] font-normal text-amber-600">−{Math.abs(d.variance)} Short</span>
-                      ) : d.status === 'over' ? (
-                        <span className="text-[13px] font-normal text-blue-600">+{d.variance} Over</span>
-                      ) : (
-                        <span className="text-[13px] font-normal text-emerald-600">Exact</span>
-                      )}
-                      {d.quarantined > 0 && d.status !== 'nothing' && (
-                        <span
-                          className="text-[13px] font-normal text-gray-400"
-                          title={`${d.damaged} damaged + ${d.rejected} rejected held out of stock — supplier still owes these`}
-                        >
-                          {d.quarantined} not stocked
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Analysis — roll-up of the worksheet above */}
-        <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <div className="flex items-center justify-between border-b border-gray-100 bg-gray-50 px-3 py-2">
-            <span className="text-[10px] font-semibold uppercase tracking-widest text-gray-500">Receiving Analysis</span>
-            <span className="font-mono text-[11px] font-semibold tabular-nums text-gray-900">
-              {summary.intoStock}/{summary.outstanding} units
-            </span>
-          </div>
-
-          <div className="p-3">
-            {/* Fulfilment bar */}
-            <div className="mb-4">
-              <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-                <span>Fulfilment</span>
-                <span className="tabular-nums text-gray-900">{fulfillPct}%</span>
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-gray-100">
-                <div
-                  className="h-full rounded-full bg-black transition-all"
-                  style={{ width: `${fulfillPct}%` }}
-                />
-              </div>
-            </div>
-
-            {/* Unit disposition */}
-            <div className="grid grid-cols-4 divide-x divide-gray-100 rounded-lg border border-gray-100">
-              <div className="px-3 py-2">
-                <span className="block text-[10px] font-semibold uppercase tracking-wider text-gray-400">Accepted</span>
-                <span className="text-base font-bold tabular-nums text-gray-900">{summary.accepted}</span>
-              </div>
-              <div className="px-3 py-2">
-                <span className="block text-[10px] font-semibold uppercase tracking-wider text-gray-400">Damaged</span>
-                <span className="text-base font-bold tabular-nums text-gray-900">{summary.damaged}</span>
-              </div>
-              <div className="px-3 py-2">
-                <span className="block text-[10px] font-semibold uppercase tracking-wider text-gray-400">Rejected</span>
-                <span className="text-base font-bold tabular-nums text-gray-900">{summary.rejected}</span>
-              </div>
-              <div className="px-3 py-2">
-                <span className="block text-[10px] font-semibold uppercase tracking-wider text-gray-400">Outstanding</span>
-                <span className="text-base font-bold tabular-nums text-gray-900">{summary.outstanding}</span>
-              </div>
-            </div>
-
-            {/* Line status breakdown */}
-            <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-gray-100 pt-3 text-[11px] font-medium text-gray-500">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Lines</span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-black" />
-                <span className="tabular-nums text-gray-900">{summary.exactLines}</span> exact
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-gray-400" />
-                <span className="tabular-nums text-gray-900">{summary.shortLines}</span> short
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full border border-gray-400 bg-white" />
-                <span className="tabular-nums text-gray-900">{summary.overLines}</span> over
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {nothingReceived && (
-          <div className="flex gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3">
-            <PackageX className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <p className="text-xs leading-relaxed text-amber-800">
-              Every line is zero, so no receipt is confirmed and
-              <span className="font-medium"> {po.poNumber} stays pending</span>.
-            </p>
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <FieldLabel>Received By</FieldLabel>
-            <Input value={receivedBy} onChange={(e) => setReceivedBy(e.target.value)} />
-          </div>
-          <div>
-            <FieldLabel>Notes</FieldLabel>
-            <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional..." />
-          </div>
-        </div>
-      </div>
-    </Modal>
-  );
-}
+export { ReceiveGoodsModal as ReceivePOModal } from '@/components/inventory/receive-goods-modal';

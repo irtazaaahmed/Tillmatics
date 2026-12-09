@@ -15,10 +15,10 @@
  * `localStorage`, which is keyed by ORIGIN — a `file://` origin would open an empty till.
  */
 
-const { app, BrowserWindow, ipcMain, session, dialog, nativeImage } = module.require('electron');
+const { app, BrowserWindow, ipcMain, session, dialog, safeStorage } = module.require('electron');
 const { createServer } = module.require('node:http');
 const {
-  createReadStream, existsSync, unlinkSync, writeFileSync, mkdirSync, appendFileSync, promises: fsp,
+  createReadStream, existsSync, unlinkSync, writeFileSync, readFileSync, renameSync, mkdirSync, appendFileSync, promises: fsp,
 } = module.require('node:fs');
 const { extname, join, normalize, sep } = module.require('node:path');
 
@@ -507,6 +507,302 @@ ipcMain.handle('pos:print-image', async (_event, { html, widthMm, printerName, t
   return queue;
 });
 
+/* ------------------------- Built-In WhatsApp (QR) ------------------------- */
+
+const WA_PARTITION = 'persist:pos-whatsapp';
+const WA_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+let waWindow = null;
+let waQueue = Promise.resolve();
+
+function ensureWaWindow(showForQr = false) {
+  if (waWindow && !waWindow.isDestroyed()) {
+    if (showForQr) {
+      waWindow.setSkipTaskbar(false);
+      waWindow.setOpacity(1);
+      waWindow.setFocusable(true);
+      waWindow.center();
+      waWindow.show();
+      waWindow.focus();
+    }
+    return waWindow;
+  }
+  waWindow = new BrowserWindow({
+    width: 980,
+    height: 720,
+    show: showForQr,
+    title: 'Connect WhatsApp — Scan QR Code',
+    autoHideMenuBar: true,
+    webPreferences: {
+      partition: WA_PARTITION,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  waWindow.setMenu(null);
+  waWindow.webContents.setUserAgent(WA_UA);
+  waWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // Closing the QR window hides it in the background so the WhatsApp session stays alive.
+  waWindow.on('close', (e) => {
+    if (!app.isQuitting) {
+      e.preventDefault();
+      waWindow.hide();
+    }
+  });
+  return waWindow;
+}
+
+async function checkWaLoggedIn(win) {
+  if (!win || win.isDestroyed()) return false;
+  try {
+    return await win.webContents.executeJavaScript(`
+      Boolean(
+        document.querySelector('#pane-side') ||
+        document.querySelector('[data-testid="chat-list"]') ||
+        document.querySelector('[aria-label="Chat list"]')
+      )
+    `);
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.handle('pos:wa-status', async () => {
+  if (!waWindow || waWindow.isDestroyed()) {
+    // Check if persistent cookies exist without popping up any UI
+    try {
+      const ses = session.fromPartition(WA_PARTITION);
+      const cookies = await ses.cookies.get({ domain: 'whatsapp.com' });
+      return { ok: true, linked: cookies.length > 0, active: false };
+    } catch {
+      return { ok: true, linked: false, active: false };
+    }
+  }
+  const loggedIn = await checkWaLoggedIn(waWindow);
+  return { ok: true, linked: loggedIn, active: true };
+});
+
+ipcMain.handle('pos:wa-connect', async () => {
+  const win = ensureWaWindow(true);
+  const current = win.webContents.getURL();
+  if (!current || !current.startsWith('https://web.whatsapp.com')) {
+    await win.loadURL('https://web.whatsapp.com', { userAgent: WA_UA });
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('pos:wa-disconnect', async () => {
+  try {
+    if (waWindow && !waWindow.isDestroyed()) {
+      waWindow.removeAllListeners('close');
+      waWindow.destroy();
+      waWindow = null;
+    }
+    const ses = session.fromPartition(WA_PARTITION);
+    await ses.clearStorageData();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed to disconnect WhatsApp.' };
+  }
+});
+
+async function sendWaImageSilent({ phone, imageBase64, caption, filename }) {
+  const cleanPhone = String(phone || '').replace(/[^\d]/g, '');
+  if (!cleanPhone) return { ok: false, error: 'Missing recipient phone number.' };
+
+  const win = ensureWaWindow(false);
+  // Keep hidden in background — never pop up or steal focus
+  if (win.isVisible()) win.hide();
+
+  const targetUrl = `https://web.whatsapp.com/send?phone=${cleanPhone}`;
+  await win.loadURL(targetUrl, { userAgent: WA_UA });
+
+  // Wait up to 24s for chat composer, invalid-number popup, or QR screen
+  const deadline = Date.now() + 24000;
+  let state = 'loading';
+  while (Date.now() < deadline) {
+    state = await win.webContents
+      .executeJavaScript(`(() => {
+        const bodyText = document.body?.innerText || '';
+        if (bodyText.includes('Phone number shared via url is invalid') || bodyText.includes('is not on WhatsApp')) {
+          return 'invalid';
+        }
+        if (document.querySelector('canvas[aria-label*="Scan"]') || document.querySelector('[data-testid="qrcode"]')) {
+          return 'qr';
+        }
+        const box = document.querySelector('footer div[contenteditable="true"][role="textbox"]') ||
+                    document.querySelector('footer div[contenteditable="true"]');
+        if (box) return 'ready';
+        return 'loading';
+      })()`)
+      .catch(() => 'loading');
+    if (state !== 'loading') break;
+    await new Promise((r) => setTimeout(r, 600));
+  }
+
+  if (state === 'qr') {
+    return { ok: false, error: 'WhatsApp is not linked. Click "Connect WhatsApp (Scan QR)" once in Marketing ▸ WhatsApp Orders.' };
+  }
+  if (state === 'invalid') {
+    return { ok: false, error: `Number +${cleanPhone} is not registered on WhatsApp.` };
+  }
+  if (state !== 'ready') {
+    return { ok: false, error: 'WhatsApp Web timed out loading the chat.' };
+  }
+
+  // Paste the PNG receipt File directly into the composer via DataTransfer (does not overwrite system clipboard)
+  const injected = await win.webContents.executeJavaScript(`(async () => {
+    const dataUrl = ${JSON.stringify(imageBase64)};
+    const fname = ${JSON.stringify(filename || 'receipt.png')};
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    const file = new File([blob], fname, { type: 'image/png' });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    const box = document.querySelector('footer div[contenteditable="true"][role="textbox"]') ||
+                document.querySelector('footer div[contenteditable="true"]');
+    if (!box) return false;
+    box.focus();
+    const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+    box.dispatchEvent(ev);
+    return true;
+  })()`);
+
+  if (!injected) {
+    return { ok: false, error: 'Could not attach receipt image to WhatsApp chat.' };
+  }
+
+  // Wait up to 8s for WhatsApp media preview Send button and click it
+  const sendDeadline = Date.now() + 8000;
+  let sent = false;
+  while (Date.now() < sendDeadline) {
+    sent = await win.webContents
+      .executeJavaScript(`(() => {
+        const cap = ${JSON.stringify(caption || '')};
+        const btn =
+          document.querySelector('[aria-label="Send"]') ||
+          document.querySelector('span[data-icon="send"]')?.closest('button, div[role="button"]') ||
+          document.querySelector('span[data-icon="wds-ic-send-filled"]')?.closest('button, div[role="button"]');
+        if (!btn) return false;
+        if (cap) {
+          const capBox = document.querySelector('div[aria-label*="caption" i][contenteditable="true"]') ||
+                         document.querySelector('div[data-testid="media-caption-input-container"] div[contenteditable="true"]');
+          if (capBox) {
+            capBox.focus();
+            document.execCommand('insertText', false, cap);
+          }
+        }
+        btn.click();
+        return true;
+      })()`)
+      .catch(() => false);
+    if (sent) break;
+    await new Promise((r) => setTimeout(r, 350));
+  }
+
+  if (!sent) {
+    return { ok: false, error: 'WhatsApp image preview did not appear in time.' };
+  }
+
+  // Allow upload packet to flush
+  await new Promise((r) => setTimeout(r, 1400));
+  return { ok: true };
+}
+
+ipcMain.handle('pos:wa-send-image', async (_event, payload) => {
+  const job = () => sendWaImageSilent(payload);
+  waQueue = waQueue.then(job, job);
+  return waQueue;
+});
+
+/* ------------------------- Vault & Durable Storage ------------------------- */
+
+const VAULT_PREFIX = 'enc:';
+
+function storageFilePath() {
+  return join(app.getPath('userData'), 'pos-erp-storage.json');
+}
+
+function readStorageFile() {
+  const file = storageFilePath();
+  if (!existsSync(file)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+let diskStoreCache = null;
+
+function writeStorageFile(next) {
+  const file = storageFilePath();
+  mkdirSync(app.getPath('userData'), { recursive: true });
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next), 'utf8');
+  renameSync(tmp, file);
+}
+
+ipcMain.handle('pos:vault-encrypt', (_event, plainText) => {
+  const raw = String(plainText ?? '');
+  if (!raw || raw.startsWith(VAULT_PREFIX)) return raw;
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      return VAULT_PREFIX + safeStorage.encryptString(raw).toString('base64');
+    }
+  } catch {
+    /* fall back when OS keystore is unavailable */
+  }
+  return raw;
+});
+
+ipcMain.handle('pos:vault-decrypt', (_event, cipherText) => {
+  const raw = String(cipherText ?? '');
+  if (!raw || !raw.startsWith(VAULT_PREFIX)) return raw;
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      const buf = Buffer.from(raw.slice(VAULT_PREFIX.length), 'base64');
+      return safeStorage.decryptString(buf);
+    }
+  } catch {
+    /* return empty string if encrypted payload cannot be decrypted */
+  }
+  return '';
+});
+
+ipcMain.handle('pos:storage-load', () => {
+  if (!diskStoreCache) diskStoreCache = readStorageFile();
+  return diskStoreCache;
+});
+
+ipcMain.handle('pos:storage-save', (_event, payload) => {
+  if (!diskStoreCache) diskStoreCache = readStorageFile();
+  const next = { ...diskStoreCache };
+  if (payload && typeof payload === 'object') {
+    if (payload.set && typeof payload.set === 'object') {
+      for (const [k, v] of Object.entries(payload.set)) {
+        if (typeof v === 'string') next[k] = v;
+      }
+    }
+    if (Array.isArray(payload.remove)) {
+      for (const k of payload.remove) {
+        delete next[k];
+      }
+    }
+  }
+  diskStoreCache = next;
+  writeStorageFile(next);
+  return { ok: true };
+});
+
+app.on('before-quit', () => {
+  app.isQuitting = true;
+});
+
 /* --------------------------------- Window -------------------------------- */
 
 async function createMainWindow() {
@@ -516,6 +812,9 @@ async function createMainWindow() {
     show: false,
     autoHideMenuBar: true,
     title: '',
+    // Windows paints electron.exe's icon on the taskbar unless the window owns one,
+    // and an icon set after the button exists is sometimes ignored — pass it at creation.
+    icon: join(__dirname, '..', 'public', 'illmatics-badge-256.png'),
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -524,9 +823,6 @@ async function createMainWindow() {
     },
   });
   win.setMenu(null);
-  // Windows draws the exe's embedded icon unless the window owns one, and an empty
-  // NativeImage is ignored — a fully transparent bitmap is what actually paints nothing.
-  win.setIcon(nativeImage.createFromBitmap(Buffer.alloc(16 * 16 * 4), { width: 16, height: 16 }));
   // The document's own <title> repaints the native title bar on load and on every route
   // change, so refusing the update is what keeps the bar empty rather than the option above.
   win.on('page-title-updated', (event) => event.preventDefault());

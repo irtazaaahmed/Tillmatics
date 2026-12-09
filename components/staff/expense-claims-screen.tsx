@@ -1,509 +1,698 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+// Staff ▸ Claims — Out-of-Pocket Expense Claims, Receipt Audit, Category Spend & Batch Payroll Settlement.
+
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
+  CheckCheck,
   CheckCircle2,
-  Clock3,
-  FileText,
-  Paperclip,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
   Plus,
-  ReceiptText,
-  ShieldAlert,
+  Receipt,
+  Search,
+  Wallet,
   XCircle,
 } from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  EmptyState,
-  FIELD,
-  Metric,
-  Panel,
-  Scroll,
-  StatusChip,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  Toolbar,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  Textarea,
+  useToast,
+} from '@/components/inventory/inventory-ui';
 import {
+  approveClaim,
   CLAIM_CATEGORIES,
   CLAIM_CATEGORY_LABEL,
-  approveClaim,
   claimAmount,
   fileClaim,
   fromPaisa,
-  noReceiptCount,
-  outstandingApprovedPaisa,
   paidThisMonthPaisa,
-  pendingTotals,
   rejectClaim,
   settleClaim,
   useExpenseClaims,
+  type ClaimCategory,
   type ClaimStatus,
   type ExpenseClaim,
 } from '@/lib/expense-claim-store';
+import { formatMoney } from '@/lib/pos-store';
 import { useCurrentUserId, useStaff } from '@/lib/staff-store';
 import { fullName, todayISO } from '@/components/staff/staff-data';
-import { formatMoney } from '@/lib/pos-store';
-import { cn } from '@/lib/utils';
+import { registerExportProvider } from '@/lib/csv-export';
 
-const STATUS_META: Record<ClaimStatus, { label: string; tone: 'good' | 'warn' | 'bad' | 'idle'; icon: typeof Clock3 }> = {
-  submitted: { label: 'Submitted', tone: 'warn', icon: Clock3 },
-  approved: { label: 'Approved · owed', tone: 'idle', icon: CheckCircle2 },
-  rejected: { label: 'Rejected', tone: 'bad', icon: XCircle },
-  paid: { label: 'Paid out', tone: 'good', icon: Banknote },
+/* -------------------------------- Constants ------------------------------- */
+
+const STATUS_OPTIONS: { key: 'all' | ClaimStatus; label: string }[] = [
+  { key: 'all', label: 'All Statuses' },
+  { key: 'submitted', label: 'Submitted' },
+  { key: 'approved', label: 'Approved' },
+  { key: 'paid', label: 'Paid' },
+  { key: 'rejected', label: 'Rejected' },
+];
+
+const CATEGORY_OPTIONS: { key: 'all' | ClaimCategory; label: string }[] = [
+  { key: 'all', label: 'All Categories' },
+  ...CLAIM_CATEGORIES.map((c) => ({ key: c, label: CLAIM_CATEGORY_LABEL[c] })),
+];
+
+const STATUS_TONE: Record<ClaimStatus, string> = {
+  submitted: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  approved: 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-600/20',
+  paid: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  rejected: 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/15',
 };
 
-const FILTERS = [
-  { id: 'all', label: 'All', match: (_: ClaimStatus) => true },
-  { id: 'submitted', label: 'Pending', match: (s: ClaimStatus) => s === 'submitted' },
-  { id: 'approved', label: 'Owed', match: (s: ClaimStatus) => s === 'approved' },
-  { id: 'paid', label: 'Paid', match: (s: ClaimStatus) => s === 'paid' },
-  { id: 'rejected', label: 'Rejected', match: (s: ClaimStatus) => s === 'rejected' },
-] as const;
+const STATUS_LABEL: Record<ClaimStatus, string> = {
+  submitted: 'Submitted',
+  approved: 'Approved',
+  paid: 'Paid',
+  rejected: 'Rejected',
+};
 
-type Feedback = { kind: 'ok' | 'bad' | 'warn'; text: string } | null;
+const COL_WIDTHS = [240, 120, 105, 110, 105, 105, 170];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
 
-const fmtDate = (ts: number) =>
-  new Date(ts).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
-const fmtFull = (ts: number) => new Date(ts).toLocaleString();
-
-/** Full lifecycle sentence for the status cell's title — the audit trail at a hover. */
-function lifecycleTitle(c: ExpenseClaim, nameOf: (id: string) => string): string {
-  const parts = [`Filed ${fmtFull(c.filedAt)}`];
-  if (c.status === 'rejected' && c.decidedAt) parts.push(`Rejected ${fmtFull(c.decidedAt)} by ${nameOf(c.decidedBy!)} — ${c.rejectReason}`);
-  if (c.decidedBy && c.decidedAt && c.status !== 'rejected') parts.push(`Approved ${fmtFull(c.decidedAt)} by ${nameOf(c.decidedBy)}`);
-  if (c.status === 'paid' && c.paidAt && c.paidBy) parts.push(`Paid ${fmtFull(c.paidAt)} by ${nameOf(c.paidBy)} via payroll adjustment ${c.adjustmentId}`);
-  return parts.join(' · ');
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
 }
 
-/**
- * Staff expense claims. A manager sees the pending register, decides on it, and
- * settles approved claims into the ONLY pay path that exists: one bonus line
- * in Staff ▸ Payroll adjustments, appended through the existing staff-store API
- * and tagged with the claim id. Nothing here invents data and nothing here
- * pays a claim twice.
- */
+const fmtTs = (ts: number) =>
+  new Date(ts).toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+/* ---------------------------------- Root ---------------------------------- */
+
 export default function ExpenseClaimsScreen() {
   const { claims } = useExpenseClaims();
   const staff = useStaff();
   const actorId = useCurrentUserId();
-  const actor = staff.find((s) => s.id === actorId);
+  const { push } = useToast();
 
-  const [filterId, setFilterId] = useState<(typeof FILTERS)[number]['id']>('all');
-  const [form, setForm] = useState({
-    staffId: '',
-    amount: '',
-    description: '',
-    category: 'transport' as string,
-    incurredDate: todayISO(),
-    receiptRef: '',
-  });
-  const [rejecting, setRejecting] = useState<{ id: string; reason: string } | null>(null);
-  const [feedback, setFeedback] = useState<Feedback>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | ClaimStatus>('all');
+  const [catFilter, setCatFilter] = useState<'all' | ClaimCategory>('all');
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [catOpen, setCatOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
+  // File Claim Modal
+  const [fileOpen, setFileOpen] = useState(false);
+  const [staffId, setStaffId] = useState('');
+  const [category, setCategory] = useState<ClaimCategory>('transport');
+  const [amount, setAmount] = useState('');
+  const [spentOn, setSpentOn] = useState(todayISO());
+  const [receiptRef, setReceiptRef] = useState('');
+  const [description, setDescription] = useState('');
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  // Reject Modal
+  const [rejectTarget, setRejectTarget] = useState<ExpenseClaim | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectErr, setRejectErr] = useState<string | null>(null);
+
+  const staffById = useMemo(() => new Map(staff.map((s) => [s.id, s])), [staff]);
   const nameOf = (id: string) => {
-    const m = staff.find((s) => s.id === id);
+    const m = staffById.get(id);
     return m ? fullName(m) : id;
   };
 
-  const pending = useMemo(() => pendingTotals(claims), [claims]);
-  const owedPaisa = outstandingApprovedPaisa(claims);
-  const paidMonthPaisa = paidThisMonthPaisa(claims);
-  const noReceipt = noReceiptCount(claims);
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return claims.filter((c) => {
+      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
+      if (catFilter !== 'all' && c.category !== catFilter) return false;
+      if (!q) return true;
+      return [nameOf(c.staffId), c.description, CLAIM_CATEGORY_LABEL[c.category], c.receiptRef ?? '', c.id].some((v) =>
+        v.toLowerCase().includes(q),
+      );
+    });
+  }, [claims, statusFilter, catFilter, search, staffById]);
 
-  const visible = useMemo(() => {
-    const f = FILTERS.find((x) => x.id === filterId)!;
-    return claims.filter((c) => f.match(c.status));
-  }, [claims, filterId]);
+  const pendingPaisa = claims.reduce((s, c) => (c.status === 'submitted' ? s + c.paisa : s), 0);
+  const unpaidPaisa = claims.reduce((s, c) => (c.status === 'approved' ? s + c.paisa : s), 0);
+  const paidPaisa = paidThisMonthPaisa(claims);
+  const footerPaisa = filtered.reduce((s, c) => s + c.paisa, 0);
 
-  const awaitingDecision = claims.filter((c) => c.status === 'submitted');
-  const awaitingPayout = claims.filter((c) => c.status === 'approved');
+  const receiptCount = claims.filter((c) => Boolean(c.receiptRef)).length;
+  const receiptPct = claims.length > 0 ? Math.round((receiptCount / claims.length) * 100) : 100;
 
-  function submitClaim(e: React.FormEvent) {
-    e.preventDefault();
+  const eligibleToApprove = useMemo(
+    () => claims.filter((c) => c.status === 'submitted' && c.staffId !== actorId),
+    [claims, actorId],
+  );
+  const readyToSettle = useMemo(
+    () => claims.filter((c) => c.status === 'approved' && c.staffId !== actorId),
+    [claims, actorId],
+  );
+
+  // Category spend breakdown (excluding rejected)
+  const categoryBreakdown = useMemo(() => {
+    const totals = new Map<ClaimCategory, number>();
+    let grand = 0;
+    for (const c of claims) {
+      if (c.status === 'rejected') continue;
+      totals.set(c.category, (totals.get(c.category) ?? 0) + c.paisa);
+      grand += c.paisa;
+    }
+    return CLAIM_CATEGORIES.map((cat) => ({
+      cat,
+      label: CLAIM_CATEGORY_LABEL[cat],
+      paisa: totals.get(cat) ?? 0,
+      pct: grand > 0 ? Math.round(((totals.get(cat) ?? 0) / grand) * 100) : 0,
+    })).filter((x) => x.paisa > 0);
+  }, [claims]);
+
+  useEffect(() => {
+    return registerExportProvider('expense-claims', () => ({
+      filename: 'staff-expense-claims',
+      headers: ['ID', 'Claimant', 'Description', 'Category', 'Spent On', 'Receipt Ref', 'Amount', 'Status', 'Payroll Adj'],
+      rows: filtered.map((c) => [
+        c.id,
+        nameOf(c.staffId),
+        c.description,
+        CLAIM_CATEGORY_LABEL[c.category],
+        c.incurredDate,
+        c.receiptRef ?? 'None',
+        claimAmount(c),
+        STATUS_LABEL[c.status],
+        c.adjustmentId ?? '',
+      ]),
+    }));
+  }, [filtered]);
+
+  const openFileModal = () => {
+    setStaffId(staff[0]?.id ?? '');
+    setCategory('transport');
+    setAmount('');
+    setSpentOn(todayISO());
+    setReceiptRef('');
+    setDescription('');
+    setFormErr(null);
+    setFileOpen(true);
+  };
+
+  const handleSubmitClaim = () => {
+    setFormErr(null);
     const out = fileClaim({
-      staffId: form.staffId,
-      amount: Number.parseFloat(form.amount.replace(/,/g, '')),
-      description: form.description,
-      category: form.category,
-      incurredDate: form.incurredDate,
-      receiptRef: form.receiptRef,
+      staffId,
+      category,
+      amount: Number.parseFloat(amount.replace(/,/g, '')),
+      incurredDate: spentOn,
+      receiptRef: receiptRef.trim() || null,
+      description,
     });
-    if (!out.ok) return setFeedback({ kind: 'bad', text: out.error ?? 'The claim was not filed.' });
-    setFeedback({
-      kind: 'ok',
-      text: `Claim filed${out.claim?.receiptRef === null ? ' without a receipt — it is flagged in the register' : ''}. Waiting on a manager decision.`,
-    });
-    setForm((f) => ({ ...f, staffId: '', amount: '', description: '', receiptRef: '' }));
-  }
+    if (!out.ok) {
+      setFormErr(out.error ?? 'Could not file claim.');
+      return;
+    }
+    push(`Filed claim for ${nameOf(staffId)}`, 'success');
+    setFileOpen(false);
+  };
 
-  function decide(run: () => { ok: boolean; error?: string }, done: string) {
-    const out = run();
-    setFeedback(out.ok ? { kind: 'ok', text: done } : { kind: 'bad', text: out.error ?? 'That action was refused.' });
-    setRejecting(null);
-  }
+  const handleApproveAll = () => {
+    let ok = 0;
+    for (const c of eligibleToApprove) {
+      if (approveClaim(c.id, actorId).ok) ok += 1;
+    }
+    if (ok > 0) push(`Approved ${ok} submitted claim${ok === 1 ? '' : 's'}`, 'success');
+  };
 
-  const columns: TableColumn[] = [
-    { label: 'Claimant', width: 128 },
-    { label: 'Claim', width: 216 },
-    { label: 'Amount', width: 104, align: 'right' },
-    { label: 'Spent', width: 88 },
-    { label: 'Filed', width: 88 },
-    { label: 'Receipt', width: 116 },
-    { label: 'Status', width: 150 },
-  ];
+  const handleSettleAll = () => {
+    let ok = 0;
+    for (const c of readyToSettle) {
+      if (settleClaim(c.id, actorId).ok) ok += 1;
+    }
+    if (ok > 0) push(`Settled ${ok} approved claim${ok === 1 ? '' : 's'} into Staff ▸ Payroll`, 'success');
+  };
+
+  const handleConfirmReject = () => {
+    if (!rejectTarget) return;
+    setRejectErr(null);
+    const out = rejectClaim(rejectTarget.id, actorId, rejectReason);
+    if (!out.ok) {
+      setRejectErr(out.error ?? 'Could not reject claim.');
+      return;
+    }
+    push(`Rejected claim from ${nameOf(rejectTarget.staffId)}`, 'success');
+    setRejectTarget(null);
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric
-          label="Pending claims"
-          value={pending.count}
-          hint={`${formatMoney(fromPaisa(pending.paisa))} waiting on a decision`}
-          icon={Clock3}
-          tone={pending.count ? 'warn' : 'good'}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Pending Approval"
+          value={formatMoney(fromPaisa(pendingPaisa))}
+          delta=""
+          positive={pendingPaisa === 0}
+          hint={`${claims.filter((c) => c.status === 'submitted').length} submitted claims`}
+          icon={ClipboardList}
         />
-        <Metric
-          label="Approved & unpaid"
-          value={formatMoney(fromPaisa(owedPaisa))}
-          hint={owedPaisa ? 'Owed the moment it is settled into payroll' : 'Nothing approved is sitting unpaid'}
-          icon={ReceiptText}
-          tone={owedPaisa ? 'warn' : 'good'}
+        <StatCard
+          label="Approved Unpaid"
+          value={formatMoney(fromPaisa(unpaidPaisa))}
+          delta=""
+          positive={unpaidPaisa === 0}
+          hint={`${claims.filter((c) => c.status === 'approved').length} awaiting payroll settlement`}
+          icon={Wallet}
         />
-        <Metric
-          label="Paid out this month"
-          value={formatMoney(fromPaisa(paidMonthPaisa))}
-          hint="One bonus payroll adjustment per settled claim"
+        <StatCard
+          label="Paid This Month"
+          value={formatMoney(fromPaisa(paidPaisa))}
+          delta=""
+          positive
+          hint="Settled into Staff ▸ Payroll"
           icon={Banknote}
-          tone={paidMonthPaisa ? 'good' : 'neutral'}
         />
-        <Metric
-          label="Filed without receipt"
-          value={noReceipt}
-          hint="Legitimate, but check these before approving"
-          icon={Paperclip}
-          tone={noReceipt ? 'warn' : 'good'}
+        <StatCard
+          label="Receipt Compliance"
+          value={`${receiptPct}%`}
+          delta=""
+          positive={receiptPct >= 80}
+          hint={`${receiptCount} of ${claims.length} claims have a receipt ref`}
+          icon={Receipt}
         />
       </div>
 
-      <div className="flex shrink-0 items-start gap-2.5 rounded-xl border border-border bg-muted/40 px-4 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
-        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-        <p>
-          <strong className="text-foreground">Settling is the only money step.</strong> Paying a claim appends exactly{' '}
-          <strong className="text-foreground">one bonus adjustment</strong> to Staff ▸ Payroll for this month, tagged with the claim id —
-          this screen never writes pay anywhere else, and a paid or rejected claim is final, so no claim can be paid twice.
-        </p>
-      </div>
-
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="flex min-h-0 flex-col gap-3">
-          <Toolbar>
-            <div role="group" aria-label="Status filter" className="flex rounded-lg border border-border p-0.5">
-              {FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setFilterId(f.id)}
-                  aria-pressed={filterId === f.id}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors motion-reduce:transition-none',
-                    filterId === f.id ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-            <p className="ml-auto text-[11px] text-muted-foreground">
-              {claims.length} claim{claims.length === 1 ? '' : 's'} in the register
-            </p>
-          </Toolbar>
-
-          <Panel
-            title="Claims register"
-            subtitle="One row per claim, newest first. Amounts are fixed at filing; the status carries who decided, when, and why."
-            className="min-h-0 flex-1"
-          >
-            {visible.length === 0 ? (
-              <EmptyState
-                icon={FileText}
-                title={claims.length ? 'No claims match this filter' : 'Nobody has claimed anything yet'}
-                description={
-                  claims.length
-                    ? 'Widen the status filter to see the rest of the register.'
-                    : 'When a staff member spends their own money on the venue’s behalf — ice for a dead machine, a taxi for a delivery, a courier for a part — they file it here. The claim then travels submitted → approved/rejected → paid, and the payout lands as a single bonus line in Staff ▸ Payroll. Nothing is seeded: an empty register means an honest one.'
-                }
-              />
-            ) : (
-              <Table columns={columns} caption="Staff expense claims register" ariaLabel="Expense claims register">
-                {visible.map((c) => {
-                  const m = STATUS_META[c.status];
-                  return (
-                    <tr key={c.id} className={TABLE_ROW}>
-                      <td className={cn(TABLE_CELL, 'truncate font-semibold text-foreground')} title={`Staff id ${c.staffId}`}>
-                        {nameOf(c.staffId)}
-                      </td>
-                      <td className={TABLE_CELL}>
-                        <p className="truncate text-foreground">{c.description}</p>
-                        <p className="mt-0.5 text-[10.5px] uppercase tracking-[0.06em] text-muted-foreground">
-                          {CLAIM_CATEGORY_LABEL[c.category]}
-                        </p>
-                      </td>
-                      <td className={cn(TABLE_CELL, 'text-right font-bold tabular-nums text-foreground')}>{formatMoney(claimAmount(c))}</td>
-                      <td className={cn(TABLE_CELL, 'tabular-nums text-muted-foreground')} title={`Spent ${c.incurredDate}`}>
-                        {fmtDate(Date.parse(`${c.incurredDate}T00:00:00`))}
-                      </td>
-                      <td className={cn(TABLE_CELL, 'tabular-nums text-muted-foreground')} title={fmtFull(c.filedAt)}>
-                        {fmtDate(c.filedAt)}
-                      </td>
-                      <td className={TABLE_CELL}>
-                        {c.receiptRef ? (
-                          <span className="block truncate text-muted-foreground" title={`Receipt: ${c.receiptRef}`}>
-                            {c.receiptRef}
-                          </span>
-                        ) : (
-                          <StatusChip tone="warn" label="No receipt" icon={Paperclip} />
-                        )}
-                      </td>
-                      <td className={TABLE_CELL}>
-                        <span title={lifecycleTitle(c, nameOf)}>
-                          <StatusChip tone={m.tone} label={m.label} icon={m.icon} />
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </Table>
+      {/* Category Spend Mix Strip */}
+      {categoryBreakdown.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-xs shadow-sm">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-bold text-gray-900">Spend Mix:</span>
+            {categoryBreakdown.map((item) => (
+              <button
+                key={item.cat}
+                type="button"
+                onClick={() => setCatFilter(catFilter === item.cat ? 'all' : item.cat)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                  catFilter === item.cat
+                    ? 'border-black bg-black text-white'
+                    : 'border-gray-200 bg-gray-50 text-gray-700 hover:border-gray-300'
+                }`}
+              >
+                <span className="font-semibold">{item.label}</span>
+                <span className="tabular-nums opacity-80">
+                  {formatMoney(fromPaisa(item.paisa))} ({item.pct}%)
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            {eligibleToApprove.length > 1 && (
+              <Button variant="secondary" onClick={handleApproveAll} className="h-7 px-2.5 text-[11px]">
+                <CheckCheck className="h-3 w-3" /> Approve All ({eligibleToApprove.length})
+              </Button>
             )}
-          </Panel>
+            {readyToSettle.length > 1 && (
+              <Button onClick={handleSettleAll} className="h-7 px-2.5 text-[11px]">
+                <Banknote className="h-3 w-3" /> Settle All ({readyToSettle.length})
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Row 2: Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search staff, description, receipt ref, or category..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
         </div>
 
-        <Scroll className="flex min-h-0 flex-col gap-3 xl:overflow-y-auto">
-          <Panel title="File a claim" subtitle="Money spent on the venue's behalf, out of your own pocket.">
-            <form onSubmit={submitClaim} className="flex flex-col gap-3 p-4">
-              <div>
-                <label htmlFor="xc-staff" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                  Claimant
-                </label>
-                <select
-                  id="xc-staff"
-                  value={form.staffId}
-                  onChange={(e) => setForm((f) => ({ ...f, staffId: e.target.value }))}
-                  className={cn(FIELD, 'w-full')}
-                >
-                  <option value="">Who spent the money…</option>
-                  {staff.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {fullName(s)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="xc-amount" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                  Amount
-                </label>
-                <input
-                  id="xc-amount"
-                  value={form.amount}
-                  onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value }))}
-                  inputMode="decimal"
-                  autoComplete="off"
-                  placeholder="e.g. 1500"
-                  className={cn(FIELD, 'w-full tabular-nums')}
-                />
-              </div>
-              <div>
-                <label htmlFor="xc-desc" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                  What it was for
-                </label>
-                <input
-                  id="xc-desc"
-                  value={form.description}
-                  onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-                  autoComplete="off"
-                  placeholder="Ice for the walk-in chiller"
-                  className={cn(FIELD, 'w-full')}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="xc-category" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    Category
-                  </label>
-                  <select
-                    id="xc-category"
-                    value={form.category}
-                    onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
-                    className={cn(FIELD, 'w-full')}
-                  >
-                    {CLAIM_CATEGORIES.map((k) => (
-                      <option key={k} value={k}>
-                        {CLAIM_CATEGORY_LABEL[k]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="xc-date" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    Date spent
-                  </label>
-                  <input
-                    id="xc-date"
-                    type="date"
-                    value={form.incurredDate}
-                    max={todayISO()}
-                    onChange={(e) => setForm((f) => ({ ...f, incurredDate: e.target.value }))}
-                    className={cn(FIELD, 'w-full tabular-nums')}
-                  />
-                </div>
-              </div>
-              <div>
-                <label htmlFor="xc-receipt" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                  Receipt no. / photo file <span className="font-normal normal-case">(optional)</span>
-                </label>
-                <input
-                  id="xc-receipt"
-                  value={form.receiptRef}
-                  onChange={(e) => setForm((f) => ({ ...f, receiptRef: e.target.value }))}
-                  autoComplete="off"
-                  placeholder="Leave blank if there is none — it will be flagged, not hidden"
-                  className={cn(FIELD, 'w-full')}
-                />
-              </div>
-              <button type="submit" className={cn(BTN_PRIMARY, 'w-full justify-center')}>
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> File claim
+        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{STATUS_OPTIONS.find((s) => s.key === statusFilter)?.label}</span>
+              <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform ${statusOpen ? 'rotate-180' : ''}`} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" sideOffset={6} className="z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl">
+            {STATUS_OPTIONS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(s.key);
+                  setStatusOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  statusFilter === s.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {s.label}
               </button>
-            </form>
-          </Panel>
+            ))}
+          </PopoverContent>
+        </Popover>
 
-          <Panel
-            title="Awaiting decision"
-            subtitle={`Acting as ${actor ? fullName(actor) : '—'}. The claimant can never approve or settle their own claim.`}
-          >
-            {awaitingDecision.length === 0 ? (
-              <p className="px-4 py-6 text-center text-[11px] leading-relaxed text-muted-foreground">
-                Nothing waits on a manager. Claims appear here the moment they are filed.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-2 p-2">
-                {awaitingDecision.map((c) => (
-                  <div key={c.id} className="rounded-lg border border-border bg-background/60 p-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-[12px] font-semibold text-foreground">{nameOf(c.staffId)}</p>
-                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={c.description}>
-                          {c.description} · {CLAIM_CATEGORY_LABEL[c.category]}
-                        </p>
-                      </div>
-                      <p className="shrink-0 text-[13px] font-bold tabular-nums text-foreground">{formatMoney(claimAmount(c))}</p>
-                    </div>
-                    <div className="mt-2 flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => decide(() => approveClaim(c.id, actorId), `${c.description} approved — it now shows as owed until settled into payroll.`)}
-                        className={cn(BTN_PRIMARY, 'h-7 px-2 text-[11px]')}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Approve
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRejecting((r) => (r?.id === c.id ? null : { id: c.id, reason: '' }))}
-                        className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')}
-                        aria-expanded={rejecting?.id === c.id}
-                      >
-                        <XCircle className="h-3.5 w-3.5" aria-hidden="true" /> Reject
-                      </button>
-                      {!c.receiptRef && <StatusChip tone="warn" label="No receipt" icon={Paperclip} className="ml-auto" />}
-                    </div>
-                    {rejecting?.id === c.id && (
-                      <form
-                        className="mt-2 flex gap-2"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          decide(() => rejectClaim(c.id, actorId, rejecting.reason), `${c.description} rejected. A rejection is final — the claimant files afresh if needed.`);
-                        }}
-                      >
-                        <label className="sr-only" htmlFor={`xc-reject-${c.id}`}>
-                          Reason for rejecting this claim
-                        </label>
-                        <input
-                          id={`xc-reject-${c.id}`}
-                          value={rejecting.reason}
-                          onChange={(e) => setRejecting({ id: c.id, reason: e.target.value })}
-                          placeholder="Reason (required)…"
-                          className={cn(FIELD, 'min-w-0 flex-1')}
-                        />
-                        <button type="submit" disabled={!rejecting.reason.trim()} className={BTN_PRIMARY}>
-                          Confirm
-                        </button>
-                      </form>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </Panel>
+        <Popover open={catOpen} onOpenChange={setCatOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{CATEGORY_OPTIONS.find((c) => c.key === catFilter)?.label}</span>
+              <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform ${catOpen ? 'rotate-180' : ''}`} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" sideOffset={6} className="z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl">
+            {CATEGORY_OPTIONS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                onClick={() => {
+                  setCatFilter(c.key);
+                  setCatOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  catFilter === c.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
 
-          <Panel
-            title="Approved · awaiting payout"
-            subtitle="Settling appends one bonus adjustment to Staff ▸ Payroll for this month, then the claim is final."
-          >
-            {awaitingPayout.length === 0 ? (
-              <p className="px-4 py-6 text-center text-[11px] leading-relaxed text-muted-foreground">
-                No approved claim is sitting unpaid.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-2 p-2">
-                {awaitingPayout.map((c) => (
-                  <div key={c.id} className="rounded-lg border border-border bg-background/60 p-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-[12px] font-semibold text-foreground">{nameOf(c.staffId)}</p>
-                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={c.description}>
-                          {c.description} · owed since {c.decidedAt ? fmtDate(c.decidedAt) : '—'}
-                        </p>
-                      </div>
-                      <p className="shrink-0 text-[13px] font-bold tabular-nums text-foreground">{formatMoney(claimAmount(c))}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => decide(() => settleClaim(c.id, actorId), `${c.description} paid out — one bonus adjustment (${formatMoney(claimAmount(c))}) is now in this month's payroll.`)}
-                      className={cn(BTN_PRIMARY, 'mt-2 h-7 w-full justify-center px-2 text-[11px]')}
-                    >
-                      <Banknote className="h-3.5 w-3.5" aria-hidden="true" /> Settle into payroll
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Panel>
-
-          <p className="px-1 pb-1 text-[10.5px] leading-relaxed text-muted-foreground">
-            A payout here changes what payroll owes, so it is written through the payroll adjustment store — verify it on the
-            Payroll tab before closing the month. If this month's payroll run was already finalized, reopen or expect the bonus next month.
-          </p>
-        </Scroll>
+        <Button onClick={openFileModal} className="h-9 shrink-0">
+          <Plus className="h-3.5 w-3.5" /> File Claim
+        </Button>
       </div>
 
-      <p role="status" aria-live="polite" className="min-h-[16px] shrink-0 text-[11px] leading-relaxed">
-        {feedback && (
-          <span
-            className={
-              feedback.kind === 'ok'
-                ? 'text-emerald-700 dark:text-emerald-300'
-                : feedback.kind === 'warn'
-                  ? 'text-amber-700 dark:text-amber-300'
-                  : 'text-red-700 dark:text-red-300'
-            }
+      {/* Row 3: ERP Table with Expandable Audit Trail */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
           >
-            {feedback.text}
-          </span>
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Claimant &amp; Description</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Category</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Receipt</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Spent On</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Amount</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title={claims.length === 0 ? 'No expense claims filed yet' : 'No claims match your filter'} />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((c) => {
+                  const open = expandedId === c.id;
+                  return (
+                    <Fragment key={c.id}>
+                      <tr className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 align-middle">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(open ? null : c.id)}
+                            className="flex w-full items-center gap-2 text-left"
+                          >
+                            {open ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                            )}
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-gray-900">{nameOf(c.staffId)}</p>
+                              <p className="truncate text-[10.5px] text-gray-500">{c.description}</p>
+                            </div>
+                          </button>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle font-medium text-gray-700">
+                          {CLAIM_CATEGORY_LABEL[c.category]}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          {c.receiptRef ? (
+                            <span className="truncate font-mono text-[10.5px] text-gray-700">{c.receiptRef}</span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-sm bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                              No receipt
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle text-[11px] tabular-nums text-gray-600">
+                          {c.incurredDate}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums text-gray-900">
+                          {formatMoney(claimAmount(c))}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <span className={`inline-flex items-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${STATUS_TONE[c.status]}`}>
+                            {STATUS_LABEL[c.status]}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {c.status === 'submitted' && (
+                              <>
+                                <Button
+                                  onClick={() => {
+                                    const out = approveClaim(c.id, actorId);
+                                    push(out.ok ? `Approved claim from ${nameOf(c.staffId)}` : out.error ?? 'Refused', out.ok ? 'success' : 'error');
+                                  }}
+                                  className="h-7 px-2.5 text-[11px]"
+                                >
+                                  Approve
+                                </Button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRejectTarget(c);
+                                    setRejectReason('');
+                                    setRejectErr(null);
+                                  }}
+                                  title="Reject claim"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
+                                >
+                                  <XCircle className="h-4 w-4" />
+                                </button>
+                              </>
+                            )}
+                            {c.status === 'approved' && (
+                              <Button
+                                onClick={() => {
+                                  const out = settleClaim(c.id, actorId);
+                                  push(out.ok ? `Settled ${formatMoney(claimAmount(c))} into payroll` : out.error ?? 'Refused', out.ok ? 'success' : 'error');
+                                }}
+                                className="h-7 px-2.5 text-[11px]"
+                              >
+                                <Banknote className="h-3 w-3" /> Settle
+                              </Button>
+                            )}
+                            {c.status === 'paid' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                                <CheckCircle2 className="h-3.5 w-3.5" /> Payroll
+                              </span>
+                            )}
+                            {c.status === 'rejected' && (
+                              <span className="max-w-[140px] truncate text-[10.5px] text-red-600" title={c.rejectReason ?? ''}>
+                                {c.rejectReason ?? 'Rejected'}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+
+                      {open && (
+                        <tr className="bg-gray-50/80">
+                          <td colSpan={COL_WIDTHS.length} className="px-6 py-3 text-[11.5px] text-gray-600">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="font-semibold text-gray-900">Filed:</span> {fmtTs(c.filedAt)}
+                                {c.decidedAt && c.decidedBy && (
+                                  <>
+                                    {' · '}
+                                    <span className="font-semibold text-gray-900">
+                                      {c.status === 'rejected' ? 'Rejected:' : 'Approved:'}
+                                    </span>{' '}
+                                    {fmtTs(c.decidedAt)} by {nameOf(c.decidedBy)}
+                                  </>
+                                )}
+                                {c.paidAt && c.paidBy && (
+                                  <>
+                                    {' · '}
+                                    <span className="font-semibold text-gray-900">Settled:</span>{' '}
+                                    {fmtTs(c.paidAt)} by {nameOf(c.paidBy)}
+                                  </>
+                                )}
+                              </div>
+                              {c.adjustmentId && (
+                                <span className="rounded-sm bg-emerald-50 px-2 py-0.5 font-mono text-[10px] text-emerald-700 ring-1 ring-inset ring-emerald-600/15">
+                                  Payroll: {c.adjustmentId}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {filtered.length > 0 && (
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="px-3 py-2.5 text-gray-900">Total ({filtered.length})</td>
+                  <td />
+                  <td />
+                  <td />
+                  <td className="px-3 py-2.5 text-right text-gray-900">{formatMoney(fromPaisa(footerPaisa))}</td>
+                  <td />
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
         )}
-      </p>
+      </div>
+
+      {/* File Claim Modal */}
+      {fileOpen && (
+        <Modal
+          open={fileOpen}
+          onClose={() => setFileOpen(false)}
+          title="File Staff Expense Claim"
+          subtitle="Approved claims settle into Staff ▸ Payroll as a one-time bonus adjustment."
+          footer={
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="secondary" onClick={() => setFileOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSubmitClaim}>Submit Claim</Button>
+            </div>
+          }
+        >
+          <div className="space-y-3.5">
+            {formErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {formErr}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Claimant</FieldLabel>
+                <Select value={staffId} onChange={(e) => setStaffId(e.target.value)}>
+                  {staff.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {fullName(s)} ({s.role})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Receipt Ref (optional)</FieldLabel>
+                <Input value={receiptRef} onChange={(e) => setReceiptRef(e.target.value)} placeholder="e.g. INV-8821" />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <FieldLabel>Category</FieldLabel>
+                <Select value={category} onChange={(e) => setCategory(e.target.value as ClaimCategory)}>
+                  {CLAIM_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {CLAIM_CATEGORY_LABEL[c]}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Amount</FieldLabel>
+                <Input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0" />
+              </div>
+              <div>
+                <FieldLabel>Spent On</FieldLabel>
+                <Input type="date" value={spentOn} onChange={(e) => setSpentOn(e.target.value)} />
+              </div>
+            </div>
+            <div>
+              <FieldLabel>Description</FieldLabel>
+              <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} placeholder="What was purchased and why..." />
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Reject Reason Modal */}
+      {rejectTarget && (
+        <Modal
+          open={Boolean(rejectTarget)}
+          onClose={() => setRejectTarget(null)}
+          title="Reject Expense Claim"
+          subtitle={`Provide a reason for rejecting ${nameOf(rejectTarget.staffId)}'s claim (${formatMoney(claimAmount(rejectTarget))}).`}
+          footer={
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="secondary" onClick={() => setRejectTarget(null)}>
+                Cancel
+              </Button>
+              <Button variant="danger" onClick={handleConfirmReject}>
+                Reject Claim
+              </Button>
+            </div>
+          }
+        >
+          <div className="space-y-3">
+            {rejectErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {rejectErr}
+              </div>
+            )}
+            <div>
+              <FieldLabel>Rejection Reason</FieldLabel>
+              <Textarea
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                rows={3}
+                placeholder="e.g. Missing receipt or outside policy"
+              />
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

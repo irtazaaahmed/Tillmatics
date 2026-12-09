@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { SelectField } from '@/components/ui/select-field';
 import { registerExportProvider } from '@/lib/csv-export';
 import { createPortal } from 'react-dom';
 import {
@@ -482,8 +483,6 @@ function CategoryGridCard({
   onDelete: () => void;
   onToggle: () => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-
   return (
     <div
       {...dragProps}
@@ -499,56 +498,40 @@ function CategoryGridCard({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <p className="truncate text-lg font-bold text-gray-900">{cat.name}</p>
+            <p className="truncate text-base font-bold text-gray-900">{cat.name}</p>
           </div>
           <div className="mt-2 flex items-center gap-1.5 text-sm text-gray-500">
             <span>{count} items</span>
           </div>
         </div>
 
-        {/* Menu */}
-        <div className="relative shrink-0">
+        {/* Direct Edit & Delete Actions */}
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
-            aria-label={`Options for ${cat.name}`}
-            onClick={() => setMenuOpen((v) => !v)}
-            className="rounded-md p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700"
+            aria-label={`Edit ${cat.name}`}
+            title="Edit"
+            onClick={onEdit}
+            className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"
           >
-            <MoreVertical className="h-4 w-4" />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
           </button>
-          {menuOpen && (
-            <>
-              <div
-                className="fixed inset-0 z-10"
-                aria-hidden
-                onClick={() => setMenuOpen(false)}
-              />
-              <div className="absolute right-0 z-20 mt-1 w-40 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onEdit();
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-100"
-                >
-                  <Pencil className="h-4 w-4" />
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onDelete();
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-red-600 transition-colors hover:bg-red-50"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  Delete
-                </button>
-              </div>
-            </>
-          )}
+          <button
+            type="button"
+            aria-label={`Delete ${cat.name}`}
+            title="Delete"
+            onClick={onDelete}
+            className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
+              alt=""
+              aria-hidden="true"
+              className="h-[15px] w-[15px]"
+            />
+          </button>
         </div>
       </div>
 
@@ -583,14 +566,22 @@ function Modal({
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden />
-      <div className="relative z-10 flex max-h-[90vh] w-[880px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
-        <div className="flex shrink-0 items-center justify-between bg-black px-5 py-4">
-          <h3 className="text-sm font-bold text-white">{title}</h3>
+      <div role="dialog" aria-modal="true" className="relative z-10 flex max-h-[90vh] w-[880px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between bg-black px-6 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
+              <TagsIcon className="h-5 w-5 text-white" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-white">{title}</h3>
+              <p className="text-xs text-gray-300">Manage menu category settings</p>
+            </div>
+          </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="rounded-md p-1 text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+            className="rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
           >
             <X className="h-5 w-5" />
           </button>
@@ -847,10 +838,9 @@ function DeleteDialog({
         {hasProducts && (
           <div className="mt-4 flex flex-col gap-3">
             <Field label="Reassign products to">
-              <select
+              <SelectField
                 value={targetId}
                 onChange={(e) => setTargetId(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-black focus:outline-none focus:ring-1 focus:ring-black"
               >
                 {targets.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -858,7 +848,7 @@ function DeleteDialog({
                     {c.isActive ? '' : ' (inactive)'}
                   </option>
                 ))}
-              </select>
+              </SelectField>
             </Field>
           </div>
         )}

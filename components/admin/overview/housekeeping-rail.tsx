@@ -8,10 +8,9 @@
  */
 
 import { useMemo } from 'react';
-import { CardLink, CardFrame, formatKpiMoney, RatioCell, SourceNote, gotoTab } from './shell';
+import { CardLink, CardFrame, formatKpiMoney, gotoTab, OverviewStat } from './shell';
 import { deliveryOverview } from '@/lib/overview-metrics';
-import { businessDateOf, usePosNotifications, type PosOrder } from '@/lib/pos-store';
-import { relativeTime } from '@/lib/pos-analytics';
+import { usePosNotifications, type PosOrder } from '@/lib/pos-store';
 import { resolveKind } from '@/lib/notifications';
 import { getListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { deriveActions, type ActionRow } from '@/lib/action-rollup';
@@ -23,7 +22,6 @@ import { useRecall } from '@/lib/recall-store';
 import { useExpenseClaims } from '@/lib/expense-claim-store';
 import { useReviews } from '@/lib/review-store';
 import { useInventoryItems, useSupplierAlerts } from '@/lib/inventory-store';
-import { effectiveKitchenStatus, KITCHEN_STAGE_MAP } from '@/components/operations/operations-ui';
 
 /** Delivery as the ticket itself records it: counts, fees, and the rider name stamped on it. */
 export function DeliveryPanel({
@@ -39,22 +37,17 @@ export function DeliveryPanel({
   return (
     <CardFrame
       title="Delivery"
-      sub="Delivery tickets from this device's order history"
+      sub="Delivery tickets"
       right={<CardLink tab="delivery">Delivery board</CardLink>}
-      className={`h-[300.7px] ${className}`}
-      bodyClassName="flex h-[calc(100%-53px)] flex-col px-4 py-3"
+      className={`min-h-[352px] ${className}`}
+      bodyClassName="@container flex flex-1 flex-col gap-3 px-4 py-3"
     >
-      <div className="grid grid-cols-2 gap-x-4 gap-y-4">
-        <RatioCell label="Tickets" value={String(d.tickets)} hint="Delivery orders, cancelled excluded" />
-        <RatioCell label="Open" value={String(d.open)} hint="No completion stamp yet" tone={d.open ? 'warn' : 'neutral'} />
-        <RatioCell label="Completed" value={String(d.completed)} hint="Stamped done in the window" />
-        <RatioCell label="Fees" value={formatKpiMoney(d.fees)} hint="Delivery fees on these tickets" />
+      <div className="grid flex-1 auto-rows-fr grid-cols-2 gap-2">
+        <OverviewStat label="Tickets" value={String(d.tickets)} hint="Excludes cancelled" />
+        <OverviewStat label="Open" value={String(d.open)} hint="Awaiting completion" tone={d.open ? 'warn' : 'neutral'} />
+        <OverviewStat label="Completed" value={String(d.completed)} hint="In selected period" />
+        <OverviewStat label="Fees" value={formatKpiMoney(d.fees)} hint="On these tickets" />
       </div>
-      <SourceNote>
-        {d.tickets
-          ? `${d.withRider} of ${d.tickets} name a rider — attribution is only the name stamped on the ticket; the record carries no positions, distances or ETAs.`
-          : 'No delivery tickets in this period.'}
-      </SourceNote>
     </CardFrame>
   );
 }
@@ -118,25 +111,25 @@ export function NeedsYouCard({
 
   return (
     <CardFrame
-      title="Needs You"
-      sub="Top open signals across the module stores"
+      title="Needs attention"
+      sub="Open issues"
       right={<CardLink tab="actions">All actions</CardLink>}
-      className={`h-[300.7px] ${className}`}
-      bodyClassName="min-h-0 flex-1 overflow-y-auto px-0 pb-0"
+      className={`min-h-44 ${className}`}
+      bodyClassName="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto p-3"
     >
       {rows.length ? (
-        <ul>
+        <ul className="space-y-2">
           {rows.map((r) => (
             <li key={r.id}>
               <button
                 type="button"
                 onClick={() => gotoTab(r.tab)}
-                className="flex w-full items-start gap-2.5 border-b border-gray-100 px-4 py-2 text-left last:border-0 hover:bg-gray-50 dark:hover:bg-neutral-800/60"
+                className="flex w-full items-start gap-2.5 rounded-lg border border-border bg-card p-3 text-left text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
                 <span className={`mt-[6px] h-2 w-2 shrink-0 rounded-full ${TONE_DOT[r.tone]}`} />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12px] font-bold text-gray-900 dark:text-white">{r.title}</span>
-                  {r.detail && <span className="mt-0.5 block truncate text-[11px] text-gray-500">{r.detail}</span>}
+                  <span className="block text-[12px] leading-snug font-semibold text-gray-900 dark:text-white">{r.title}</span>
+                  {r.detail && <span className="mt-1 block truncate text-[11px] leading-relaxed text-muted-foreground" title={r.detail}>{r.detail}</span>}
                 </span>
                 <span className="ml-auto flex shrink-0 flex-col items-end gap-0.5">
                   <span className="text-[12px] font-bold tabular-nums text-gray-700 dark:text-gray-200">{r.count}</span>
@@ -147,66 +140,8 @@ export function NeedsYouCard({
           ))}
         </ul>
       ) : (
-        <p className="px-4 py-6 text-center text-[11px] text-gray-400">Nothing needs you right now</p>
+        <p className="px-4 py-6 text-center text-[11px] text-gray-400">No open issues</p>
       )}
-    </CardFrame>
-  );
-}
-
-const BACKLOG_STAGES: Array<'new' | 'kitchen' | 'preparing' | 'ready'> = ['new', 'kitchen', 'preparing', 'ready'];
-
-/** Kitchen backlog in the selected period, straight from each ticket's effective stage. */
-export function KitchenNowCard({
-  orders,
-  inWindow,
-  className = 'col-span-12 md:col-span-6 xl:col-span-4',
-}: {
-  orders: PosOrder[];
-  inWindow: Set<string>;
-  className?: string;
-}) {
-  const { counts, windowed, oldestWaiting } = useMemo(() => {
-    const c: Record<'new' | 'kitchen' | 'preparing' | 'ready', number> = { new: 0, kitchen: 0, preparing: 0, ready: 0 };
-    let total = 0;
-    let oldest: number | null = null;
-    for (const o of orders) {
-      if (o.status === 'CANCELLED' || !inWindow.has(businessDateOf(o.createdAt))) continue;
-      total += 1;
-      const stage = effectiveKitchenStatus(o);
-      if (stage === 'new' || stage === 'kitchen' || stage === 'preparing' || stage === 'ready') {
-        c[stage] += 1;
-        if (oldest === null || o.createdAt < oldest) oldest = o.createdAt;
-      }
-    }
-    return { counts: c, windowed: total, oldestWaiting: oldest };
-  }, [orders, inWindow]);
-
-  return (
-    <CardFrame
-      title="Kitchen Now"
-      sub="Unsettled tickets in the window"
-      right={<CardLink tab="live-orders">Live orders</CardLink>}
-      className={`h-[300.7px] ${className}`}
-      bodyClassName="px-0 pb-0"
-    >
-      <ul>
-        {BACKLOG_STAGES.map((stage) => (
-          <li key={stage} className="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-2">
-            <span className="text-[12px] font-semibold text-gray-700 dark:text-gray-300">{KITCHEN_STAGE_MAP[stage].label}</span>
-            <span className="text-[13px] font-bold tabular-nums text-black dark:text-white">{counts[stage]}</span>
-          </li>
-        ))}
-        <li className="flex items-center justify-between gap-3 px-4 py-2">
-          <span className="text-[12px] font-semibold text-gray-700 dark:text-gray-300">Oldest waiting</span>
-          <span className="text-[12px] tabular-nums text-gray-500">
-            {windowed === 0
-              ? 'No orders in this window'
-              : oldestWaiting !== null
-                ? relativeTime(oldestWaiting)
-                : 'Nothing unsettled'}
-          </span>
-        </li>
-      </ul>
     </CardFrame>
   );
 }

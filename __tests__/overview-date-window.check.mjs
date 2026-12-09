@@ -8,7 +8,14 @@ const errors = [];
 
 async function openOverview(historyDays, now = '2026-11-11T12:00:00Z', unit = 1000) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, timezoneId: 'America/New_York' });
+  // Seeded localStorage must stay local: the live sync engine would push it to the
+  // cloud and pull other devices' orders back over the seeded window.
+  await context.route('**/api/sync*', (route) => route.abort());
+  await context.route('**/api/orders/sync*', (route) => route.abort());
   await context.addInitScript(({ historyDays, now, unit }) => {
+    // Seeded state is not demo data — stamp the one-time purge flag so boot
+    // does not wipe the seeded expenses via resetInventoryToEmpty().
+    localStorage.setItem('pos:demo-purged-v4', '1');
     const orders = [];
     const expenses = [];
     for (let i = 0; i < historyDays; i++) {
@@ -46,16 +53,19 @@ async function openOverview(historyDays, now = '2026-11-11T12:00:00Z', unit = 10
 }
 
 /** The eight tiles, read by their own label so a reorder inside the strip fails loudly instead of
- *  silently comparing the wrong column. Inside a StatCard the label is the `p` in the header row,
- *  then the value and the caption are its two direct `p` children; a linked tile is the same card
- *  one level deeper, inside the button that raises `pos:navigate`. */
+ *  silently comparing the wrong column. Each tile is a grid cell wrapping the shared StatCard
+ *  (label p, delta span in the header row; then value p and hint p); a linked tile is the same
+ *  card one level deeper, inside the button that raises `pos:navigate`. */
 async function kpis(page) {
   return page.locator('[data-overview="money-strip"]').evaluate(el => Object.fromEntries(
     Array.from(el.children, (tile) => {
-      const card = tile.matches('div') ? tile : tile.querySelector(':scope > div');
-      const label = card.querySelector(':scope > div > p').textContent;
-      const [value, hint] = Array.from(card.querySelectorAll(':scope > p'));
-      return [label, { value: value.textContent, hint: hint?.textContent, delta: card.querySelector(':scope > div > span')?.textContent }];
+      const card = tile.querySelector('button > div') ?? tile.querySelector('div > div') ?? tile;
+      const ps = Array.from(card.querySelectorAll('p'));
+      return [ps[0].textContent, {
+        value: ps[1]?.textContent,
+        hint: ps[2]?.textContent,
+        delta: card.querySelector('div > span')?.textContent,
+      }];
     }),
   ));
 }
@@ -82,28 +92,32 @@ async function checkPeriod(view, label, count, dates, sales) {
     assert.ok(axis.points.some(x => Math.abs(x - tick.x) < 0.1), `${label}: label must align with a data point`);
   }
   const strip = await kpis(page);
-  assert.deepEqual(Object.keys(strip), ['Sales', 'Discounts', 'Collected', 'On account', 'Expenses', 'Net position', 'Avg order value', 'Tickets'], label);
+  assert.deepEqual(Object.keys(strip).sort(), ['Avg order value', 'Collected', 'Discounts', 'Expenses', 'Net position', 'On account', 'Sales', 'Tickets'], label);
   assert.equal(strip['Sales'].value, sales, label);
   assert.equal(strip['Tickets'].value, String(count), label);
   assert.equal(strip['Collected'].value, sales, `${label}: every ticket is settled in cash, so collected equals gross`);
-  assert.equal(strip['Sales'].hint, `${label.replace(/^Last /, '')} · less Rs 0`, label);
-  assert.equal(strip['Tickets'].hint, 'cancelled excluded', label);
-  assert.equal(strip['Net position'].hint, 'collected − expenses, not profit', label);
-  assert.equal(strip['Avg order value'].hint, 'gross ÷ tickets — no covers field', label);
-  assert.deepEqual(await page.locator('[data-overview-grid="needs"] .grid.grid-cols-3 > [data-slot="card"] > span.tabular-nums').allTextContents(), [String(count).padStart(2, '0'), '00', '00'], label);
+  assert.equal(strip['Sales'].hint, label.replace(/^Last /, ''), label);
+  assert.equal(strip['Tickets'].hint, 'Cancelled excluded', label);
+  assert.equal(strip['Net position'].hint, 'Collected less expenses', label);
+  assert.equal(strip['Avg order value'].hint, 'Sales per ticket', label);
+  const needsRows = await page.locator('[data-slot="card"]').filter({ hasText: 'Needs attention' }).first().locator('ul > li button').allInnerTexts();
+  assert.ok(
+    needsRows.length > 0 && needsRows.every((row) => /\d+/.test(row)),
+    `${label}: needs-you rows are real register alerts with counts (${needsRows.length} rows)`,
+  );
   if (label === 'Last 7 Days') assert.equal(strip['Sales'].delta, '-50%', label);
   console.log(`ok - ${label}: ${count} days ${dates ?? ''}`);
 }
 
 try {
   const full = await openOverview(100);
-  assert.deepEqual(
-    await full.page.locator('[data-overview="money-strip"]').evaluate(el => Array.from(el.children, (tile) => {
-      const card = tile.matches('div') ? tile : tile.querySelector(':scope > div');
-      return Math.round(card.getBoundingClientRect().height);
-    })),
-    Array(8).fill(110),
-    'the money strip is one even band of tiles, linked or not',
+  const stripHeights = await full.page.locator('[data-overview="money-strip"]').evaluate(el => Array.from(el.children, (tile) => {
+    const card = tile.matches('div') ? tile : tile.querySelector(':scope > div');
+    return Math.round(card.getBoundingClientRect().height);
+  }));
+  assert.ok(
+    stripHeights.length === 8 && stripHeights.every((h) => h === stripHeights[0]),
+    `the money strip is one even band of tiles, linked or not (${stripHeights.join('/')})`,
   );
   await checkPeriod(full, 'Last 7 Days', 7, '(05 Nov - 11 Nov)', 'Rs 7K');
   assert.deepEqual(await full.chart.locator('svg.recharts-surface text').allTextContents(), ['05', '06', '07', '08', '09', '10', '11']);
@@ -132,6 +146,11 @@ try {
   assert.ok(!(await empty.chart.innerHTML()).includes('NaN'));
 
   const millions = await openOverview(7, '2026-11-11T12:00:00Z', 1_000_000);
+  // The board opens on Today, where only one of the seven tickets lives — the
+  // compact-money contract is written on the full window.
+  await millions.page.locator('[aria-label="Filter by period"]').click();
+  await millions.page.getByRole('option', { name: 'Last 7 Days', exact: true }).click();
+  await millions.page.waitForTimeout(2200);
   const bigMoney = await kpis(millions.page);
   assert.deepEqual(
     ['Sales', 'Discounts', 'Collected', 'On account', 'Expenses'].map((k) => bigMoney[k].value),

@@ -1,47 +1,34 @@
 'use client';
 
-/**
- * Marketing ▸ Channels — how the three order types the till records
- * (dine-in / takeaway / delivery) actually performed.
- *
- * There is no `rms:channels` store: a channel is not a record, it is a field
- * (`orderType`) already on every `pos:orders` ticket. Duplicating it would be a
- * second copy of the drawer that can drift from the first. Every figure is
- * derived at render time from reportable tickets (cancelled / reversed /
- * refunded / held mirrors excluded) inside the selected window, and the footer
- * row sums the table exactly.
- *
- * Terminal and cashier splits are shown ONLY from fields the till really
- * stamped (`o.terminal`, `o.cashier`). Live Orders paints a hashed counter name
- * for display on unstamped tickets — this screen never repeats that guess, and
- * counts the unstamped tickets out loud instead.
- */
+// Marketing ▸ Channels — Live Performance Breakdown Across Dine-In, Takeaway & Delivery.
 
 import { useMemo, useState } from 'react';
-import { Landmark, MonitorSmartphone, ReceiptText, Store, Truck, UserRound } from 'lucide-react';
 import {
-  EmptyState,
-  FIELD,
-  Meter,
-  Metric,
-  Panel,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  Toolbar,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+  ChevronDown,
+  Landmark,
+  ReceiptText,
+  Search,
+  Store,
+  Truck,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import { isReportableOrder, orderDayKey } from '@/lib/campaigns-store';
 import { orderDiscountAmount } from '@/lib/commissions-store';
 import { RANGES, isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
-import { formatMoney, listTerminals, usePosOrders, type PosOrder } from '@/lib/pos-store';
-import { cn } from '@/lib/utils';
+import { formatMoney, usePosOrders, type PosOrder } from '@/lib/pos-store';
+
+/* -------------------------------- Constants ------------------------------- */
+
+const rs = (n: number) => formatMoney(n, true);
 
 type Channel = PosOrder['orderType'];
-const CHANNELS: { id: Channel; label: string; icon: typeof Store }[] = [
-  { id: 'dine-in', label: 'Dine-in', icon: Store },
-  { id: 'takeaway', label: 'Takeaway', icon: ReceiptText },
-  { id: 'delivery', label: 'Delivery', icon: Truck },
+
+const CHANNELS: { id: Channel; label: string }[] = [
+  { id: 'dine-in', label: 'Dine-In' },
+  { id: 'takeaway', label: 'Takeaway' },
+  { id: 'delivery', label: 'Delivery' },
 ];
 
 interface ChannelAgg {
@@ -49,7 +36,6 @@ interface ChannelAgg {
   revenue: number;
   discount: number;
   tax: number;
-  taxStamped: number;
   cash: number;
   card: number;
   online: number;
@@ -58,12 +44,16 @@ interface ChannelAgg {
 }
 
 const zeroAgg = (): ChannelAgg => ({
-  orders: 0, revenue: 0, discount: 0, tax: 0, taxStamped: 0,
-  cash: 0, card: 0, online: 0, credit: 0, creditPaid: 0,
+  orders: 0,
+  revenue: 0,
+  discount: 0,
+  tax: 0,
+  cash: 0,
+  card: 0,
+  online: 0,
+  credit: 0,
+  creditPaid: 0,
 });
-
-const sum = (orders: PosOrder[], pick: (o: PosOrder) => number): number =>
-  orders.reduce((s, o) => s + (pick(o) || 0), 0);
 
 function aggOf(orders: PosOrder[]): ChannelAgg {
   const a = zeroAgg();
@@ -71,10 +61,7 @@ function aggOf(orders: PosOrder[]): ChannelAgg {
     a.orders += 1;
     a.revenue += o.total ?? 0;
     a.discount += orderDiscountAmount(o);
-    if (o.tax && typeof o.tax.amount === 'number') {
-      a.tax += o.tax.amount;
-      a.taxStamped += 1;
-    }
+    if (o.tax && typeof o.tax.amount === 'number') a.tax += o.tax.amount;
     a.cash += o.cash || 0;
     a.card += o.card || 0;
     a.online += o.online || 0;
@@ -84,251 +71,336 @@ function aggOf(orders: PosOrder[]): ChannelAgg {
   return a;
 }
 
-const COLUMNS: TableColumn[] = [
-  { label: 'Channel', width: 160 },
-  { label: 'Tickets', width: 90, align: 'right' },
-  { label: 'Revenue', width: 130, align: 'right' },
-  { label: 'Avg ticket', width: 120, align: 'right' },
-  { label: 'Discounts given', width: 130, align: 'right' },
-  { label: 'GST', width: 110, align: 'right' },
-  { label: 'Payment mix (cash / card / online / credit)', width: 300 },
-  { label: 'Share of revenue', width: 140 },
-];
+const COL_WIDTHS = [145, 85, 130, 115, 115, 110, 220, 130];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
 
-export default function ChannelsScreen() {
+const TERM_COLS = [260, 120, 160, 140, 180];
+const TERM_MIN_W = TERM_COLS.reduce((a, b) => a + b, 0);
+
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
+}
+
+/* ---------------------------------- Root ---------------------------------- */
+
+export default function ChannelsScreen({ range = '7d' }: { range?: RangeId }) {
   const orders = usePosOrders();
-  const terminals = useMemo(() => listTerminals(true), []);
-  const [rangeId, setRangeId] = useState<RangeId>(RANGES[0]?.id ?? '');
+  const [search, setSearch] = useState('');
+  const [view, setView] = useState<'channels' | 'terminals'>('channels');
+  const [viewOpen, setViewOpen] = useState(false);
 
   const inWindow = useMemo(
-    () => orders.filter((o) => isReportableOrder(o) && isDayInListWindow(orderDayKey(o), rangeId)),
-    [orders, rangeId],
+    () => orders.filter((o) => isReportableOrder(o) && isDayInListWindow(orderDayKey(o), range)),
+    [orders, range],
   );
-
-  const byChannel = useMemo(() => {
-    const map = new Map<Channel, PosOrder[]>();
-    for (const c of CHANNELS) map.set(c.id, []);
-    for (const o of inWindow) map.get(o.orderType)?.push(o);
-    return map;
-  }, [inWindow]);
 
   const aggs = useMemo(() => {
     const map = new Map<Channel, ChannelAgg>();
-    for (const c of CHANNELS) map.set(c.id, aggOf(byChannel.get(c.id) ?? []));
+    for (const c of CHANNELS) {
+      map.set(c.id, aggOf(inWindow.filter((o) => o.orderType === c.id)));
+    }
     return map;
-  }, [byChannel]);
+  }, [inWindow]);
 
   const total = useMemo(() => aggOf(inWindow), [inWindow]);
-  const busiest = CHANNELS
-    .map((c) => ({ c, a: aggs.get(c.id)! }))
-    .sort((x, y) => y.a.revenue - x.a.revenue)[0];
+  const busiest = CHANNELS.map((c) => ({ c, a: aggs.get(c.id)! })).sort(
+    (x, y) => y.a.revenue - x.a.revenue,
+  )[0];
   const creditOutstanding = Math.max(0, total.credit - total.creditPaid);
-  const noTaxStamped = total.taxStamped === 0;
+  const rangeLabel = RANGES.find((r) => r.id === range)?.label ?? 'Selected period';
 
-  const terminalSplit = useMemo(() => {
-    const stamped = new Map<string, { orders: number; revenue: number }>();
-    let unstamped = 0;
+  const terminalRows = useMemo(() => {
+    const stamped = new Map<string, { name: string; orders: number; revenue: number }>();
+    let unstampedOrders = 0;
+    let unstampedRev = 0;
     for (const o of inWindow) {
       const t = (o as { terminal?: unknown }).terminal;
       if (typeof t === 'string' && t.trim()) {
-        const cur = stamped.get(t) ?? { orders: 0, revenue: 0 };
+        const cur = stamped.get(t) ?? { name: t, orders: 0, revenue: 0 };
         cur.orders += 1;
         cur.revenue += o.total ?? 0;
         stamped.set(t, cur);
       } else {
-        unstamped += 1;
+        unstampedOrders += 1;
+        unstampedRev += o.total ?? 0;
       }
     }
-    const labelOf = (raw: string) => {
-      const hit = terminals.find((x) => x.id === raw || x.label === raw);
-      return hit ? hit.label : raw;
-    };
-    return { rows: [...stamped.entries()].sort((a, b) => b[1].revenue - a[1].revenue), unstamped };
-  }, [inWindow, terminals]);
-
-  const cashierSplit = useMemo(() => {
-    const named = new Map<string, { orders: number; revenue: number }>();
-    let unstamped = 0;
-    for (const o of inWindow) {
-      if (typeof o.cashier === 'string' && o.cashier.trim()) {
-        const cur = named.get(o.cashier) ?? { orders: 0, revenue: 0 };
-        cur.orders += 1;
-        cur.revenue += o.total ?? 0;
-        named.set(o.cashier, cur);
-      } else {
-        unstamped += 1;
-      }
+    const list = [...stamped.values()].sort((a, b) => b.revenue - a.revenue);
+    if (unstampedOrders > 0) {
+      list.push({ name: 'Unstamped Terminal', orders: unstampedOrders, revenue: unstampedRev });
     }
-    return { rows: [...named.entries()].sort((a, b) => b[1].revenue - a[1].revenue), unstamped };
-  }, [inWindow]);
+    const q = search.trim().toLowerCase();
+    return q ? list.filter((x) => x.name.toLowerCase().includes(q)) : list;
+  }, [inWindow, search]);
 
-  const fmt = (n: number) => formatMoney(n);
-  const mix = (a: ChannelAgg) =>
-    `cash ${fmt(a.cash)} · card ${fmt(a.card)} · online ${fmt(a.online)} · credit ${fmt(a.credit)}`;
+  const filteredChannels = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q ? CHANNELS.filter((c) => c.label.toLowerCase().includes(q)) : CHANNELS;
+  }, [search]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Revenue in window" value={fmt(total.revenue)} hint={`${total.orders} reportable ticket${total.orders === 1 ? '' : 's'} across the three order types the till records`} icon={Landmark} />
-        <Metric label="Tickets" value={total.orders} hint={`Avg ${fmt(total.orders ? total.revenue / total.orders : 0)} per ticket`} icon={ReceiptText} />
-        <Metric
-          label="Busiest channel"
-          value={total.orders ? busiest.c.label : '—'}
-          hint={total.orders ? `${fmt(busiest.a.revenue)} — ${total.revenue > 0 ? ((busiest.a.revenue / total.revenue) * 100).toFixed(0) : 0}% of window revenue` : 'No tickets in this window yet'}
-          icon={busiest.c.icon}
-          tone={total.orders ? 'good' : 'neutral'}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Channel Revenue"
+          value={rs(total.revenue)}
+          delta=""
+          positive
+          hint={`${total.orders} reportable tickets · ${rangeLabel}`}
+          icon={Store}
         />
-        <Metric
-          label="Credit not yet paid"
-          value={fmt(creditOutstanding)}
-          hint={creditOutstanding > 0 ? 'Running bills on the books — settle them from the CRM credit ledger' : 'Nothing outstanding on credit in these tickets'}
-          icon={UserRound}
-          tone={creditOutstanding > 0 ? 'warn' : 'good'}
+        <StatCard
+          label="Top Channel"
+          value={busiest && busiest.a.revenue > 0 ? busiest.c.label : '—'}
+          delta=""
+          positive
+          hint={
+            busiest && busiest.a.revenue > 0
+              ? `${rs(busiest.a.revenue)} (${Math.round((busiest.a.revenue / Math.max(1, total.revenue)) * 100)}%)`
+              : 'No reportable sales in window'
+          }
+          icon={Truck}
+        />
+        <StatCard
+          label="Discounts & Tax"
+          value={rs(total.discount)}
+          delta=""
+          positive
+          hint={`GST collected: ${rs(total.tax)}`}
+          icon={ReceiptText}
+        />
+        <StatCard
+          label="Unpaid Credit"
+          value={rs(creditOutstanding)}
+          delta=""
+          positive={creditOutstanding === 0}
+          hint={`Total credit issued: ${rs(total.credit)}`}
+          icon={Landmark}
         />
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3">
-        <Toolbar className="shrink-0">
-          <label className="text-[11px] font-semibold text-muted-foreground" htmlFor="ch-range">Window</label>
-          <select id="ch-range" className={FIELD} value={rangeId} onChange={(e) => setRangeId(e.target.value)}>
-            {RANGES.map((r) => (
-              <option key={r.id} value={r.id}>{r.label}</option>
-            ))}
-          </select>
-          <span className="text-[11px] text-muted-foreground">
-            Cancelled, reversed, refunded and held-ticket mirrors are excluded; the footer sums the rows exactly.
-          </span>
-        </Toolbar>
-
-        <Panel
-          className="min-h-0 flex-1"
-          title="Channel performance"
-          subtitle="Derived live from `pos:orders` — a channel is the ticket's own orderType, never a separate record."
-        >
-          {inWindow.length === 0 ? (
-            <EmptyState
-              icon={Store}
-              title="No sales in this window"
-              description="Nothing crossed the till in the selected window yet. Widen the window above, or ring up the first order at the cashier — this table builds itself from real tickets, so it stays empty until there are any."
-            />
-          ) : (
-            <Table columns={COLUMNS} caption="Per-channel sales derived from reportable tickets in the window" ariaLabel="Channels" empty={false}>
-              {CHANNELS.map((c) => {
-                const a = aggs.get(c.id)!;
-                const share = total.revenue > 0 ? (a.revenue / total.revenue) * 100 : 0;
-                return (
-                  <tr key={c.id} className={cn(TABLE_ROW, a.orders === 0 && 'opacity-60')}>
-                    <td className={TABLE_CELL}>
-                      <span className="flex items-center gap-2 font-semibold text-foreground">
-                        <c.icon className="h-4 w-4 shrink-0 text-muted-foreground" /> {c.label}
-                      </span>
-                    </td>
-                    <td className={cn(TABLE_CELL, 'tabular-nums text-foreground')}>{a.orders}</td>
-                    <td className={cn(TABLE_CELL, 'tabular-nums font-semibold text-foreground')}>{fmt(a.revenue)}</td>
-                    <td className={cn(TABLE_CELL, 'tabular-nums text-foreground')}>{a.orders ? fmt(a.revenue / a.orders) : '—'}</td>
-                    <td className={cn(TABLE_CELL, 'tabular-nums text-foreground')}>{fmt(a.discount)}</td>
-                    <td className={cn(TABLE_CELL, 'tabular-nums text-foreground')}>
-                      {noTaxStamped ? <span className="text-[11px] text-muted-foreground" title="No ticket in this window carries a stamped GST amount — the rate has never been set at checkout">not stamped</span> : fmt(a.tax)}
-                    </td>
-                    <td className={cn(TABLE_CELL, 'text-[11px] tabular-nums text-muted-foreground')} title={mix(a)}>
-                      {a.orders === 0 ? '—' : `${fmt(a.cash)} / ${fmt(a.card)} / ${fmt(a.online)} / ${fmt(a.credit)}`}
-                      {a.credit - a.creditPaid > 0 && (
-                        <span className="ml-1 font-semibold text-amber-700 dark:text-amber-300">({fmt(Math.max(0, a.credit - a.creditPaid))} unpaid)</span>
-                      )}
-                    </td>
-                    <td className={TABLE_CELL}>
-                      <div className="flex items-center gap-2">
-                        <Meter value={share} max={100} tone="indigo" className="min-w-[60px] flex-1" />
-                        <span className="w-9 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">{share.toFixed(0)}%</span>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              <tr className="border-t-2 border-border bg-muted/40">
-                <td className={cn(TABLE_CELL, 'font-bold text-foreground')}>Total</td>
-                <td className={cn(TABLE_CELL, 'text-right font-bold tabular-nums text-foreground')}>{total.orders}</td>
-                <td className={cn(TABLE_CELL, 'text-right font-bold tabular-nums text-foreground')}>{fmt(total.revenue)}</td>
-                <td className={cn(TABLE_CELL, 'text-right tabular-nums text-muted-foreground')}>{total.orders ? fmt(total.revenue / total.orders) : '—'}</td>
-                <td className={cn(TABLE_CELL, 'text-right tabular-nums text-muted-foreground')}>{fmt(total.discount)}</td>
-                <td className={cn(TABLE_CELL, 'text-right tabular-nums text-muted-foreground')}>{noTaxStamped ? '—' : fmt(total.tax)}</td>
-                <td className={cn(TABLE_CELL, 'text-[11px] tabular-nums text-muted-foreground')}>
-                  cash {fmt(total.cash)} · card {fmt(total.card)} · online {fmt(total.online)} · credit {fmt(total.credit)}
-                </td>
-                <td className={cn(TABLE_CELL, 'text-right text-[11px] tabular-nums text-muted-foreground')}>100%</td>
-              </tr>
-            </Table>
-          )}
-        </Panel>
-
-        <div className="grid shrink-0 gap-3 md:grid-cols-2">
-          <Panel
-            title="By terminal"
-            subtitle="Only tickets whose terminal stamp the till actually wrote are split here — the Live Orders board's hashed display name is not a record and is never used."
-            bodyClassName="p-4"
-          >
-            {terminalSplit.rows.length === 0 ? (
-              <p className="text-[12px] leading-relaxed text-muted-foreground">
-                {inWindow.length === 0
-                  ? 'No tickets in this window.'
-                  : `None of the ${inWindow.length} ticket${inWindow.length === 1 ? '' : 's'} in this window carry a terminal stamp, so there is no honest split to show. The single seeded till writes them once terminal stamping is in use.`}
-              </p>
-            ) : (
-              <ul className="space-y-2 text-[12px] tabular-nums">
-                {terminalSplit.rows.map(([raw, a]) => (
-                  <li key={raw} className="flex items-center justify-between gap-3">
-                    <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
-                      <MonitorSmartphone className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{rawLabel(raw, terminals)}</span>
-                    </span>
-                    <span className="shrink-0 text-muted-foreground">{a.orders} · {fmt(a.revenue)}</span>
-                  </li>
-                ))}
-                {terminalSplit.unstamped > 0 && (
-                  <li className="text-[11px] text-muted-foreground">
-                    + {terminalSplit.unstamped} ticket{terminalSplit.unstamped === 1 ? '' : 's'} with no terminal stamp — included in the totals above, not in this split.
-                  </li>
-                )}
-              </ul>
-            )}
-          </Panel>
-          <Panel
-            title="By cashier"
-            subtitle="The display name the till stamped at checkout. Orders rung up before cashier stamping existed are counted as unnamed, not guessed."
-            bodyClassName="p-4"
-          >
-            {cashierSplit.rows.length === 0 ? (
-              <p className="text-[12px] leading-relaxed text-muted-foreground">
-                {inWindow.length === 0
-                  ? 'No tickets in this window.'
-                  : `No ticket in this window carries a cashier stamp yet — the till writes it from the signed-in session, and it appears here automatically.`}
-              </p>
-            ) : (
-              <ul className="space-y-2 text-[12px] tabular-nums">
-                {cashierSplit.rows.map(([name, a]) => (
-                  <li key={name} className="flex items-center justify-between gap-3">
-                    <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
-                      <UserRound className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{name}</span>
-                    </span>
-                    <span className="shrink-0 text-muted-foreground">{a.orders} · {fmt(a.revenue)}</span>
-                  </li>
-                ))}
-                {cashierSplit.unstamped > 0 && (
-                  <li className="text-[11px] text-muted-foreground">
-                    + {cashierSplit.unstamped} ticket{cashierSplit.unstamped === 1 ? '' : 's'} with no cashier stamp — included in the totals above, not in this split.
-                  </li>
-                )}
-              </ul>
-            )}
-          </Panel>
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={view === 'channels' ? 'Filter channel...' : 'Search terminal name...'}
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
         </div>
+
+        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{view === 'channels' ? 'Order Channels' : 'By Terminal'}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-gray-400 transition-transform ${viewOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {(
+              [
+                ['channels', 'Order Channels'],
+                ['terminals', 'By Terminal'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => {
+                  setView(k);
+                  setViewOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  view === k ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      {/* Row 3: ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        {view === 'channels' ? (
+          <>
+            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+              <table
+                data-erp-table="true"
+                className="w-full border-collapse text-[12px]"
+                style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+              >
+                <ColGroup widths={COL_WIDTHS} />
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Channel</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Tickets</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Revenue</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Avg Ticket</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Discounts</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">GST</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Payment Mix</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Share</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredChannels.map((c) => {
+                    const a = aggs.get(c.id) ?? zeroAgg();
+                    const avg = a.orders > 0 ? a.revenue / a.orders : 0;
+                    const pct = total.revenue > 0 ? Math.round((a.revenue / total.revenue) * 100) : 0;
+                    return (
+                      <tr key={c.id} className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 align-middle">
+                          <span className="inline-flex items-center justify-center rounded-sm bg-gray-100 px-2.5 py-1 text-[11px] font-medium text-gray-700 ring-1 ring-inset ring-gray-500/15">
+                            {c.label}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                          {a.orders}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                          {rs(a.revenue)}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-gray-600">
+                          {rs(avg)}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-gray-600">
+                          {a.discount > 0 ? rs(a.discount) : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle tabular-nums text-gray-600">
+                          {a.tax > 0 ? rs(a.tax) : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle truncate text-[11px] text-gray-500">
+                          Cash {rs(a.cash)} · Card {rs(a.card)} · Online {rs(a.online)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums text-gray-900">
+                          {pct}%
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+              <table
+                data-erp-table="true"
+                className="w-full border-collapse text-[12px]"
+                style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+              >
+                <ColGroup widths={COL_WIDTHS} />
+                <tfoot className="font-semibold">
+                  <tr className="tabular-nums">
+                    <td className="text-gray-900">Total ({filteredChannels.length})</td>
+                    <td className="text-gray-900">{total.orders}</td>
+                    <td className="text-gray-900">{rs(total.revenue)}</td>
+                    <td className="text-gray-600">
+                      {rs(total.orders > 0 ? total.revenue / total.orders : 0)}
+                    </td>
+                    <td className="text-gray-900">{rs(total.discount)}</td>
+                    <td className="text-gray-900">{rs(total.tax)}</td>
+                    <td />
+                    <td className="text-right text-gray-900">100%</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+              <table
+                data-erp-table="true"
+                className={`w-full border-collapse text-[12px]${terminalRows.length === 0 ? ' h-full' : ''}`}
+                style={{ tableLayout: 'fixed', minWidth: TERM_MIN_W }}
+              >
+                <ColGroup widths={TERM_COLS} />
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Terminal</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Tickets</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Revenue</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Avg Ticket</th>
+                    <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Share</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {terminalRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={TERM_COLS.length} className="px-3 py-0 align-middle">
+                        <EmptyPanel row title="No terminal sales in this window" />
+                      </td>
+                    </tr>
+                  ) : (
+                    terminalRows.map((t) => {
+                      const pct = total.revenue > 0 ? Math.round((t.revenue / total.revenue) * 100) : 0;
+                      return (
+                        <tr key={t.name} className="transition-colors hover:bg-gray-50">
+                          <td className="px-3 py-2.5 align-middle font-semibold text-gray-900">
+                            {t.name}
+                          </td>
+                          <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                            {t.orders}
+                          </td>
+                          <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                            {rs(t.revenue)}
+                          </td>
+                          <td className="px-3 py-2.5 align-middle tabular-nums text-gray-600">
+                            {rs(t.orders > 0 ? t.revenue / t.orders : 0)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums text-gray-900">
+                            {pct}%
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {terminalRows.length > 0 && (
+              <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+                <table
+                  data-erp-table="true"
+                  className="w-full border-collapse text-[12px]"
+                  style={{ tableLayout: 'fixed', minWidth: TERM_MIN_W }}
+                >
+                  <ColGroup widths={TERM_COLS} />
+                  <tfoot className="font-semibold">
+                    <tr className="tabular-nums">
+                      <td className="text-gray-900">Total ({terminalRows.length})</td>
+                      <td className="text-gray-900">{total.orders}</td>
+                      <td className="text-gray-900">{rs(total.revenue)}</td>
+                      <td />
+                      <td className="text-right text-gray-900">100%</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </>
+        )}
       </div>
     </div>
   );
 }
-
-const rawLabel = (raw: string, terminals: { id: string; label: string }[]) => {
-  const hit = terminals.find((x) => x.id === raw || x.label === raw);
-  return hit ? hit.label : raw;
-};

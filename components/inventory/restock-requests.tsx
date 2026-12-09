@@ -135,7 +135,7 @@ export default function RestockRequests() {
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       {/* SUMMARY */}
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Requests" value={String(summary.total)} delta="" positive hint="all time" />
         <StatCard label="Open" value={String(summary.open)} delta="" positive={summary.open === 0} hint="requested / approved" />
         <StatCard label="Ordered" value={String(summary.ordered)} delta="" positive hint="awaiting delivery" />
@@ -178,99 +178,92 @@ export default function RestockRequests() {
       </div>
 
       {/* TABLE */}
-      {filtered.length === 0 ? (
-        <Card className="p-0">
-          <EmptyPanel
-            icon={ClipboardCheck}
-            title={requests.length === 0 ? 'No restock requests yet' : 'No requests match your filters'}
-            hint={
-              requests.length === 0
-                ? 'Raise a request from Low Stock or with New Request to start the procurement chain.'
-                : 'Try clearing or widening the filters above.'
-            }
-          />
-          {requests.length === 0 && (
-            <div className="flex flex-wrap items-center justify-center gap-2 px-4 pb-6">
-              <TabLink onClick={() => goToInventoryTab('lowstock')}>
-                Go to Low Stock
-                <ArrowRight className="h-3.5 w-3.5" />
-              </TabLink>
-            </div>
-          )}
-        </Card>
-      ) : (
-        <Card className="overflow-hidden">
-          <div className="inv-no-scrollbar overflow-x-auto">
-            <table className="w-full table-fixed border-collapse text-left" style={{ minWidth: RESTOCK_TABLE_MIN_WIDTH }}>
-              <RestockColGroup />
-              <thead>
-                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[13px] text-white/90 shadow-sm">
-                  <th className="text-[11px] px-3 py-3 font-normal">Request</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Item</th>
-                  <th className="text-[11px] px-3 py-3 text-right font-normal">Qty</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Reason</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Supplier</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Status</th>
-                  <th className="text-[11px] px-3 py-3 font-normal">Created</th>
-                  <th className="text-[11px] px-3 py-3 text-right font-normal">Actions</th>
+      <Card className="overflow-hidden">
+        <div className="inv-no-scrollbar overflow-x-auto">
+          <table data-erp-table="true" className="w-full table-fixed border-collapse text-left" style={{ minWidth: RESTOCK_TABLE_MIN_WIDTH }}>
+            <RestockColGroup />
+            <thead>
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[13px] text-white/90 shadow-sm">
+                <th className="text-[11px] px-3 py-3 font-normal">Request</th>
+                <th className="text-[11px] px-3 py-3 font-normal">Item</th>
+                <th className="text-[11px] px-3 py-3 text-right font-normal">Qty</th>
+                <th className="text-[11px] px-3 py-3 font-normal">Reason</th>
+                <th className="text-[11px] px-3 py-3 font-normal">Supplier</th>
+                <th className="text-[11px] px-3 py-3 font-normal">Status</th>
+                <th className="text-[11px] px-3 py-3 font-normal">Created</th>
+                <th className="text-[11px] px-3 py-3 text-right font-normal">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={RESTOCK_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title={requests.length === 0 ? 'No restock requests yet' : 'No requests match your filters'} />
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {filtered.map((r) => (
-                  <tr key={r.id} className="text-[13px] text-gray-700 transition-colors hover:bg-gray-50">
-                    <td className="text-[13px] font-normal truncate px-3 py-2.5 text-gray-900" title={r.requestNumber}>{r.requestNumber}</td>
-                    <td className="text-[13px] font-normal truncate px-3 py-2.5" title={r.itemName}>{r.itemName}</td>
-                    <td className="text-[13px] font-normal whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
-                      {r.qtyRequested} {r.unit}
-                    </td>
-                    <td className="text-[13px] font-normal px-3 py-2.5">
-                      <Badge className={REASON_BADGE[r.reason]}>{r.reason}</Badge>
-                    </td>
-                    <td className="text-[13px] font-normal truncate px-3 py-2.5 text-gray-500" title={supplierName(r.supplierId)}>{supplierName(r.supplierId)}</td>
-                    <td className="text-[13px] font-normal px-3 py-2.5">
-                      <Badge className={RESTOCK_BADGE[r.status]}>{r.status}</Badge>
-                    </td>
-                    <td className="text-[13px] font-normal whitespace-nowrap px-3 py-2.5 text-gray-500">{fmtDate(r.createdAt)}</td>
-                    <td className="text-[13px] font-normal px-3 py-2.5">
-                      <div className="flex items-center justify-end gap-1">
-                        {r.status === 'Requested' && (
-                          <button
-                            onClick={() => onApprove(r)}
-                            title="Approve"
-                            className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2 py-1 text-[13px] font-normal text-gray-600 transition-colors hover:bg-gray-50 hover:text-gray-900"
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            Approve
-                          </button>
-                        )}
-                        {(r.status === 'Requested' || r.status === 'Approved') && (
-                          <button
-                            onClick={() => onConvert(r)}
-                            title="Convert to purchase order"
-                            className="inline-flex items-center gap-1 rounded-md bg-gray-900 px-2 py-1 text-[13px] font-normal text-white transition-colors hover:bg-black"
-                          >
-                            <ArrowRight className="h-3.5 w-3.5" />
-                            To PO
-                          </button>
-                        )}
-                        {r.status !== 'Cancelled' && r.status !== 'Received' && (
-                          <button
-                            onClick={() => onCancel(r)}
-                            title="Cancel request"
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600"
-                          >
-                            <Ban className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              )}
+              {filtered.map((r) => (
+                <tr key={r.id} className="text-[13px] text-gray-700 transition-colors hover:bg-gray-50">
+                  <td className="text-[13px] font-normal truncate px-3 py-2.5 text-gray-900" title={r.requestNumber}>{r.requestNumber}</td>
+                  <td className="text-[13px] font-normal truncate px-3 py-2.5" title={r.itemName}>{r.itemName}</td>
+                  <td className="text-[13px] font-normal whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                    {r.qtyRequested} {r.unit}
+                  </td>
+                  <td className="text-[13px] font-normal px-3 py-2.5">
+                    <Badge className={REASON_BADGE[r.reason]}>{r.reason}</Badge>
+                  </td>
+                  <td className="text-[13px] font-normal truncate px-3 py-2.5 text-gray-500" title={supplierName(r.supplierId)}>{supplierName(r.supplierId)}</td>
+                  <td className="text-[13px] font-normal px-3 py-2.5">
+                    <Badge className={RESTOCK_BADGE[r.status]}>{r.status}</Badge>
+                  </td>
+                  <td className="text-[13px] font-normal whitespace-nowrap px-3 py-2.5 text-gray-500">{fmtDate(r.createdAt)}</td>
+                  <td className="text-[13px] font-normal px-3 py-2.5">
+                    <div className="flex items-center justify-end gap-1">
+                      {r.status === 'Requested' && (
+                        <button
+                          onClick={() => onApprove(r)}
+                          title="Approve"
+                          className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2 py-1 text-[13px] font-normal text-gray-600 transition-colors hover:bg-gray-50 hover:text-gray-900"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          Approve
+                        </button>
+                      )}
+                      {(r.status === 'Requested' || r.status === 'Approved') && (
+                        <button
+                          onClick={() => onConvert(r)}
+                          title="Convert to purchase order"
+                          className="inline-flex items-center gap-1 rounded-md bg-gray-900 px-2 py-1 text-[13px] font-normal text-white transition-colors hover:bg-black"
+                        >
+                          <ArrowRight className="h-3.5 w-3.5" />
+                          To PO
+                        </button>
+                      )}
+                      {r.status !== 'Cancelled' && r.status !== 'Received' && (
+                        <button
+                          onClick={() => onCancel(r)}
+                          title="Cancel request"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                        >
+                          <Ban className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {requests.length === 0 && (
+          <div className="flex flex-wrap items-center justify-center gap-2 px-4 pb-6">
+            <TabLink onClick={() => goToInventoryTab('lowstock')}>
+              Go to Low Stock
+              <ArrowRight className="h-3.5 w-3.5" />
+            </TabLink>
           </div>
-        </Card>
-      )}
+        )}
+      </Card>
 
       <NewRequestModal open={create} onClose={() => setCreate(false)} />
     </div>

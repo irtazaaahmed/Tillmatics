@@ -1,30 +1,12 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline, Circle, useMap } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { Crosshair, Plus, Minus } from 'lucide-react';
+import { Crosshair, Plus, Minus, MapPin } from 'lucide-react';
 import type { DeliveryOrder, RiderLocation, Staff } from './rms-types';
 import { ROLES, ORDER_STATUS_HEX } from './rms-types';
-
-const RESTAURANT = { lat: 40.7128, lng: -74.006, name: 'BistroOS Main Kitchen', address: '100 Wall St, New York, NY' };
-
-function restaurantIcon() {
-  return L.divIcon({
-    className: '',
-    html: `<div style="position:relative;width:40px;height:40px;">
-      <span style="position:absolute;inset:0;border-radius:9999px;border:2px solid #9ca3af;opacity:0.35;animation:rmsPulse 2s ease-out infinite;"></span>
-      <span style="position:absolute;inset:0;border-radius:9999px;border:2px solid #9ca3af;opacity:0.35;animation:rmsPulse 2s ease-out infinite 1s;"></span>
-      <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:9999px;background:#111827;box-shadow:0 1px 2px 0 rgb(0 0 0 / 0.15);">
-        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 2-2.3 2.3a3 3 0 0 0 0 4.2l1.8 1.8a3 3 0 0 0 4.2 0L22 8"/><path d="M15 15 3.3 3.3a4.2 4.2 0 0 0 0 6l7.3 7.3c.7.7 2 .7 2.8 0L15 15Zm0 0 7 7"/><path d="m2.1 21.8 6.4-6.3"/><path d="m19 5-7 7"/></svg>
-      </div>
-    </div>`,
-    iconSize: [40, 40],
-    iconAnchor: [20, 20],
-    popupAnchor: [0, -20],
-  });
-}
 
 function orderIcon(status: DeliveryOrder['status']) {
   const hex = ORDER_STATUS_HEX[status];
@@ -87,7 +69,6 @@ interface LiveMapProps {
   riderLocations: RiderLocation[];
   showRiders: boolean;
   showOrders: boolean;
-  showZone: boolean;
   focusRiderId: number | null;
   onViewOrder: (orderId: number) => void;
   onViewRider: (riderId: number) => void;
@@ -99,7 +80,6 @@ export default function LiveMap({
   riderLocations,
   showRiders,
   showOrders,
-  showZone,
   focusRiderId,
   onViewOrder,
   onViewRider,
@@ -119,6 +99,28 @@ export default function LiveMap({
     return m;
   }, [riderLocations]);
 
+  const plottedOrders = useMemo(
+    () => (showOrders ? orders.filter((o) => o.status !== 'Cancelled') : []),
+    [orders, showOrders],
+  );
+
+  const plottedRiders = useMemo(
+    () => (showRiders ? riderLocations.filter((l) => riderById.has(l.riderId)) : []),
+    [riderLocations, riderById, showRiders],
+  );
+
+  const center = useMemo<[number, number] | null>(() => {
+    const pts: [number, number][] = [
+      ...plottedOrders.map((o) => [o.deliveryLat, o.deliveryLng] as [number, number]),
+      ...plottedRiders.map((l) => [l.lat, l.lng] as [number, number]),
+    ];
+    if (!pts.length) return null;
+    return [
+      pts.reduce((sum, p) => sum + p[0], 0) / pts.length,
+      pts.reduce((sum, p) => sum + p[1], 0) / pts.length,
+    ];
+  }, [plottedOrders, plottedRiders]);
+
   useEffect(() => {
     if (!map || focusRiderId == null) return;
     if (focusHandled.current === focusRiderId) return;
@@ -129,12 +131,27 @@ export default function LiveMap({
     }
   }, [map, focusRiderId, locById]);
 
-  const recenter = () => map?.flyTo([RESTAURANT.lat, RESTAURANT.lng], 14, { duration: 0.8 });
+  const recenter = () => {
+    if (map && center) map.flyTo(center, 14, { duration: 0.8 });
+  };
+
+  if (!center) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-gray-200 bg-white p-6 text-center">
+        <MapPin className="h-6 w-6 text-gray-300" />
+        <p className="text-sm font-semibold text-gray-700">Nothing to plot yet</p>
+        <p className="max-w-sm text-xs text-gray-500">
+          This map shows delivery addresses and rider positions from your own orders. Add an order with a delivery
+          address, or switch a layer back on, and the pins appear here.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="relative h-full w-full overflow-hidden rounded-2xl border border-gray-100 bg-white">
       <MapContainer
-        center={[RESTAURANT.lat, RESTAURANT.lng]}
+        center={center}
         zoom={14}
         zoomControl={false}
         attributionControl={false}
@@ -144,50 +161,30 @@ export default function LiveMap({
         <MapController onReady={setMap} />
         <TileLayer url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png" />
 
-        {showZone && (
-          <Circle
-            center={[RESTAURANT.lat, RESTAURANT.lng]}
-            radius={3000}
-            pathOptions={{ color: '#67e8f9', weight: 1, dashArray: '6 6', fillColor: '#22d3ee', fillOpacity: 0.05 }}
-          />
-        )}
-
-        <Marker position={[RESTAURANT.lat, RESTAURANT.lng]} icon={restaurantIcon()}>
-          <Popup>
-            <div className="font-sans">
-              <p className="text-sm font-bold text-gray-900">{RESTAURANT.name}</p>
-              <p className="text-xs text-gray-500">{RESTAURANT.address}</p>
-              <p className="mt-1 text-[10px] font-semibold uppercase tracking-widest text-gray-400">Base Operations</p>
-            </div>
-          </Popup>
-        </Marker>
-
         {showOrders &&
-          orders
-            .filter((o) => o.status !== 'Cancelled')
-            .map((o) => (
-              <Marker key={`o-${o.id}`} position={[o.deliveryLat, o.deliveryLng]} icon={orderIcon(o.status)}>
-                <Popup>
-                  <div className="font-sans">
-                    <p className="text-sm font-bold text-gray-900">{o.orderNumber}</p>
-                    <p className="text-xs text-gray-600">{o.customerName}</p>
-                    <p className="text-xs text-gray-500">{o.customerAddress}</p>
-                    <p className="mt-1 text-xs text-gray-600">
-                      ${o.total.toFixed(2)} • {o.status} • {o.estimatedTime} min
-                    </p>
-                    <button
-                      onClick={() => onViewOrder(o.id)}
-                      className="mt-2 rounded-lg bg-gray-900 px-3 py-1 text-xs font-semibold text-white"
-                    >
-                      View Order
-                    </button>
-                  </div>
-                </Popup>
-              </Marker>
-            ))}
+          plottedOrders.map((o) => (
+            <Marker key={`o-${o.id}`} position={[o.deliveryLat, o.deliveryLng]} icon={orderIcon(o.status)}>
+              <Popup>
+                <div className="font-sans">
+                  <p className="text-sm font-bold text-gray-900">{o.orderNumber}</p>
+                  <p className="text-xs text-gray-600">{o.customerName}</p>
+                  <p className="text-xs text-gray-500">{o.customerAddress}</p>
+                  <p className="mt-1 text-xs text-gray-600">
+                    ${o.total.toFixed(2)} • {o.status} • {o.estimatedTime} min
+                  </p>
+                  <button
+                    onClick={() => onViewOrder(o.id)}
+                    className="mt-2 rounded-lg bg-gray-900 px-3 py-1 text-xs font-semibold text-white"
+                  >
+                    View Order
+                  </button>
+                </div>
+              </Popup>
+            </Marker>
+          ))}
 
         {showRiders &&
-          riderLocations.map((loc) => {
+          plottedRiders.map((loc) => {
             const rider = riderById.get(loc.riderId);
             if (!rider) return null;
             const order = rider.currentOrderId ? orders.find((o) => o.id === rider.currentOrderId) : null;
@@ -258,7 +255,6 @@ export default function LiveMap({
       <div className="absolute bottom-3 left-3 z-[1000] rounded-xl border border-gray-100 bg-white/95 p-3 shadow-sm backdrop-blur">
         <p className="mb-2 text-[10px] font-bold uppercase tracking-widest text-gray-400">Legend</p>
         <ul className="flex flex-col gap-1.5 text-[11px] text-gray-600">
-          <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-full bg-gray-900" /> Restaurant</li>
           <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-full border-2 border-cyan-600 bg-white" /> Rider</li>
           <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-full border-2 border-white bg-gray-400 shadow-sm" /> Pending Order</li>
           <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-full border-2 border-white shadow-sm" style={{ background: ROLES.Delivery.hex }} /> Active Delivery</li>

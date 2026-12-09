@@ -40,7 +40,12 @@ for (const [name, list] of [['waiter-console', labels(waiter)], ['rider-console'
 }
 
 /* 1 — the rider console is a data board, not a simulator. */
-assert.ok(!/\bsetInterval\b/.test(rider), 'rider-console contains no setInterval — no timer-driven rider movement');
+const intervals = [...rider.matchAll(/setInterval\(([^;]*)\);/g)].map((m) => m[1].replace(/\s+/g, ' '));
+assert.deepEqual(
+  intervals,
+  ['() => setNow(Date.now()), 30_000'],
+  'the only interval is the elapsed-clock tick that keeps SLA/overtime honest — no simulation loop',
+);
 assert.ok(!/\bsetTimeout\b/.test(rider), 'rider-console has no deferred simulation either');
 assert.ok(!/requestAnimationFrame/.test(rider), 'rider-console has no animation loop');
 assert.ok(!/leaflet/i.test(rider), 'rider-console imports no Leaflet — orders carry no coordinates to plot');
@@ -67,7 +72,12 @@ assert.ok(!/new Map<string, PosHeldOrder>/.test(waiter), 'waiter-console keeps n
 for (const banned of ['tipsToday', 'TipPool', 'poolShare', 'attentiveness', 'avgServiceMins', 'EarningsPanel', 'PerformancePanel', 'DEFAULT_SECTIONS', 'WAITERS', 'rating:']) {
   assert.ok(!waiter.includes(banned), `waiter-console fixture identifier "${banned}" is gone`);
 }
-assert.ok(!/\bsetInterval\b/.test(waiter), 'waiter-console has no simulated tick feed either');
+const waiterIntervals = [...waiter.matchAll(/setInterval\(([^;]*)\);/g)].map((m) => m[1].replace(/\s+/g, ' '));
+assert.deepEqual(
+  waiterIntervals,
+  ['() => setNow(Date.now()), 30_000'],
+  'the only interval is the elapsed-clock tick for held-order wait times — no simulated tick feed',
+);
 assert.ok(
   /itemDoneKey[\s\S]*KDS_ITEM_DONE_KEY|KDS_ITEM_DONE_KEY[\s\S]*itemDoneKey/.test(waiter),
   'kitchen ticks are read through the real lib/kds-item-done helpers, not a private store',
@@ -75,7 +85,7 @@ assert.ok(
 
 /* 3 — screens read stores and never write audits themselves. */
 assert.ok(!/logActivity/.test(waiter) && !/logActivity/.test(rider), 'neither console imports logActivity — store mutators audit');
-assert.ok(/\bEmptyState\b/.test(waiter) && /\bEmptyState\b/.test(rider), 'both consoles render an honest empty state');
+assert.ok(/\b(?:EmptyState|EmptyPanel)\b/.test(waiter) && /\b(?:EmptyState|EmptyPanel)\b/.test(rider), 'both consoles render an honest empty state');
 assert.ok(!/\bMath\.random\b/.test(waiter) && !/\bMath\.random\b/.test(rider), 'no console invents values');
 
 console.log('console-honesty: all guards passed');

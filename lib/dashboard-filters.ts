@@ -18,12 +18,6 @@ export const RANGES: { id: RangeId; label: string }[] = DATE_FILTERS.map((o) => 
   label: o.label,
 }));
 
-// Range multiplier used by the dashboards for period scaling, relative to the
-// 7-day base dataset (a single day = 1/7, a locked bucket = its span / 7).
-export const RANGE_FACTOR: Record<RangeId, number> = Object.fromEntries(
-  DATE_FILTERS.map((o) => [o.id, o.days / 7]),
-);
-
 // The raw filter options, exposed so consumers can resolve a range's day
 // window (start/end offsets) for filtering real, timestamped order data.
 export const RANGE_OPTIONS = DATE_FILTERS;

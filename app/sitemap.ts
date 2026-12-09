@@ -24,40 +24,10 @@ export default function sitemap(): MetadataRoute.Sitemap {
       priority: 0.9,
     },
     {
-      url: `${baseUrl}/suppliers`,
-      lastModified: currentDate,
-      changeFrequency: 'daily',
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/supplier-ledger`,
-      lastModified: currentDate,
-      changeFrequency: 'daily',
-      priority: 0.8,
-    },
-    {
       url: `${baseUrl}/operations`,
       lastModified: currentDate,
       changeFrequency: 'always',
       priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/procurement-status`,
-      lastModified: currentDate,
-      changeFrequency: 'daily',
-      priority: 0.7,
-    },
-    {
-      url: `${baseUrl}/restock-status`,
-      lastModified: currentDate,
-      changeFrequency: 'daily',
-      priority: 0.7,
-    },
-    {
-      url: `${baseUrl}/inventory-model`,
-      lastModified: currentDate,
-      changeFrequency: 'weekly',
-      priority: 0.6,
     },
   ];
 }

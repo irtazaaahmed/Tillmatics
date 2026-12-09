@@ -156,9 +156,9 @@ const c4 = fileClaim({ staffId: 's-cashier', amount: 100, description: 'Courier 
 assert.equal(approveClaim(c4.id, 's-manager').ok, true);
 assert.equal(settleClaim(c4.id, 's-cashier').ok, false, 'the claimant cannot pay themselves out either');
 assert.equal(getActivity()[0].severity, 'critical', 'self-settlement is also a critical refusal');
-const c5 = fileClaim({ staffId: 's-chef', amount: 750, description: 'Supplies run to the cash-and-carry', category: 'supplies', incurredDate: todayISO() }).claim;
+const c5 = fileClaim({ staffId: 's-manager', amount: 750, description: 'Supplies run to the cash-and-carry', category: 'supplies', incurredDate: todayISO() }).claim;
 assert.equal(approveClaim(c5.id, 's-admin').ok, true);
-const c6 = fileClaim({ staffId: 's-rider', amount: 200, description: 'Fuel for the emergency delivery', category: 'transport', incurredDate: todayISO(), receiptRef: 'fuel-9.jpg' }).claim;
+const c6 = fileClaim({ staffId: 's-manager', amount: 200, description: 'Fuel for the emergency delivery', category: 'transport', incurredDate: todayISO(), receiptRef: 'fuel-9.jpg' }).claim;
 assert.equal(c6.status, 'submitted');
 
 const R = rows();
@@ -172,7 +172,7 @@ assert.equal(paidThisMonthPaisa(R), 50050, 'only the settled claim counts as pai
 assert.equal(noReceiptCount(R), R.filter((c) => c.receiptRef === null).length, 'the no-receipt count is a fact about the rows');
 assert.equal(noReceiptCount(R), 2, 'c2 and c5 came in without a receipt');
 const bal = balancesByClaimant(R);
-assert.deepEqual(bal, { 's-cashier': 10000, 's-chef': 75000 }, 'per-claimant balance is what each is owed, unpaid only');
+assert.deepEqual(bal, { 's-cashier': 10000, 's-manager': 75000 }, 'per-claimant balance is what each is owed, unpaid only');
 assert.equal(Object.values(bal).reduce((a, b) => a + b, 0), outstandingApprovedPaisa(R), 'per-claimant balances sum to the register total');
 
 // Settle c4: money moves by exactly the claim, once, and every total follows.

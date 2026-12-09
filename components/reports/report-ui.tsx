@@ -4,8 +4,6 @@ import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
 import { getCurrency, getOldestOrderAge } from '@/lib/pos-store';
 import { CHECKPOINTS, generateDateFilters } from '@/lib/date-filters';
 
-export { CHECKPOINTS, generateDateFilters };
-
 /* ------------------------------- Helpers ------------------------------- */
 
 export const currency = (n: number) => {
@@ -27,7 +25,7 @@ export type PeriodOption = {
   id: PeriodId;
   label: string;
   type: PeriodType;
-  /** Number of distinct days this option covers (used to scale mock data). */
+  /** Number of distinct days this option covers. */
   days: number;
   /** How many days ago the option's range starts (inclusive). */
   startOffset: number;
@@ -42,12 +40,20 @@ export type PeriodOption = {
  * order rather than a hardcoded install date, so the list grows and locks as the
  * real data ages. The rule itself lives in lib/date-filters.ts.
  */
-export const PERIODS: PeriodOption[] = generateDateFilters(CHECKPOINTS, getOldestOrderAge());
+const PERIOD_CACHE = new Map<number, PeriodOption[]>();
 
-/** Scale factor relative to the 7-day base dataset used across the reports. */
-export const PERIOD_FACTOR: Record<PeriodId, number> = Object.fromEntries(
-  PERIODS.map((p) => [p.id, p.days / 7]),
-);
+/** The ladder for a dataset this many days old, memoized per age. */
+export function periodsFor(systemAgeDays: number): PeriodOption[] {
+  const age = Math.max(1, Math.floor(systemAgeDays));
+  let list = PERIOD_CACHE.get(age);
+  if (!list) {
+    list = generateDateFilters(CHECKPOINTS, age);
+    PERIOD_CACHE.set(age, list);
+  }
+  return list;
+}
+
+export const PERIODS: PeriodOption[] = periodsFor(getOldestOrderAge());
 
 /* ----------------------------- Report shell ---------------------------- */
 
@@ -55,16 +61,21 @@ export function ReportControls({
   description,
   period,
   onPeriodChange,
+  periods = PERIODS,
 }: {
   description: string;
   period: PeriodId;
   onPeriodChange: (id: PeriodId) => void;
+  /** A page can hand in a different ladder instead of the live one. */
+  periods?: PeriodOption[];
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <p className="max-w-2xl text-sm text-gray-600">{description}</p>
+      <div className="flex max-w-2xl flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="text-sm text-gray-600">{description}</p>
+      </div>
       <div className="flex items-center gap-1 rounded-xl border border-gray-300 bg-white p-1 shadow-sm">
-        {PERIODS.map((p) => {
+        {periods.map((p) => {
           const active = period === p.id;
           return (
             <button
@@ -94,16 +105,18 @@ export function StatCard({
   hint,
   compact = false,
   hintClassName,
+  valueClassName = 'text-gray-900',
   className = '',
 }: {
   label: string;
-  value: string;
+  value: React.ReactNode;
   delta: string;
   positive: boolean;
-  hint: string;
+  hint?: React.ReactNode;
   compact?: boolean;
   /** A page that packs its cards tighter can shrink the caption without moving the others. */
   hintClassName?: string;
+  valueClassName?: string;
   /** A strip that fixes its own band height can pin the card without a wrapper element. */
   className?: string;
   icon?: React.ComponentType<{ className?: string }>;
@@ -112,7 +125,7 @@ export function StatCard({
    *  With no baseline `pctChange` returns '' and the tile claims no direction at all. */
   const down = delta.trim().startsWith('-');
   return (
-    <div className={`flex flex-col rounded-xl border border-gray-200 bg-white shadow-sm ${compact ? 'p-3' : 'p-5'} ${className}`}>
+    <div className={`flex min-w-0 flex-col rounded-[4px] border border-gray-200 bg-white shadow-sm ${compact ? 'p-3' : 'p-5'} ${className}`}>
       <div className="flex items-center justify-between">
         <p className="text-xs font-bold text-gray-900">{label}</p>
         {delta.trim() ? (
@@ -130,8 +143,10 @@ export function StatCard({
           </span>
         ) : null}
       </div>
-      <p className={`${compact ? 'mt-1.5 text-[15px]' : 'mt-3 text-xl'} font-bold text-gray-900`}>{value}</p>
-      <p className={`${hintClassName ?? (compact ? 'mt-1 text-[11px]' : 'mt-2 text-xs')} text-gray-500`}>{hint}</p>
+      <p className={`${compact ? 'mt-1.5 text-[15px]' : 'mt-3 text-xl tabular-nums'} font-bold ${valueClassName}`}>{value}</p>
+      {hint ? (
+        <p title={typeof hint === 'string' ? hint : undefined} className={`${hintClassName ?? (compact ? 'mt-1 text-[10px]' : 'mt-1.5 text-[10.5px]')} truncate leading-snug text-gray-500`}>{hint}</p>
+      ) : null}
     </div>
   );
 }
@@ -160,10 +175,14 @@ export function Panel({
       } ${className}`}
     >
       {!hideHeader && (
-        <div className="mb-4 flex items-start justify-between gap-2">
+        <div
+          className={`mb-4 flex items-start justify-between gap-2 ${
+            bare ? 'border-b border-gray-200 pb-3' : '-mx-5 border-b border-gray-200 px-5 pb-3'
+          }`}
+        >
           <div>
-            <h3 className={`text-sm font-bold ${bare ? 'text-black' : 'text-gray-900'}`}>{title}</h3>
-            {subtitle && <p className="text-xs text-gray-500">{subtitle}</p>}
+            <h3 className={`text-sm font-semibold ${bare ? 'text-black' : 'text-gray-900'}`}>{title}</h3>
+            {subtitle && <p className="text-[11px] text-gray-500">{subtitle}</p>}
           </div>
           {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
         </div>

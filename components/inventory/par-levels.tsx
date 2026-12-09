@@ -1,31 +1,34 @@
 'use client';
 
-// Inventory ▸ Par Levels — the reorder policy for every stock item.
+// Inventory ▸ Par Levels — rebuilt cleanly from scratch.
 //
-// Two numbers decide the whole purchasing cycle: the par level (what the shelf is
-// topped up TO) and the reorder level (the trigger that says draw it back down).
-// Both used to be write-once at item create, so they silently froze at whatever
-// the item was opened with. This screen is the door: read the policy, set it with
-// a reason, and raise the restock request the shortfall implies.
-//
-// `available` — not raw on-hand — drives every band here, because held and
-// quarantined units are exactly the ones the kitchen cannot serve.
+// Manages the two reorder thresholds for every stock item:
+//   - Par Level: the target shelf level to top up to
+//   - Reorder Level: the trigger that flags the item for reordering
+// Available stock (excluding held/quarantined units) drives every status band.
 
-import { Fragment, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Boxes, ClipboardList, PackagePlus, Pencil, Scale } from 'lucide-react';
-import { StatCard } from '@/components/reports/report-ui';
-import { FilterSelect, SearchInput } from '@/components/operations/operations-ui';
-import { LiveEmptyState } from '@/components/operations/live-orders';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  ActionCell,
-  ActionHeaderLabel,
-  ActionIconBtn,
-  Badge,
+  AlertTriangle,
+  Boxes,
+  ChevronDown,
+  ClipboardList,
+  Coins,
+  PackagePlus,
+  Search,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import {
+  Button,
+  EmptyPanel,
   FieldLabel,
   Input,
+  Modal,
+  money,
+  useToast,
 } from '@/components/inventory/inventory-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { registerExportProvider } from '@/lib/csv-export';
-import { formatMoney } from '@/lib/pos-store';
 import { PAR_BANDS, parBand, suggestedToPar, type ParBand } from '@/lib/par-levels';
 import {
   createRestockRequest,
@@ -34,7 +37,9 @@ import {
   type InventoryItem,
 } from '@/lib/inventory-store';
 
-const BAND_BADGE: Record<ParBand, string> = {
+/* --------------------------------- Helpers -------------------------------- */
+
+const BAND_TONE: Record<ParBand, string> = {
   'Below reorder': 'bg-red-100 text-red-700',
   'Below par': 'bg-amber-100 text-amber-700',
   'At par': 'bg-emerald-100 text-emerald-700',
@@ -42,7 +47,7 @@ const BAND_BADGE: Record<ParBand, string> = {
   'No par set': 'bg-gray-100 text-gray-600',
 };
 
-/** Worst-first ordering, so the row that needs a PO sits at the top. */
+/** Worst-first ordering so items needing a PO sit at the top. */
 const BAND_RANK: Record<ParBand, number> = {
   'Below reorder': 0,
   'Below par': 1,
@@ -51,40 +56,46 @@ const BAND_RANK: Record<ParBand, number> = {
   'Over par': 4,
 };
 
-/** Column widths: each is the widest line its cell can hold. */
-const COL_W = [236, 104, 104, 128, 104, 128, 132, 56];
-const TABLE_MIN_W = COL_W.reduce((a, b) => a + b, 0);
+const PAR_COL_WIDTHS = [240, 108, 96, 118, 100, 145, 122, 76];
+const PAR_TABLE_MIN_W = PAR_COL_WIDTHS.reduce((a, b) => a + b, 0);
 
-/** Rule 13 keeps `available` derived; a legacy item without it is read at face value. */
+function ParColGroup() {
+  return (
+    <colgroup>
+      {PAR_COL_WIDTHS.map((w, i) => (
+        <col key={i} style={{ width: w }} />
+      ))}
+    </colgroup>
+  );
+}
+
 const availableOf = (item: InventoryItem) => item.available ?? item.currentStock;
 
-interface Draft {
-  parLevel: string;
-  reorderPoint: string;
-  reason: string;
-}
+/* ---------------------------------- Root ---------------------------------- */
 
 export default function ParLevels() {
   const items = useInventoryItems();
+  const { push } = useToast();
 
-  const [query, setQuery] = useState('');
-  const [category, setCategory] = useState('');
-  const [band, setBand] = useState('');
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [categoryOpen, setCategoryOpen] = useState(false);
+  const [bandFilter, setBandFilter] = useState('all');
+  const [bandOpen, setBandOpen] = useState(false);
+  const [openItemId, setOpenItemId] = useState<number | null>(null);
 
   const rows = useMemo(
     () =>
       items
         .map((item) => {
           const available = availableOf(item);
+          const suggested = suggestedToPar(available, item.parLevel);
           return {
             item,
             available,
             band: parBand(available, item.parLevel, item.reorderPoint),
-            suggested: suggestedToPar(available, item.parLevel),
-            topUpValue: suggestedToPar(available, item.parLevel) * item.unitCost,
+            suggested,
+            topUpValue: +(suggested * item.unitCost).toFixed(2),
           };
         })
         .sort(
@@ -96,38 +107,41 @@ export default function ParLevels() {
     [items],
   );
 
-  const listed = useMemo(() => {
-    const q = query.trim().toLowerCase();
+  const categoryOptions = useMemo(() => {
+    const present = new Set(rows.map((r) => r.item.category).filter(Boolean));
+    return [...present].sort((a, b) => a.localeCompare(b));
+  }, [rows]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return rows.filter((r) => {
-      if (category && r.item.category !== category) return false;
-      if (band && r.band !== band) return false;
+      if (categoryFilter !== 'all' && r.item.category !== categoryFilter) return false;
+      if (bandFilter !== 'all' && r.band !== bandFilter) return false;
       if (!q) return true;
-      return [r.item.name, r.item.sku, r.item.location].some((v) =>
+      return [r.item.name, r.item.sku, r.item.category, r.item.location].some((v) =>
         (v || '').toLowerCase().includes(q),
       );
     });
-  }, [rows, query, category, band]);
+  }, [rows, search, categoryFilter, bandFilter]);
 
-  const categoryOptions = useMemo(() => {
-    const present = new Set(rows.map((r) => r.item.category));
-    return [...present].sort().map((c) => ({ value: c, label: c }));
-  }, [rows]);
-
-  const totals = useMemo(() => {
+  const stats = useMemo(() => {
     let belowReorder = 0;
     let belowPar = 0;
     let noPar = 0;
     let topUpValue = 0;
-    for (const r of rows) {
+    for (const r of filtered) {
       if (r.band === 'Below reorder') belowReorder += 1;
       else if (r.band === 'Below par') belowPar += 1;
       else if (r.band === 'No par set') noPar += 1;
       topUpValue += r.topUpValue;
     }
-    return { belowReorder, belowPar, noPar, topUpValue };
-  }, [rows]);
-
-  const isFiltered = query.trim() !== '' || category !== '' || band !== '';
+    return {
+      belowReorder,
+      belowPar,
+      noPar,
+      topUpValue: +topUpValue.toFixed(2),
+    };
+  }, [filtered]);
 
   useEffect(
     () =>
@@ -138,16 +152,16 @@ export default function ParLevels() {
           'SKU',
           'Category',
           'Unit',
-          'On hand',
+          'On Hand',
           'Available',
-          'Reorder level',
-          'Par level',
-          'Suggested to par',
+          'Reorder Level',
+          'Par Level',
+          'Suggested to Par',
           'Band',
-          'Top-up value at cost',
+          'Top-Up Value',
           'Location',
         ],
-        rows: listed.map((r) => [
+        rows: filtered.map((r) => [
           r.item.name,
           r.item.sku,
           r.item.category,
@@ -158,283 +172,252 @@ export default function ParLevels() {
           r.item.parLevel,
           r.suggested,
           r.band,
-          +r.topUpValue.toFixed(2),
+          r.topUpValue,
           r.item.location ?? '',
         ]),
       })),
-    [listed],
+    [filtered],
   );
 
-  const startEdit = (item: InventoryItem) => {
-    setEditingId(item.id);
-    setStatus(null);
-    setDraft({ parLevel: String(item.parLevel), reorderPoint: String(item.reorderPoint), reason: '' });
-  };
-
-  const cancelEdit = () => {
-    setEditingId(null);
-    setDraft(null);
-    setStatus(null);
-  };
-
-  const saveEdit = (item: InventoryItem) => {
-    if (!draft) return;
-    const res = updateItemParLevels({
-      itemId: item.id,
-      parLevel: Number(draft.parLevel),
-      reorderPoint: Number(draft.reorderPoint),
-      reason: draft.reason,
-    });
-    if (!res.ok) {
-      setStatus({ ok: false, text: res.reason ?? 'Could not save these levels.' });
-      return;
-    }
-    setStatus({ ok: true, text: `${item.name} — levels saved and written to the audit trail.` });
-    setEditingId(null);
-    setDraft(null);
-  };
-
-  const raiseRestock = (item: InventoryItem, qty: number) => {
-    const req = createRestockRequest({
-      itemId: item.id,
-      qtyRequested: Math.max(1, qty),
-      reason: 'Low Stock',
-      sourceKey: `parlevel:item:${item.id}`,
-    });
-    setStatus({ ok: true, text: `${req.requestNumber} raised for ${item.name} (${qty} ${item.unit}).` });
-  };
-
-  const kpis = [
-    {
-      label: 'Items tracked',
-      value: String(rows.length),
-      delta: '',
-      positive: true,
-      hint: `${totals.noPar} with no par level set`,
-      icon: Boxes,
-    },
-    {
-      label: 'Below reorder',
-      value: String(totals.belowReorder),
-      delta: '',
-      positive: totals.belowReorder === 0,
-      hint: 'at or under the trigger — reorder now',
-      icon: AlertTriangle,
-    },
-    {
-      label: 'Below par',
-      value: String(totals.belowPar),
-      delta: '',
-      positive: totals.belowPar === 0,
-      hint: 'above the trigger, under the target',
-      icon: ClipboardList,
-    },
-    {
-      label: 'To top up',
-      value: formatMoney(totals.topUpValue),
-      delta: '',
-      positive: true,
-      hint: 'shortfall × landed unit cost',
-      icon: Scale,
-    },
-  ];
+  const openRow = rows.find((r) => r.item.id === openItemId) ?? null;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-5">
-      <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
-        {kpis.map((c) => (
-          <StatCard key={c.label} {...c} />
-        ))}
+      {/* KPI Summary */}
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard
+          label="Items Tracked"
+          value={String(filtered.length)}
+          delta=""
+          positive
+          hint={`${stats.noPar} with no par set`}
+          icon={Boxes}
+        />
+        <StatCard
+          label="Below Reorder"
+          value={String(stats.belowReorder)}
+          delta=""
+          positive={stats.belowReorder === 0}
+          hint="At or under trigger — reorder now"
+          icon={AlertTriangle}
+        />
+        <StatCard
+          label="Below Par"
+          value={String(stats.belowPar)}
+          delta=""
+          positive={stats.belowPar === 0}
+          hint="Above trigger, under target"
+          icon={ClipboardList}
+        />
+        <StatCard
+          label="Top-Up Value"
+          value={money(stats.topUpValue)}
+          delta=""
+          positive
+          hint="Shortfall × landed unit cost"
+          icon={Coins}
+        />
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
-        <SearchInput
-          value={query}
-          onChange={setQuery}
-          placeholder="Search item, SKU or location…"
-          className="min-w-[200px] flex-1"
-          inputClassName="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
-        />
-        <FilterSelect
-          label="Category"
-          hideLabel
-          value={category}
-          onChange={setCategory}
-          selectClassName="w-48 shrink-0"
-          options={[{ value: '', label: 'All categories' }, ...categoryOptions]}
-        />
-        <FilterSelect
-          label="Band"
-          hideLabel
-          value={band}
-          onChange={setBand}
-          selectClassName="w-48 shrink-0"
-          options={[{ value: '', label: 'Any band' }, ...PAR_BANDS.map((b) => ({ value: b, label: b }))]}
-        />
+      {/* Search & Filters */}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search item, SKU, category or location..."
+            aria-label="Search par levels"
+            className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-[13px] text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+
+        {/* Category filter */}
+        <Popover open={categoryOpen} onOpenChange={setCategoryOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Filter by category"
+              className="relative w-auto min-w-[10.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+            >
+              {categoryFilter === 'all' ? 'All Categories' : categoryFilter}
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            className="inv-no-scrollbar z-[120] max-h-64 w-auto min-w-[var(--radix-popover-trigger-width)] overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            align="start"
+            side="bottom"
+            sideOffset={4}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setCategoryFilter('all');
+                setCategoryOpen(false);
+              }}
+              className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                categoryFilter === 'all' ? 'font-semibold text-gray-900' : 'text-gray-700'
+              }`}
+            >
+              All Categories
+            </button>
+            {categoryOptions.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => {
+                  setCategoryFilter(c);
+                  setCategoryOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  categoryFilter === c ? 'font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {c}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        {/* Band filter */}
+        <Popover open={bandOpen} onOpenChange={setBandOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Filter by band"
+              className="relative w-auto min-w-[9.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
+            >
+              {bandFilter === 'all' ? 'Any Band' : bandFilter}
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            align="end"
+            side="bottom"
+            sideOffset={4}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setBandFilter('all');
+                setBandOpen(false);
+              }}
+              className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                bandFilter === 'all' ? 'font-semibold text-gray-900' : 'text-gray-700'
+              }`}
+            >
+              Any Band
+            </button>
+            {PAR_BANDS.map((b) => (
+              <button
+                key={b}
+                type="button"
+                onClick={() => {
+                  setBandFilter(b);
+                  setBandOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  bandFilter === b ? 'font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {b}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
       </div>
 
-      {status && (
-        <p
-          role="status"
-          className={`shrink-0 text-[12px] ${status.ok ? 'text-emerald-700' : 'text-red-600'}`}
-        >
-          {status.text}
-        </p>
-      )}
-
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+      {/* Par Levels Table */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
         <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
           <table
-            className={`w-full border-collapse text-[12px]${listed.length === 0 ? ' h-full' : ''}`}
-            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: PAR_TABLE_MIN_W }}
           >
-            <colgroup>
-              {COL_W.map((w, i) => (
-                <col key={i} style={{ width: `${w}px` }} />
-              ))}
-            </colgroup>
+            <ParColGroup />
             <thead className="sticky top-0 z-10">
-              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-center text-white/90 shadow-sm">
-                <th className="whitespace-nowrap px-3 py-3 text-left text-[12px] font-normal">Item</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">On hand</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Available</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Reorder level</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Par level</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Suggested</th>
-                <th className="whitespace-nowrap px-3 py-3 text-[12px] font-normal">Band</th>
-                <th className="whitespace-nowrap px-3 py-3 text-right text-[12px] font-normal">
-                  <ActionHeaderLabel className="text-white/90" />
-                </th>
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Item</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">On Hand</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Available</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Reorder Level</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Par Level</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Suggested Top-Up</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Band</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {listed.length === 0 ? (
+              {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={COL_W.length} className="align-middle">
-                    <LiveEmptyState
-                      filtered={isFiltered}
-                      title="No items to set levels for"
-                      filteredTitle="No items match your filters"
-                      body={
-                        <>
-                          Every stock item in the catalog is listed here with its two thresholds.
-                          <br />
-                          Clear the filters, or add items under Catalog ▸ Items.
-                        </>
-                      }
-                    />
+                  <td colSpan={PAR_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No items match your filters" />
                   </td>
                 </tr>
               ) : (
-                listed.map((r) => {
+                filtered.map((r) => {
                   const { item } = r;
-                  const isEditing = editingId === item.id;
                   return (
-                    <Fragment key={item.id}>
-                      <tr className={`group text-center transition-colors ${isEditing ? 'bg-gray-50' : 'hover:bg-gray-50'}`}>
-                        <td className="px-3 py-1.5 text-left align-middle">
-                          <p className="truncate text-[12px] font-normal text-gray-900" title={item.name}>
-                            {item.name}
-                          </p>
-                          <p className="truncate text-[11px] leading-tight text-gray-400">
-                            {item.sku} · {item.category}
-                          </p>
-                        </td>
-                        <td className="px-3 py-1.5 align-middle tabular-nums text-gray-900">
-                          {item.currentStock}
-                          <span className="ml-1 text-[11px] text-gray-400">{item.unit}</span>
-                        </td>
-                        <td className="px-3 py-1.5 align-middle tabular-nums text-gray-900">
-                          {r.available}
-                        </td>
-                        <td className="px-3 py-1.5 align-middle tabular-nums text-gray-700">
-                          {item.reorderPoint}
-                        </td>
-                        <td className="px-3 py-1.5 align-middle tabular-nums text-gray-700">
-                          {item.parLevel}
-                        </td>
-                        <td className="px-3 py-1.5 align-middle tabular-nums">
-                          {r.suggested > 0 ? (
-                            <span className="text-gray-900">
+                    <tr key={item.id} className="text-center transition-colors hover:bg-gray-50">
+                      <td className="px-3 py-2 text-left align-middle">
+                        <p className="truncate font-semibold text-gray-900" title={item.name}>
+                          {item.name}
+                        </p>
+                        <p className="truncate text-[11px] leading-tight text-gray-400">
+                          {item.sku} · {item.category}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2 align-middle tabular-nums whitespace-nowrap text-gray-900">
+                        {item.currentStock}
+                        <span className="ml-1 text-[11px] text-gray-400">{item.unit}</span>
+                      </td>
+                      <td className="px-3 py-2 align-middle tabular-nums text-gray-900">
+                        {r.available}
+                      </td>
+                      <td className="px-3 py-2 align-middle tabular-nums text-gray-700">
+                        {item.reorderPoint}
+                      </td>
+                      <td className="px-3 py-2 align-middle tabular-nums font-medium text-gray-900">
+                        {item.parLevel}
+                      </td>
+                      <td className="px-3 py-2 align-middle tabular-nums">
+                        {r.suggested > 0 ? (
+                          <div>
+                            <p className="font-medium text-gray-900">
                               +{r.suggested}
-                              <span className="ml-1 text-[11px] text-gray-400">
-                                {formatMoney(r.topUpValue)}
-                              </span>
-                            </span>
-                          ) : (
-                            <span className="text-gray-400">—</span>
-                          )}
-                        </td>
-                        <td className="px-3 py-1.5 align-middle">
-                          <Badge className={BAND_BADGE[r.band]}>{r.band}</Badge>
-                        </td>
-                        <td className="px-1 py-1.5 align-middle">
-                          <ActionCell>
-                            {r.suggested > 0 && (
-                              <ActionIconBtn
-                                label={`Raise a restock request for ${r.suggested} ${item.unit} of ${item.name}`}
-                                tone="success"
-                                onClick={() => raiseRestock(item, r.suggested)}
-                              >
-                                <PackagePlus />
-                              </ActionIconBtn>
-                            )}
-                            <ActionIconBtn
-                              label={`Set par and reorder levels for ${item.name}`}
-                              onClick={() => (isEditing ? cancelEdit() : startEdit(item))}
-                            >
-                              <Pencil />
-                            </ActionIconBtn>
-                          </ActionCell>
-                        </td>
-                      </tr>
-                      {isEditing && draft && (
-                        <tr className="bg-gray-50">
-                          <td colSpan={COL_W.length} className="px-4 py-3 text-left align-top">
-                            <div className="flex flex-wrap items-end gap-3">
-                              <div className="flex flex-col gap-1">
-                                <FieldLabel>Par level ({item.unit})</FieldLabel>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  step="any"
-                                  value={draft.parLevel}
-                                  onChange={(e) => setDraft({ ...draft, parLevel: e.target.value })}
-                                  className="w-32"
-                                />
-                              </div>
-                              <div className="flex flex-col gap-1">
-                                <FieldLabel>Reorder level ({item.unit})</FieldLabel>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  step="any"
-                                  value={draft.reorderPoint}
-                                  onChange={(e) => setDraft({ ...draft, reorderPoint: e.target.value })}
-                                  className="w-36"
-                                />
-                              </div>
-                              <div className="flex min-w-[240px] flex-1 flex-col gap-1">
-                                <FieldLabel>Reason (required, goes in the audit trail)</FieldLabel>
-                                <Input
-                                  value={draft.reason}
-                                  onChange={(e) => setDraft({ ...draft, reason: e.target.value })}
-                                  placeholder="e.g. Menu mix shifted to more chicken"
-                                />
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                <ActionIconBtn label="Save these levels" tone="primary" onClick={() => saveEdit(item)}>
-                                  <span>Save</span>
-                                </ActionIconBtn>
-                                <ActionIconBtn label="Cancel" onClick={cancelEdit}>
-                                  <span>Cancel</span>
-                                </ActionIconBtn>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
+                              <span className="ml-1 text-[11px] font-normal text-gray-400">{item.unit}</span>
+                            </p>
+                            <p className="text-[11px] leading-tight text-gray-400">{money(r.topUpValue)}</p>
+                          </div>
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 align-middle">
+                        <span
+                          className={`inline-flex w-[100px] items-center justify-center rounded-sm px-2 py-1 text-[11px] font-medium ${BAND_TONE[r.band]}`}
+                        >
+                          {r.band}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 align-middle">
+                        <div className="flex items-center justify-center">
+                          <button
+                            type="button"
+                            onClick={() => setOpenItemId(item.id)}
+                            title={`Edit par & reorder policy for ${item.name}`}
+                            aria-label={`Edit par & reorder policy for ${item.name}`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-gray-700 transition-colors hover:border-gray-200 hover:bg-gray-100"
+                          >
+                            <img src="/link.png" alt="" className="h-4 w-4 object-contain" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
                   );
                 })
               )}
@@ -442,6 +425,200 @@ export default function ParLevels() {
           </table>
         </div>
       </div>
+
+      {/* Policy Detail & Edit Modal */}
+      {openRow && (
+        <ParPolicyModal
+          item={openRow.item}
+          available={openRow.available}
+          onClose={() => setOpenItemId(null)}
+          onSaved={(msg) => {
+            push(msg, 'success');
+            setOpenItemId(null);
+          }}
+          onRestockRaised={(msg) => {
+            push(msg, 'success');
+            setOpenItemId(null);
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+/* ----------------------------- Policy Modal ------------------------------ */
+
+function ParPolicyModal({
+  item,
+  available,
+  onClose,
+  onSaved,
+  onRestockRaised,
+}: {
+  item: InventoryItem;
+  available: number;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+  onRestockRaised: (message: string) => void;
+}) {
+  const [parLevel, setParLevel] = useState(String(item.parLevel));
+  const [reorderPoint, setReorderPoint] = useState(String(item.reorderPoint));
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState('');
+
+  const parsedPar = Number(parLevel);
+  const parsedReorder = Number(reorderPoint);
+  const validNums = Number.isFinite(parsedPar) && parsedPar >= 0 && Number.isFinite(parsedReorder) && parsedReorder >= 0;
+
+  const previewBand = validNums ? parBand(available, parsedPar, parsedReorder) : parBand(available, item.parLevel, item.reorderPoint);
+  const previewSuggested = validNums ? suggestedToPar(available, parsedPar) : suggestedToPar(available, item.parLevel);
+  const previewTopUpValue = +(previewSuggested * item.unitCost).toFixed(2);
+
+  const hasChanges =
+    validNums && (parsedPar !== item.parLevel || parsedReorder !== item.reorderPoint);
+
+  const handleSave = () => {
+    setError('');
+    if (!validNums) {
+      setError('Enter valid non-negative numbers for par and reorder levels.');
+      return;
+    }
+    if (!hasChanges) {
+      setError('No threshold changes to save.');
+      return;
+    }
+    if (!reason.trim()) {
+      setError('Enter a brief audit reason for updating these levels.');
+      return;
+    }
+    const res = updateItemParLevels({
+      itemId: item.id,
+      parLevel: parsedPar,
+      reorderPoint: parsedReorder,
+      reason: reason.trim(),
+    });
+    if (!res.ok) {
+      setError(res.reason ?? 'Could not save these levels.');
+      return;
+    }
+    onSaved(`${item.name} par policy updated and logged to audit trail`);
+  };
+
+  const handleRaiseRestock = () => {
+    const qty = Math.max(1, previewSuggested);
+    const req = createRestockRequest({
+      itemId: item.id,
+      qtyRequested: qty,
+      reason: 'Low Stock',
+      sourceKey: `parlevel:item:${item.id}`,
+    });
+    onRestockRaised(`${req.requestNumber} raised for ${item.name} (+${qty} ${item.unit})`);
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={item.name}
+      subtitle={`${item.sku} · ${item.category}${item.location ? ` · ${item.location}` : ''}`}
+      maxWidth="max-w-2xl"
+      footer={
+        <>
+          {previewSuggested > 0 && (
+            <Button variant="secondary" onClick={handleRaiseRestock}>
+              <PackagePlus className="h-3.5 w-3.5" />
+              Raise Restock (+{previewSuggested} {item.unit})
+            </Button>
+          )}
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+          <Button onClick={handleSave} disabled={!hasChanges}>
+            Save Policy
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-5">
+        {/* Live Snapshot */}
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">On Hand</p>
+            <p className="mt-1 text-base font-semibold tabular-nums text-gray-900">
+              {item.currentStock} <span className="text-xs font-normal text-gray-500">{item.unit}</span>
+            </p>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Available</p>
+            <p className="mt-1 text-base font-semibold tabular-nums text-gray-900">
+              {available} <span className="text-xs font-normal text-gray-500">{item.unit}</span>
+            </p>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Suggested Top-Up</p>
+            <p className="mt-1 text-base font-semibold tabular-nums text-gray-900">
+              {previewSuggested > 0 ? `+${previewSuggested}` : '—'}{' '}
+              {previewSuggested > 0 && <span className="text-xs font-normal text-gray-500">{item.unit}</span>}
+            </p>
+            {previewSuggested > 0 && (
+              <p className="mt-0.5 text-[11px] text-gray-500">{money(previewTopUpValue)}</p>
+            )}
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Status Band</p>
+            <span
+              className={`mt-1.5 inline-flex items-center rounded-sm px-2 py-0.5 text-[11px] font-medium ${BAND_TONE[previewBand]}`}
+            >
+              {previewBand}
+            </span>
+            <p className="mt-1 text-[11px] text-gray-500">{money(item.unitCost)} / {item.unit}</p>
+          </div>
+        </div>
+
+        {/* Policy Editor */}
+        <div className="space-y-3 rounded-lg border border-gray-200 bg-white p-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel>Par Level ({item.unit})</FieldLabel>
+              <Input
+                type="number"
+                min={0}
+                step="any"
+                value={parLevel}
+                onChange={(e) => setParLevel(e.target.value)}
+                placeholder="Target shelf level"
+              />
+            </div>
+
+            <div>
+              <FieldLabel>Reorder Level ({item.unit})</FieldLabel>
+              <Input
+                type="number"
+                min={0}
+                step="any"
+                value={reorderPoint}
+                onChange={(e) => setReorderPoint(e.target.value)}
+                placeholder="Trigger point to reorder"
+              />
+            </div>
+          </div>
+
+          <div>
+            <FieldLabel>Audit Reason *</FieldLabel>
+            <Input
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="e.g. Weekend demand increased, menu mix shifted"
+            />
+          </div>
+
+          {error && (
+            <p role="alert" className="text-[12px] text-red-600">
+              {error}
+            </p>
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }

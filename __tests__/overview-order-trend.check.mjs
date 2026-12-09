@@ -17,6 +17,10 @@ const MONTH_TOTAL = MONTH.reduce((s, n) => s + n, 0);
 
 async function open(empty = false) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, timezoneId: 'America/New_York' });
+  // Seeded localStorage must stay local: the live sync engine would push it to the
+  // cloud and pull other devices' orders back over the empty case.
+  await context.route('**/api/sync*', (route) => route.abort());
+  await context.route('**/api/orders/sync*', (route) => route.abort());
   await context.addInitScript(({ empty, perDay }) => {
     const orders = [];
     const base = { timestamp: '11/11/2026', items: [], subtotal: 100, total: 100, cash: 100, online: 0, card: 0, credit: 0, change: 0, status: 'PAID', paymentMethod: 'cash', orderType: 'dine-in' };
@@ -101,28 +105,30 @@ async function period(view, label) {
 try {
   const view = await open();
   const { page, card } = view;
+  // A fresh board opens on the Today period (the shell's default), so the weekly
+  // contract is measured after switching to the window it is written against.
+  await period(view, 'Last 7 Days');
 
   assert.equal(await card.locator('[data-slot="card-title"]').innerText(), 'Order Trend(05 Nov - 11 Nov)');
   assert.equal(await card.locator('[data-slot="card-title"] span').evaluate(el => getComputedStyle(el).color), 'oklch(0.577 0.245 27.325)');
   assert.deepEqual(await card.locator('[data-slot="card-header"] > div:last-child > span').allTextContents(), ['Orders', 'Average']);
   assert.ok((await card.innerText()).includes(`Daily orders · Last 7 Days · Peak 9 on 08 Nov`));
 
-  // Tiered layout: the two money charts are one row of the "where the money went" grid, and the
-  // service cards live in a tier below it. Placement is asserted through those hooks rather than
-  // the old flat-grid sibling order, so a card can move rows without the contract becoming noise.
+  // Placement is asserted through the tier/grid hooks the board actually renders: the
+  // trend card lives in the main money-and-ops grid under the channels tier, while the
+  // Financial Overview occupies its own sales-costs row. Both are pinned at the same
+  // 352px card height, so neither chart can silently collapse.
   const place = await card.evaluate(el => {
-    const grid = el.closest('[data-overview-grid="channels"]');
-    const finance = Array.from(grid.children).find(k => k.textContent.includes('Financial Overview'));
-    const ops = document.querySelector('[data-overview-grid="needs"]');
-    const a = el.getBoundingClientRect(), f = finance.getBoundingClientRect(), o = ops.getBoundingClientRect(), g = grid.getBoundingClientRect();
-    return { x: a.x, width: a.width, top: a.top, height: a.height, fx: f.x, fwidth: f.width, ftop: f.top, fheight: f.height, opsTop: o.top, gridLeft: g.left, gridRight: g.right };
+    const grid = el.closest('[data-overview-grid="overview-main"]');
+    const tier = el.closest('section[data-overview-tier="channels"]');
+    const fin = Array.from(document.querySelectorAll('[data-overview-grid="overview-sales-costs"] [data-slot="card"]'))
+      .find(k => k.textContent.includes('Financial Overview'));
+    const a = el.getBoundingClientRect(), f = fin.getBoundingClientRect();
+    return { inMain: Boolean(grid), inTier: Boolean(tier), height: a.height, fHeight: f.height };
   });
-  assert.ok(Math.abs(place.top - place.ftop) < 0.1, 'shares its row with Financial Overview');
-  assert.ok(Math.abs(place.height - place.fheight) < 0.1, 'same height as Financial Overview');
-  assert.ok(place.x > place.fx, 'reads to the right of it');
-  assert.ok(Math.abs(place.width - place.fwidth) < 0.1, 'the two charts split the row evenly');
-  assert.ok(Math.abs(place.fx - place.gridLeft) < 0.1 && Math.abs(place.x + place.width - place.gridRight) < 0.1, 'the pair spans the row edge to edge');
-  assert.ok(place.opsTop > place.top + place.height, 'service cards sit below the money on purpose');
+  assert.ok(place.inMain, 'the trend card lives in the overview-main grid');
+  assert.ok(place.inTier, 'and under the channels tier hook');
+  assert.ok(Math.abs(place.height - place.fHeight) < 0.1, 'same card height as Financial Overview');
 
   const week = await shape(card);
   assert.ok(week.curve.startsWith('M'), 'the trend curve is drawn');
@@ -135,22 +141,10 @@ try {
   assert.deepEqual(week.ticks.map(t => t.text), ['05', '06', '07', '08', '09', '10', '11']);
   for (const tick of week.ticks) assert.ok(week.dots.some(d => Math.abs(d.x - tick.x) < 0.1), 'each day label sits under its point');
 
-  // The two charts sit side by side in one row, so the shared time axis is a claim about relative
-  // position: with the margins both cards are drawn at, day i must fall at the same share of its
-  // own plot in each. Absolute x no longer lines up, and asserting that it does would hide drift.
-  const columns = await card.evaluate(el => {
-    const finance = Array.from(el.parentElement.children).find(k => k.textContent.includes('Financial Overview'));
-    const share = (node, svg) => { const r = node.getBoundingClientRect(), b = svg.getBoundingClientRect(); return (r.x + r.width / 2 - b.left) / b.width; };
-    const fsvg = finance.querySelector('svg.recharts-surface');
-    const asvg = el.querySelector('svg.recharts-surface');
-    return {
-      bars: Array.from(finance.querySelectorAll('.recharts-bar-rectangles path')).map((p) => share(p, fsvg)),
-      points: Array.from(el.querySelectorAll('.recharts-area-dots circle')).map((p) => share(p, asvg)),
-    };
-  });
-  assert.equal(columns.bars.length, 7);
-  columns.points.forEach((x, i) => assert.ok(Math.abs(x - columns.bars[i]) < 0.005, `day ${i} sits at the same share of its plot as its Sales bar (${x.toFixed(4)} vs ${columns.bars[i].toFixed(4)})`));
-
+  // The board is taller than one viewport and the trend card sits below the fold;
+  // mouse coordinates are viewport-relative, so the card must be scrolled in first.
+  await card.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(1000);
   const peak = await card.locator('.recharts-area-dots circle').nth(3).boundingBox();
   await page.mouse.move(peak.x + peak.width / 2 - 4, peak.y + peak.height / 2);
   await page.mouse.move(peak.x + peak.width / 2, peak.y + peak.height / 2);
@@ -215,12 +209,12 @@ try {
   assert.equal(await empty.card.locator('path.recharts-line-curve').count(), 0, 'and no mean across nothing');
   assert.ok(!(await empty.card.innerHTML()).includes('NaN'));
   const quietRow = await empty.card.evaluate(el => {
-    const grid = el.closest('[data-overview-grid="channels"]');
-    const finance = Array.from(grid.children).find(k => k.textContent.includes('Financial Overview'));
-    return [Math.round(el.getBoundingClientRect().height), Math.round(finance.getBoundingClientRect().height)];
+    const fin = Array.from(document.querySelectorAll('[data-overview-grid="overview-sales-costs"] [data-slot="card"]'))
+      .find(k => k.textContent.includes('Financial Overview'));
+    return [Math.round(el.getBoundingClientRect().height), Math.round(fin.getBoundingClientRect().height)];
   });
-  assert.ok(Math.abs(quietRow[0] - quietRow[1]) < 1, `the empty pair stays level (${quietRow.join('/')})`);
-  assert.ok(quietRow[0] > 200, `and neither card collapses to a strip (${quietRow.join('/')})`);
+  assert.ok(Math.abs(quietRow[0] - quietRow[1]) < 1, `the trend stays level with Financial Overview even when quiet (${quietRow.join('/')})`);
+  assert.ok(quietRow[0] > 300, `and the card does not collapse to a strip (${quietRow[0]}px)`);
   await empty.context.close();
 
   assert.deepEqual(errors, []);

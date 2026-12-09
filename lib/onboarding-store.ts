@@ -25,6 +25,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
+import { hasConfiguredPin } from '@/lib/pin-security';
 import { readStored, wrap } from '@/lib/staff-storage';
 import { logActivity } from '@/lib/audit-store';
 import { daysToExpiry } from '@/lib/batch-expiry';
@@ -202,7 +203,7 @@ export function autoVerified(check: AutoCheck, member: StaffMember, customRoles:
     case 'id-proof':
       return !!(member.idProof && member.idProof.trim());
     case 'pos-pin':
-      return !roleUsesPin(member.role) || /^\d{6}$/.test((member.pin ?? '').trim());
+      return !roleUsesPin(member.role) || hasConfiguredPin(member.pin);
     case 'role-assigned':
       return roleResolves(member.role, customRoles);
   }

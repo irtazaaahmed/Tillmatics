@@ -1,301 +1,514 @@
 'use client';
 
-// Accounting ▸ Fixed Assets — the capital-asset register.
-//
-// What the venue has capitalised: name, acquisition date, cost, and which real
-// account in the chart of accounts it belongs to. Nothing seeds — the owner
-// adds assets; until then this is an honest empty register.
-//
-// Two honesty rules this screen will not bend:
-//  1. Depreciation is a PROJECTION. The ledger holds no depreciation postings
-//     (deliberately — see lib/accounting-store.ts), so every "projected book
-//     value" here is a straight-line assumption the OWNER declared (rate via
-//     useful life, basis date, method) and it is labelled as such, kept apart
-//     from the cost figures that are actually recorded. It never flows into
-//     the balance sheet as posted money.
-//  2. This is not the maintenance register. rms:equipment (the Equipment tab)
-//     tracks serials, servicing and HACCP calibration for the same physical
-//     units. One asset may link to one equipment record BY ITS REAL ID — cost
-//     lives here, service history lives there, and the same oven is never
-//     described with two costs.
+// Accounting ▸ Fixed Assets — Capital Asset Register & Straight-Line Depreciation Projections.
 
-import { useMemo, useState } from 'react';
-import { AlertTriangle, Building2, CalendarClock, CircleDollarSign, HardDrive, Link2, Link2Off, Plus, Wrench } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  EmptyState,
-  FIELD,
-  Metric,
-  Panel,
-  Scroll,
-  StatusChip,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  type TableColumn,
-} from '@/components/shared/module-ui';
-import { addFixedAsset, projectAsset, projectRegister, setFixedAssetActive, useFixedAssets } from '@/lib/fixed-asset-store';
+  Building2,
+  CalendarClock,
+  ChevronDown,
+  CircleDollarSign,
+  HardDrive,
+  RotateCcw,
+  Search,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { DateField } from '@/components/ui/date-field';
+import {
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  useToast,
+} from '@/components/inventory/inventory-ui';
+import {
+  addFixedAsset,
+  projectAsset,
+  projectRegister,
+  setFixedAssetActive,
+  useFixedAssets,
+} from '@/lib/fixed-asset-store';
 import { toPaisa, useAccounting } from '@/lib/accounting-store';
 import { todayIsoDate, useEquipment } from '@/lib/equipment-store';
+import { RANGE_OPTIONS, type RangeId } from '@/lib/dashboard-filters';
+import { dayShort } from '@/lib/expense-model';
 import { windowDays } from '@/lib/finance-rollup';
-import { formatMoney, getOldestOrderAge } from '@/lib/pos-store';
-import { CHECKPOINTS, generateDateFilters, type PeriodOption } from '@/lib/date-filters';
-import { cn } from '@/lib/utils';
+import { formatMoney } from '@/lib/pos-store';
+
+/* -------------------------------- Constants ------------------------------- */
 
 const rs = (paisa: number) => formatMoney(paisa / 100, true);
 
-/** Typed rupees → integer paisa. A non-number stays a refusal, never a zero. */
 const parsePaisa = (v: string): number | null => {
   const n = Number.parseFloat(v.replace(/,/g, ''));
   return Number.isFinite(n) ? toPaisa(n) : null;
 };
 
-const assetColumns: TableColumn[] = [
-  { label: 'Asset', width: 280 },
-  { label: 'Acquired', width: 116 },
-  { label: 'Cost on record', width: 150, align: 'right' },
-  { label: 'Ledger account', width: 200 },
-  { label: 'Equipment link', width: 200 },
-  { label: 'Projected book value', width: 190, align: 'right' },
-  { label: '', width: 84, srLabel: 'Retire or restore the asset' },
+type ScopeFilter = 'all' | 'active' | 'retired';
+
+const SCOPE_OPTIONS: { key: ScopeFilter; label: string }[] = [
+  { key: 'all', label: 'All Assets' },
+  { key: 'active', label: 'Active Only' },
+  { key: 'retired', label: 'Retired Only' },
 ];
 
-export default function FixedAssetsScreen() {
+const COL_WIDTHS = [220, 115, 130, 165, 155, 145, 95, 68];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
+}
+
+/* ---------------------------------- Root ---------------------------------- */
+
+export default function FixedAssetsScreen({ range = '7d' }: { range?: RangeId }) {
   const { assets } = useFixedAssets();
   const { accounts } = useAccounting();
   const { assets: equipmentAssets } = useEquipment();
+  const { push } = useToast();
 
-  const periods = useMemo(() => generateDateFilters(CHECKPOINTS, getOldestOrderAge()), []);
-  const [period, setPeriod] = useState<PeriodOption | null>(null);
-  const opt = period ?? periods[periods.length - 1] ?? periods[0];
-  const days = useMemo(() => new Set(windowDays(opt.startOffset, opt.endOffset)), [opt]);
-  // Projection as-of date: the newest day of the selected window, like the balance sheet.
-  const asOf = days.size ? [...days].sort()[days.size - 1] : todayIsoDate();
+  const [search, setSearch] = useState('');
+  const [scope, setScope] = useState<ScopeFilter>('all');
+  const [scopeOpen, setScopeOpen] = useState(false);
+
+  // Add Asset modal
+  const [addOpen, setAddOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [acquiredOn, setAcquiredOn] = useState(() => todayIsoDate());
+  const [cost, setCost] = useState('');
+  const [accountId, setAccountId] = useState('');
+  const [equipmentId, setEquipmentId] = useState('');
+  const [depreciate, setDepreciate] = useState(false);
+  const [lifeYears, setLifeYears] = useState('5');
+  const [residual, setResidual] = useState('0');
+  const [note, setNote] = useState('');
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  const assetLeaves = useMemo(
+    () => accounts.filter((a) => !a.isHeader && a.type === 'asset'),
+    [accounts],
+  );
+  const accountByCode = useMemo(() => new Map(accounts.map((a) => [a.code, a])), [accounts]);
+  const equipmentById = useMemo(
+    () => new Map(equipmentAssets.map((e) => [e.id, e])),
+    [equipmentAssets],
+  );
+
+  useEffect(() => {
+    const onNew = () => {
+      setName('');
+      setAcquiredOn(todayIsoDate());
+      setCost('');
+      setAccountId(assetLeaves[0]?.code ?? '');
+      setEquipmentId('');
+      setDepreciate(false);
+      setLifeYears('5');
+      setResidual('0');
+      setNote('');
+      setFormErr(null);
+      setAddOpen(true);
+    };
+    window.addEventListener('pos:acc-new-asset', onNew as EventListener);
+    return () => window.removeEventListener('pos:acc-new-asset', onNew as EventListener);
+  }, [assetLeaves]);
+
+  const opt = RANGE_OPTIONS.find((o) => o.id === range) ?? RANGE_OPTIONS[0];
+  const startOffset = opt.type === 'range' ? opt.startOffset - 1 : opt.startOffset;
+  const endOffset = opt.type === 'range' ? 0 : opt.endOffset;
+  const days = useMemo(() => windowDays(startOffset, endOffset), [startOffset, endOffset]);
+  const asOf = days[days.length - 1] ?? todayIsoDate();
 
   const register = useMemo(() => projectRegister(assets, asOf), [assets, asOf]);
-  const acquiredInWindow = assets.filter((a) => days.has(a.acquiredOn));
-  const accountByCode = useMemo(() => new Map(accounts.map((a) => [a.code, a])), [accounts]);
-  const equipmentById = useMemo(() => new Map(equipmentAssets.map((a) => [a.id, a])), [equipmentAssets]);
-  const assetLeaves = accounts.filter((a) => !a.isHeader && a.type === 'asset');
 
-  const [form, setForm] = useState({
-    name: '', acquiredOn: '', cost: '', accountId: '', equipmentId: '', note: '',
-    depreciate: false, lifeYears: '', residual: '',
-  });
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return assets.filter((a) => {
+      if (scope === 'active' && !a.active) return false;
+      if (scope === 'retired' && a.active) return false;
+      if (!q) return true;
+      const accName = accountByCode.get(a.accountId)?.name ?? '';
+      return [a.name, a.accountId, accName, a.note ?? ''].some((v) =>
+        v.toLowerCase().includes(q),
+      );
+    });
+  }, [assets, scope, search, accountByCode]);
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    const costPaisa = parsePaisa(form.cost);
-    if (costPaisa === null || costPaisa <= 0) {
-      setFeedback({ kind: 'bad', text: 'Enter the cost you actually paid, in rupees — a whole paisa amount above zero.' });
+  const filteredTotals = useMemo(() => {
+    let costPaisa = 0;
+    let bookPaisa = 0;
+    for (const a of filtered) {
+      costPaisa += a.costPaisa;
+      const proj = projectAsset(a, asOf);
+      bookPaisa += proj ? proj.bookValuePaisa : a.costPaisa;
+    }
+    return { costPaisa, bookPaisa };
+  }, [filtered, asOf]);
+
+  const handleSave = () => {
+    const costPaisa = parsePaisa(cost);
+    if (!costPaisa || costPaisa <= 0) {
+      setFormErr('Enter a valid positive cost.');
       return;
     }
-    const residualPaisa = form.depreciate ? (parsePaisa(form.residual || '0') ?? 0) : 0;
+    const years = depreciate ? Number(lifeYears) : 0;
+    const resPaisa = depreciate ? parsePaisa(residual) ?? 0 : 0;
     const out = addFixedAsset({
-      name: form.name,
-      acquiredOn: form.acquiredOn,
+      name: name.trim(),
+      acquiredOn,
       costPaisa,
-      accountId: form.accountId,
-      equipmentId: form.equipmentId || null,
-      note: form.note,
-      depreciation: form.depreciate
-        ? {
-            method: 'straight-line',
-            usefulLifeYears: Number.parseInt(form.lifeYears, 10),
-            residualPaisa,
-            from: form.acquiredOn,
-          }
-        : null,
+      accountId: accountId || assetLeaves[0]?.code || '',
+      equipmentId: equipmentId || null,
+      note: note.trim() || undefined,
+      depreciation:
+        depreciate && years > 0
+          ? { method: 'straight-line', usefulLifeYears: Math.round(years), residualPaisa: resPaisa, from: acquiredOn }
+          : null,
     });
     if (!out.ok) {
-      setFeedback({ kind: 'bad', text: out.error ?? 'Could not register that asset.' });
+      setFormErr(out.error ?? 'Could not add fixed asset.');
       return;
     }
-    setFeedback({ kind: 'ok', text: `${form.name.trim()} added to the register — cost ${rs(costPaisa)} against account ${form.accountId}.` });
-    setForm({ name: '', acquiredOn: '', cost: '', accountId: '', equipmentId: '', note: '', depreciate: false, lifeYears: '', residual: '' });
-  }
+    push(`Registered asset "${name.trim()}"`);
+    setAddOpen(false);
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Registered assets" value={register.count} hint={`${assets.length - register.count} retired · acquired in ${opt.label.toLowerCase()}: ${acquiredInWindow.length} · nothing is seeded`} icon={Building2} />
-        <Metric label="Cost on record" value={register.count ? rs(register.costPaisa) : '—'} hint="Sum of stated acquisition costs in this register — recorded money, not an estimate" icon={CircleDollarSign} />
-        <Metric
-          label="Projected depreciation"
-          value={register.withPlanCount ? rs(register.projectedAccumulatedPaisa) : '—'}
-          hint={`PROJECTION only — straight line as of ${asOf}, from owner-declared plans on ${register.withPlanCount} of ${register.count} active assets. Never posted to the journal`}
-          icon={CalendarClock}
-          tone="warn"
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Active Assets"
+          value={String(assets.filter((a) => a.active).length)}
+          delta=""
+          positive
+          hint={`${assets.length} total registered`}
+          icon={Building2}
         />
-        <Metric
-          label="Projected book value"
-          value={register.count ? rs(register.projectedBookPaisa) : '—'}
-          hint={`Cost less the projection. ${register.noPlanCount} active ${register.noPlanCount === 1 ? 'asset has' : 'assets have'} no declared plan — their cost stands, unadjusted`}
+        <StatCard
+          label="Recorded Cost"
+          value={rs(register.costPaisa)}
+          delta=""
+          positive
+          hint="Capitalised acquisition cost"
+          icon={CircleDollarSign}
+        />
+        <StatCard
+          label="Projected Book Value"
+          value={rs(register.projectedBookPaisa)}
+          delta=""
+          positive
+          hint={`As of ${dayShort(asOf)} (straight-line)`}
+          icon={CalendarClock}
+        />
+        <StatCard
+          label="Projected Depreciation"
+          value={rs(register.projectedAccumulatedPaisa)}
+          delta=""
+          positive
+          hint="Memo projection (not posted to GL)"
           icon={HardDrive}
         />
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <Panel
-          title="Capital-asset register"
-          subtitle="Costs and ledger accounts as the owner stated them. Book values are labelled projections and stay out of the balance sheet."
-          action={
-            <div role="group" aria-label="Period" className="flex rounded-lg border border-border p-0.5">
-              {periods.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setPeriod(p)}
-                  aria-pressed={opt.id === p.id}
-                  className={cn('rounded-md px-2.5 py-1 text-[10.5px] font-semibold transition-colors motion-reduce:transition-none', opt.id === p.id ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground')}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          }
-          className="min-h-0 flex-1"
-        >
-          {assets.length === 0 ? (
-            <EmptyState
-              icon={Building2}
-              title="No capital assets registered yet"
-              description="This register starts empty — nothing here is demo data. Add the first asset with the form beside this list: its name, what it cost, and which account on the chart it belongs to."
-            />
-          ) : (
-            <Table columns={assetColumns} caption="Fixed assets with projected book values as stated" ariaLabel="Fixed assets">
-              {assets.map((a) => {
-                const account = accountByCode.get(a.accountId);
-                const equipment = a.equipmentId ? equipmentById.get(a.equipmentId) : undefined;
-                const proj = a.active ? projectAsset(a, asOf) : null;
-                return (
-                  <tr key={a.id} className={cn(TABLE_ROW, !a.active && 'opacity-60')}>
-                    <td className={cn(TABLE_CELL, 'pl-4')}>
-                      <span className="block truncate font-medium text-foreground">{a.name}</span>
-                      {a.note && <span className="block truncate text-[11px] text-muted-foreground">{a.note}</span>}
-                    </td>
-                    <td className={cn(TABLE_CELL, 'tabular-nums text-muted-foreground')}>{a.acquiredOn}</td>
-                    <td className={cn(TABLE_CELL, 'text-right font-semibold tabular-nums text-foreground')}>{rs(a.costPaisa)}</td>
-                    <td className={cn(TABLE_CELL, 'text-muted-foreground')}>
-                      <span className="font-mono text-[11px]">{a.accountId}</span> {account?.name ?? '(account removed)'}
-                    </td>
-                    <td className={TABLE_CELL}>
-                      {a.equipmentId ? (
-                        equipment ? (
-                          <StatusChip tone="good" label={`Linked — ${equipment.name}`} icon={Link2} />
-                        ) : (
-                          <StatusChip tone="warn" label="Link lost — no such equipment record" icon={AlertTriangle} />
-                        )
-                      ) : (
-                        <StatusChip tone="idle" label="Not linked" icon={Link2Off} />
-                      )}
-                    </td>
-                    <td className={cn(TABLE_CELL, 'text-right tabular-nums')}>
-                      {!a.active ? (
-                        <span className="text-[11px] text-muted-foreground">Retired</span>
-                      ) : proj ? (
-                        <span>
-                          <span className="block font-semibold text-foreground">{rs(proj.bookValuePaisa)}</span>
-                          <span className="block text-[10.5px] italic text-amber-700 dark:text-amber-300">
-                            projection · less {rs(proj.accumulatedPaisa)} · {proj.monthsElapsed}/{proj.totalMonths} mo elapsed
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="text-[11px] italic text-muted-foreground">No plan — cost stands</span>
-                      )}
-                    </td>
-                    <td className={cn(TABLE_CELL, 'text-center')}>
-                      <button type="button" onClick={() => setFixedAssetActive(a.id, !a.active)} className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')}>
-                        {a.active ? 'Retire' : 'Restore'}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </Table>
-          )}
-        </Panel>
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search asset name, ledger account, or note..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
 
-        <Scroll className="flex min-h-0 flex-col gap-3">
-          <Panel title="Register an asset" subtitle="Only fields this app can stand behind: name, day bought, cost, and a real leaf account from the chart.">
-            <form onSubmit={submit} className="flex flex-col gap-3 p-4">
-              <div>
-                <label htmlFor="fa-name" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Asset name</label>
-                <input id="fa-name" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="e.g. Commercial oven" className={cn(FIELD, 'w-full')} />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label htmlFor="fa-date" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Acquired on</label>
-                  <input id="fa-date" type="date" value={form.acquiredOn} max={todayIsoDate()} onChange={(e) => setForm((f) => ({ ...f, acquiredOn: e.target.value }))} className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-                <div>
-                  <label htmlFor="fa-cost" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Cost (rupees)</label>
-                  <input id="fa-cost" inputMode="decimal" value={form.cost} onChange={(e) => setForm((f) => ({ ...f, cost: e.target.value }))} placeholder="185000" className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-              </div>
-              <div>
-                <label htmlFor="fa-account" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Ledger account</label>
-                <select id="fa-account" value={form.accountId} onChange={(e) => setForm((f) => ({ ...f, accountId: e.target.value }))} className={cn(FIELD, 'w-full')}>
-                  <option value="">Choose an asset account…</option>
-                  {assetLeaves.map((a) => (
-                    <option key={a.code} value={a.code}>{a.code} — {a.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="fa-equipment" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Equipment register link</label>
-                <select id="fa-equipment" value={form.equipmentId} onChange={(e) => setForm((f) => ({ ...f, equipmentId: e.target.value }))} className={cn(FIELD, 'w-full')}>
-                  <option value="">Not a serviced unit — no link</option>
-                  {equipmentAssets.map((eq) => (
-                    <option key={eq.id} value={eq.id}>{eq.name} · {eq.location}{eq.serial ? ` · ${eq.serial}` : ''}</option>
-                  ))}
-                </select>
-              </div>
-              <label htmlFor="fa-depr" className="flex items-center gap-2 text-[12px] text-foreground">
-                <input id="fa-depr" type="checkbox" checked={form.depreciate} onChange={(e) => setForm((f) => ({ ...f, depreciate: e.target.checked }))} className="h-3.5 w-3.5 rounded border-border" />
-                Declare a straight-line depreciation plan (projection only)
-              </label>
-              {form.depreciate && (
-                <div className="grid grid-cols-2 gap-2 rounded-lg border border-dashed border-border p-3">
-                  <div>
-                    <label htmlFor="fa-life" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Useful life (years)</label>
-                    <input id="fa-life" inputMode="numeric" value={form.lifeYears} onChange={(e) => setForm((f) => ({ ...f, lifeYears: e.target.value }))} placeholder="5" className={cn(FIELD, 'w-full tabular-nums')} />
-                  </div>
-                  <div>
-                    <label htmlFor="fa-residual" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Residual (rupees)</label>
-                    <input id="fa-residual" inputMode="decimal" value={form.residual} onChange={(e) => setForm((f) => ({ ...f, residual: e.target.value }))} placeholder="0" className={cn(FIELD, 'w-full tabular-nums')} />
-                  </div>
-                  <p className="col-span-2 mt-1 text-[10.5px] leading-relaxed text-muted-foreground">
-                    Basis date: the acquisition day above. Straight line is the only method this register projects.
-                  </p>
-                </div>
-              )}
-              <div>
-                <label htmlFor="fa-note" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Note (optional)</label>
-                <input id="fa-note" value={form.note} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} placeholder="Where it sits, who sold it" className={cn(FIELD, 'w-full')} />
-              </div>
-              <button type="submit" disabled={!form.name.trim() || !form.acquiredOn || !form.cost.trim() || !form.accountId} className={cn(BTN_PRIMARY, 'w-full justify-center')}>
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Register asset
+        <Popover open={scopeOpen} onOpenChange={setScopeOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{SCOPE_OPTIONS.find((s) => s.key === scope)?.label}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-gray-400 transition-transform ${scopeOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {SCOPE_OPTIONS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => {
+                  setScope(s.key);
+                  setScopeOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  scope === s.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {s.label}
               </button>
-              <p role="status" aria-live="polite" className="min-h-[16px] text-[11px] leading-relaxed">
-                {feedback && (
-                  <span className={feedback.kind === 'ok' ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}>{feedback.text}</span>
-                )}
-              </p>
-            </form>
-          </Panel>
-
-          <Panel title="What this is, and is not" className="shrink-0">
-            <div className="flex flex-col gap-3 p-4 text-[11.5px] leading-relaxed text-muted-foreground">
-              <p><span className="font-semibold text-foreground">Cost on record</span> is what the owner stated at purchase. It is register data, not journal data: buying an asset on an old day that was never posted leaves no ledger entry, and this screen will not invent one. To move money in the ledger, post it from the Journal tab — the chart already has account <span className="font-mono text-[11px]">1400 Fixed Assets</span> for it.</p>
-              <p><span className="font-semibold text-foreground">Book values are projections</span>, straight line from your declared life and residual, as of the selected window's last day. The ledger holds no depreciation postings and no period-close history, so no accounting system has agreed to these numbers — that is why the balance sheet ignores them.</p>
-              <p><span className="font-semibold text-foreground">The Equipment tab</span> (<span className="font-mono text-[11px]">rms:equipment</span>) is the maintenance/HACCP register — serials, service intervals, calibration. This one is the accounting register — cost and ledger account. Linking a record here to one there is by its real id and keeps the same oven described once per concern; an unlinkable or missing record shows as a lost link, never silently dropped. <Wrench className="inline h-3 w-3" aria-hidden="true" /></p>
-            </div>
-          </Panel>
-        </Scroll>
+            ))}
+          </PopoverContent>
+        </Popover>
       </div>
+
+      {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Asset</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Acquired</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Recorded Cost</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Ledger Account</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Equipment Link</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Projected Book</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No fixed assets registered" />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((a) => {
+                  const proj = projectAsset(a, asOf);
+                  const acc = accountByCode.get(a.accountId);
+                  const eq = a.equipmentId ? equipmentById.get(a.equipmentId) : null;
+                  return (
+                    <tr key={a.id} className="transition-colors hover:bg-gray-50">
+                      <td className="px-3 py-2.5 align-middle">
+                        <p
+                          className={`truncate font-semibold ${
+                            a.active ? 'text-gray-900' : 'text-gray-400 line-through'
+                          }`}
+                        >
+                          {a.name}
+                        </p>
+                        {a.note && <p className="truncate text-[10px] text-gray-400">{a.note}</p>}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                        {dayShort(a.acquiredOn)}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-semibold tabular-nums text-gray-900">
+                        {rs(a.costPaisa)}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle truncate text-gray-600">
+                        <span className="font-mono text-[11px] text-gray-400">{a.accountId}</span>{' '}
+                        {acc?.name ?? ''}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle truncate text-gray-600">
+                        {eq ? eq.name : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle font-medium tabular-nums text-gray-900">
+                        {proj ? rs(proj.bookValuePaisa) : rs(a.costPaisa)}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span
+                          className={`inline-flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${
+                            a.active
+                              ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15'
+                              : 'bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15'
+                          }`}
+                        >
+                          {a.active ? 'Active' : 'Retired'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-middle">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFixedAssetActive(a.id, !a.active);
+                            push(a.active ? `Retired "${a.name}"` : `Restored "${a.name}"`);
+                          }}
+                          title={a.active ? 'Retire asset' : 'Restore asset'}
+                          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                            a.active
+                              ? 'text-red-600 hover:bg-red-50'
+                              : 'text-emerald-700 hover:bg-emerald-50'
+                          }`}
+                        >
+                          {a.active ? (
+                            <img src="/delete.png" alt="Retire" className="h-4 w-4 object-contain" />
+                          ) : (
+                            <RotateCcw className="h-4 w-4" />
+                          )}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {filtered.length > 0 && (
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="text-gray-900">Total ({filtered.length})</td>
+                  <td />
+                  <td className="text-gray-900">{rs(filteredTotals.costPaisa)}</td>
+                  <td />
+                  <td />
+                  <td className="text-gray-900">{rs(filteredTotals.bookPaisa)}</td>
+                  <td />
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Add Fixed Asset Modal */}
+      {addOpen && (
+        <Modal
+          open={addOpen}
+          onClose={() => setAddOpen(false)}
+          title="Register Fixed Asset"
+          subtitle="Record capitalised equipment, furniture, or hardware with optional depreciation"
+          maxWidth="max-w-lg"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setAddOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSave}>Register Asset</Button>
+            </>
+          }
+        >
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <FieldLabel>Asset Name *</FieldLabel>
+              <Input
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setFormErr(null);
+                }}
+                placeholder="e.g. Rational Combi Oven, Walk-in Freezer"
+              />
+            </div>
+            <div>
+              <FieldLabel>Acquisition Date *</FieldLabel>
+              <DateField
+                value={acquiredOn}
+                onChange={setAcquiredOn}
+                placeholder="Pick date"
+                ariaLabel="Acquisition date"
+              />
+            </div>
+            <div>
+              <FieldLabel>Cost *</FieldLabel>
+              <Input
+                type="number"
+                min="1"
+                value={cost}
+                onChange={(e) => {
+                  setCost(e.target.value);
+                  setFormErr(null);
+                }}
+                placeholder="0"
+              />
+            </div>
+            <div>
+              <FieldLabel>Asset Ledger Account *</FieldLabel>
+              <Select value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+                {assetLeaves.map((a) => (
+                  <option key={a.code} value={a.code}>
+                    {a.code} — {a.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <FieldLabel>Link Equipment (Optional)</FieldLabel>
+              <Select value={equipmentId} onChange={(e) => setEquipmentId(e.target.value)}>
+                <option value="">None</option>
+                {equipmentAssets.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-gray-700 sm:col-span-2">
+              <input
+                type="checkbox"
+                checked={depreciate}
+                onChange={(e) => setDepreciate(e.target.checked)}
+                className="h-4 w-4 rounded border-gray-300 accent-black"
+              />
+              Track straight-line depreciation projection
+            </label>
+            {depreciate && (
+              <>
+                <div>
+                  <FieldLabel>Useful Life (Years)</FieldLabel>
+                  <Input
+                    type="number"
+                    min="1"
+                    value={lifeYears}
+                    onChange={(e) => setLifeYears(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Residual Value</FieldLabel>
+                  <Input
+                    type="number"
+                    min="0"
+                    value={residual}
+                    onChange={(e) => setResidual(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+            <div className="sm:col-span-2">
+              <FieldLabel>Note (Optional)</FieldLabel>
+              <Input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Serial number, warranty, or supplier note"
+              />
+            </div>
+            {formErr && <p className="text-xs font-medium text-red-600 sm:col-span-2">{formErr}</p>}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

@@ -1,155 +1,272 @@
 'use client';
 
-// Accounting ▸ General Ledger.
-//
-// One account's movements over the selected window, oldest first, with a running
-// balance in the account's normal direction. Entirely derived from posted journal
-// entries at render time — there is no stored balance anywhere to drift.
+// Accounting ▸ General Ledger — Per-Account Running Balance Ledger.
 
-import { useMemo, useState } from 'react';
-import { FileBarChart, TrendingDown, TrendingUp } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  EmptyState,
-  FIELD,
-  Metric,
-  Panel,
-  Scroll,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  type TableColumn,
-} from '@/components/shared/module-ui';
+  ChevronDown,
+  FileBarChart,
+  Scale,
+  Search,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import { ledgerRows, useAccounting } from '@/lib/accounting-store';
+import { RANGE_OPTIONS, RANGES, type RangeId } from '@/lib/dashboard-filters';
+import { dayShort } from '@/lib/expense-model';
 import { windowDays } from '@/lib/finance-rollup';
-import { formatMoney, getOldestOrderAge } from '@/lib/pos-store';
-import { CHECKPOINTS, generateDateFilters, type PeriodOption } from '@/lib/date-filters';
-import { cn } from '@/lib/utils';
+import { formatMoney } from '@/lib/pos-store';
+
+/* -------------------------------- Constants ------------------------------- */
 
 const rs = (paisa: number) => formatMoney(paisa / 100, true);
 
-const ledgerColumns: TableColumn[] = [
-  { label: 'Day', width: 116 },
-  { label: 'Entry', width: 280 },
-  { label: 'Line memo', width: 220 },
-  { label: 'Source', width: 170 },
-  { label: 'Debit', width: 132, align: 'right' },
-  { label: 'Credit', width: 132, align: 'right' },
-  { label: 'Running', width: 148, align: 'right' },
-];
+const COL_WIDTHS = [115, 240, 180, 130, 125, 125, 140];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
 
-export default function GeneralLedgerScreen() {
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
+}
+
+/* ---------------------------------- Root ---------------------------------- */
+
+export default function GeneralLedgerScreen({
+  range = '7d',
+  initialAccountCode = '',
+}: {
+  range?: RangeId;
+  initialAccountCode?: string;
+}) {
   const { entries, accounts, costCentres } = useAccounting();
   const leaves = useMemo(() => accounts.filter((a) => !a.isHeader), [accounts]);
 
-  const periods = useMemo(() => generateDateFilters(CHECKPOINTS, getOldestOrderAge()), []);
-  const [period, setPeriod] = useState<PeriodOption | null>(null);
-  const opt = period ?? periods[periods.length - 1] ?? periods[0];
-  const days = useMemo(() => new Set(windowDays(opt.startOffset, opt.endOffset)), [opt]);
+  const [accountCode, setAccountCode] = useState(initialAccountCode);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [search, setSearch] = useState('');
 
-  const [accountCode, setAccountCode] = useState<string>('');
+  useEffect(() => {
+    if (initialAccountCode) setAccountCode(initialAccountCode);
+  }, [initialAccountCode]);
+
+  const opt = RANGE_OPTIONS.find((o) => o.id === range) ?? RANGE_OPTIONS[0];
+  const startOffset = opt.type === 'range' ? opt.startOffset - 1 : opt.startOffset;
+  const endOffset = opt.type === 'range' ? 0 : opt.endOffset;
+  const days = useMemo(() => new Set(windowDays(startOffset, endOffset)), [startOffset, endOffset]);
+
   const activeCode = accountCode || leaves[0]?.code || '';
   const account = leaves.find((a) => a.code === activeCode);
 
-  const rows = useMemo(() => ledgerRows(entries, activeCode, days), [entries, activeCode, days]);
-  const debit = rows.reduce((s, r) => s + r.line.debit, 0);
-  const credit = rows.reduce((s, r) => s + r.line.credit, 0);
-  const centreName = (id: string | null) => (id ? costCentres.find((c) => c.id === id)?.name ?? id : null);
+  const activeRows = useMemo(
+    () => ledgerRows(entries, activeCode, days),
+    [entries, activeCode, days],
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return activeRows;
+    return activeRows.filter((r) =>
+      [r.entry.memo, r.line.memo ?? '', r.entry.source, r.entry.date].some((v) =>
+        v.toLowerCase().includes(q),
+      ),
+    );
+  }, [activeRows, search]);
+
+  const debit = filtered.reduce((s, r) => s + r.line.debit, 0);
+  const credit = filtered.reduce((s, r) => s + r.line.credit, 0);
+  const closing = filtered.length > 0 ? filtered[filtered.length - 1].running : 0;
+  const rangeLabel = RANGES.find((r) => r.id === range)?.label ?? 'Selected period';
+  const centreName = (id: string | null) =>
+    id ? costCentres.find((c) => c.id === id)?.name ?? id : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Movements" value={rows.length} hint={`${account ? `${account.code} ${account.name}` : 'no account'} · ${opt.label}`} icon={FileBarChart} />
-        <Metric label="Debited" value={rs(debit)} hint="Sum of debit lines in the window" icon={TrendingUp} />
-        <Metric label="Credited" value={rs(credit)} hint="Sum of credit lines in the window" icon={TrendingDown} />
-        <Metric
-          label="Closing balance"
-          value={rows.length ? rs(rows[rows.length - 1].running) : '—'}
-          hint={rows.length ? 'Window movement only — no balance is carried or stored' : 'Nothing posted in this window'}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Movements"
+          value={String(filtered.length)}
+          delta=""
+          positive
+          hint={account ? `${account.code} ${account.name}` : 'Select an account'}
           icon={FileBarChart}
+        />
+        <StatCard
+          label="Debited"
+          value={rs(debit)}
+          delta=""
+          positive
+          hint={`Sum of debits · ${rangeLabel}`}
+          icon={TrendingUp}
+        />
+        <StatCard
+          label="Credited"
+          value={rs(credit)}
+          delta=""
+          positive
+          hint="Sum of credits in view"
+          icon={TrendingDown}
+        />
+        <StatCard
+          label="Closing Balance"
+          value={rs(closing)}
+          delta=""
+          positive={closing >= 0}
+          hint="Running balance in normal side"
+          icon={Scale}
         />
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <Panel
-          title={account ? `${account.code} — ${account.name}` : 'General ledger'}
-          subtitle="Derived live from posted entries for the selected window; nothing is cached."
-          action={
-            <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="gl-account" className="sr-only">Account</label>
-              <select id="gl-account" value={activeCode} onChange={(e) => setAccountCode(e.target.value)} className={cn(FIELD, 'max-w-[220px]')}>
-                {leaves.map((a) => (
-                  <option key={a.code} value={a.code}>{a.code} — {a.name}</option>
-                ))}
-              </select>
-              <div role="group" aria-label="Period" className="flex rounded-lg border border-border p-0.5">
-                {periods.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setPeriod(p)}
-                    aria-pressed={opt.id === p.id}
-                    className={cn('rounded-md px-2 py-1 text-[10.5px] font-semibold transition-colors motion-reduce:transition-none', opt.id === p.id ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground')}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          }
-          className="min-h-0 flex-1"
-        >
-          {rows.length === 0 ? (
-            <EmptyState
-              icon={FileBarChart}
-              title={`No movements on ${account?.name ?? 'this account'} in this window`}
-              description="Pick another account on the right, widen the period, or post the first entry from the Journal tab."
-            />
-          ) : (
-            <Table columns={ledgerColumns} caption={`Ledger for ${account?.name ?? activeCode}`} ariaLabel="General ledger">
-              {rows.map((r) => (
-                <tr key={`${r.entry.id}`} className={TABLE_ROW}>
-                  <td className={cn(TABLE_CELL, 'pl-4 tabular-nums text-foreground')} title={new Date(r.entry.createdAt).toLocaleString()}>{r.entry.date}</td>
-                  <td className={cn(TABLE_CELL, 'truncate text-foreground')} title={r.entry.memo}>{r.entry.memo}</td>
-                  <td className={cn(TABLE_CELL, 'truncate text-muted-foreground')}>
-                    {r.line.memo || '—'}
-                    {centreName(r.line.costCentreId) && <span className="ml-1 text-[10px] text-muted-foreground">· {centreName(r.line.costCentreId)}</span>}
-                  </td>
-                  <td className={cn(TABLE_CELL, 'font-mono text-[10.5px] text-muted-foreground')} title={r.line.costCentreId ? `centre ${r.line.costCentreId}` : undefined}>
-                    {r.entry.sourceRef ?? 'manual'}
-                  </td>
-                  <td className={cn(TABLE_CELL, 'text-right tabular-nums text-foreground')}>{r.line.debit ? rs(r.line.debit) : '—'}</td>
-                  <td className={cn(TABLE_CELL, 'text-right tabular-nums text-foreground')}>{r.line.credit ? rs(r.line.credit) : '—'}</td>
-                  <td className={cn(TABLE_CELL, 'text-right font-semibold tabular-nums text-foreground')}>{rs(r.running)}</td>
-                </tr>
-              ))}
-            </Table>
-          )}
-        </Panel>
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search entry memo, line memo, or date..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
 
-        <Panel title="Accounts" subtitle="Click to read that ledger. Figures are window movement, not stored balances.">
-          <Scroll className="flex-1 p-2">
-            {leaves.map((a) => {
-              const hit = entries.filter((e) => days.has(e.date)).some((e) => e.lines.some((l) => l.accountId === a.code));
-              return (
-                <button
-                  key={a.code}
-                  type="button"
-                  onClick={() => setAccountCode(a.code)}
-                  className={cn(
-                    'mb-1 flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors motion-reduce:transition-none last:mb-0',
-                    a.code === activeCode ? 'border-indigo-400 bg-indigo-50/60 dark:border-indigo-700 dark:bg-indigo-950/40' : 'border-border hover:bg-muted/50',
-                  )}
-                >
-                  <span className="min-w-0">
-                    <span className="block truncate text-[12px] font-medium text-foreground">{a.name}</span>
-                    <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">{a.code}</span>
-                  </span>
-                  {hit && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-500" aria-hidden="true" />}
-                </button>
-              );
-            })}
-          </Scroll>
-        </Panel>
+        {/* Account Selector Dropdown */}
+        <Popover open={accountOpen} onOpenChange={setAccountOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span className="max-w-[220px] truncate">
+                {account ? `${account.code} — ${account.name}` : 'Select Account'}
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-gray-400 transition-transform ${accountOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] max-h-64 w-72 overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {leaves.map((a) => (
+              <button
+                key={a.code}
+                type="button"
+                onClick={() => {
+                  setAccountCode(a.code);
+                  setAccountOpen(false);
+                }}
+                className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  activeCode === a.code ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                <span className="font-mono text-[11px] text-gray-400">{a.code}</span>
+                <span className="truncate">{a.name}</span>
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Date</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Entry</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Line Memo</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Source</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Debit</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Credit</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Running</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No ledger movements for this account" />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((r, idx) => {
+                  const centre = centreName(r.line.costCentreId ?? null);
+                  return (
+                    <tr key={`${r.entry.id}-${idx}`} className="transition-colors hover:bg-gray-50">
+                      <td className="px-3 py-2.5 align-middle">
+                        <p className="font-medium text-gray-900">{dayShort(r.entry.date)}</p>
+                        <p className="text-[10px] leading-tight text-gray-400">{r.entry.date}</p>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <p className="truncate font-semibold text-gray-900" title={r.entry.memo}>
+                          {r.entry.memo}
+                        </p>
+                        {centre && <p className="text-[10px] text-gray-400">Centre: {centre}</p>}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle truncate text-gray-600">
+                        {r.line.memo || '—'}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span className="inline-flex items-center justify-center rounded-sm bg-gray-100 px-2.5 py-1 text-[11px] font-medium text-gray-700 ring-1 ring-inset ring-gray-500/15">
+                          {r.entry.source.replace('-', ' ')}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-900">
+                        {r.line.debit > 0 ? rs(r.line.debit) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-900">
+                        {r.line.credit > 0 ? rs(r.line.credit) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums text-gray-900">
+                        {rs(r.running)}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {filtered.length > 0 && (
+          <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+            <table
+              data-erp-table="true"
+              className="w-full border-collapse text-[12px]"
+              style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+            >
+              <ColGroup widths={COL_WIDTHS} />
+              <tfoot className="font-semibold">
+                <tr className="tabular-nums">
+                  <td className="text-gray-900">Total ({filtered.length})</td>
+                  <td />
+                  <td />
+                  <td />
+                  <td className="text-gray-900">{rs(debit)}</td>
+                  <td className="text-gray-900">{rs(credit)}</td>
+                  <td className="text-right text-gray-900">{rs(closing)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

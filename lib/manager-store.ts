@@ -20,6 +20,7 @@ import {
   type StaffMember,
 } from '@/components/staff/staff-data';
 import { getStaffSnapshot, useStaff } from '@/lib/staff-store';
+import { hasConfiguredPin, verifyPin } from '@/lib/pin-security';
 
 export interface ManagerRecord {
   id: string;
@@ -75,7 +76,7 @@ export function useManagers(): ManagerRecord[] {
  */
 export function verifyApproverPin(pin: string): ManagerRecord | undefined {
   if (!/^\d{6}$/.test(pin)) return undefined;
-  return approverList().find((m) => m.active && m.pin === pin);
+  return approverList().find((m) => m.active && verifyPin(pin, m.pin));
 }
 
 export function getManagerById(id: string | undefined): ManagerRecord | undefined {
@@ -149,10 +150,10 @@ export function validateManagerAuth(
   if (approver.role !== 'owner' && approver.role !== 'manager') {
     return { ok: false, reason: 'Only an owner or manager can authorise this.' };
   }
-  if (!approver.pin) {
+  if (!hasConfiguredPin(approver.pin)) {
     return { ok: false, reason: 'This approver has no PIN. Save a 6-digit password for them in Staff first.' };
   }
-  if (approver.pin !== pin.trim()) {
+  if (!verifyPin(pin.trim(), approver.pin)) {
     return { ok: false, reason: 'Incorrect PIN.' };
   }
   if (mode === 'dedicated') {

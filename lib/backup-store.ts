@@ -64,12 +64,29 @@ export function localStorageStore(): {
   };
 }
 
+let cachedUsedBytesValue: number | null = null;
+let cachedUsedBytesLength = -1;
+let usedBytesTrackerActive = false;
+
+export function invalidateUsedBytes(): void {
+  usedBytesTrackerActive = true;
+  cachedUsedBytesValue = null;
+}
+
 export function usedBytes(): number {
+  const len = window.localStorage.length;
+  if (usedBytesTrackerActive && cachedUsedBytesValue !== null && cachedUsedBytesLength === len) {
+    return cachedUsedBytesValue;
+  }
   let total = 0;
-  for (let i = 0; i < window.localStorage.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     const key = window.localStorage.key(i);
     if (key === null) continue;
     total += (key.length + (window.localStorage.getItem(key) ?? '').length) * 2;
+  }
+  if (usedBytesTrackerActive) {
+    cachedUsedBytesValue = total;
+    cachedUsedBytesLength = len;
   }
   return total;
 }

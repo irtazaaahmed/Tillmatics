@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, Inbox, Receipt } from 'lucide-react';
+import { Inbox, Receipt } from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -33,9 +33,12 @@ import {
   TOOLTIP_LINE_CURSOR,
   renderLegend,
 } from '@/components/reports/chart-ui';
-import { type RangeId } from '@/lib/dashboard-filters';
-import { getCurrency, usePosOrders } from '@/lib/pos-store';
-import { computeAnalytics } from '@/lib/pos-analytics';
+import { getRangeWindow, type RangeId } from '@/lib/dashboard-filters';
+import { getCurrency, usePosOrders, usePosRefunds } from '@/lib/pos-store';
+import { computeAnalytics, ordersInRange } from '@/lib/pos-analytics';
+import { StatCard } from '@/components/reports/report-ui';
+import { MenuIntelPanel, StockBatchRiskStrip } from '@/components/shared/decision-panels';
+import { SmartBuyingInsightsPanel } from '@/components/inventory/smart-buying';
 
 /* ----------------------------- Formatting ----------------------------- */
 
@@ -51,38 +54,6 @@ const currency = (n: number) => {
 
 /* ----------------------------- Small pieces ----------------------------- */
 
-function StatCard({
-  label,
-  value,
-  delta,
-  positive,
-  hint,
-}: {
-  label: string;
-  value: string;
-  delta: string;
-  positive: boolean;
-  hint: string;
-}) {
-  return (
-    <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-bold text-gray-900">{label}</p>
-        <span
-          className={`flex items-center gap-0.5 text-xs font-semibold ${
-            positive ? 'text-emerald-600' : 'text-red-600'
-          }`}
-        >
-          {positive ? <ArrowUpRight className="h-3.5 w-3.5" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
-          {delta}
-        </span>
-      </div>
-      <p className="mt-3 text-xl font-bold text-gray-900">{value}</p>
-      <p className="mt-2 text-xs text-gray-500">{hint}</p>
-    </div>
-  );
-}
-
 function Panel({
   title,
   subtitle,
@@ -95,10 +66,10 @@ function Panel({
   className?: string;
 }) {
   return (
-    <div className={`flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm ${className}`}>
-      <div className="mb-4">
-        <h3 className="text-sm font-bold text-gray-900">{title}</h3>
-        {subtitle && <p className="text-xs text-gray-500">{subtitle}</p>}
+    <div className={`flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-card p-4 shadow-sm ${className}`}>
+      <div className="-mx-4 mb-3 shrink-0 border-b border-gray-200 px-4 pb-3">
+        <h3 className="text-sm font-semibold text-gray-900">{title}</h3>
+        {subtitle && <p className="text-[11px] text-gray-500">{subtitle}</p>}
       </div>
       {children}
     </div>
@@ -118,6 +89,9 @@ const ANALYTICS_TABS = [
   { id: 'operations', label: 'Operations' },
   { id: 'financials', label: 'Financials' },
   { id: 'insights', label: 'Order Insights' },
+  { id: 'menu', label: 'Menu Insights' },
+  { id: 'inventory', label: 'Inventory Insights' },
+  { id: 'smart-buying', label: 'Smart Buying' },
 ] as const;
 type AnalyticsTabId = (typeof ANALYTICS_TABS)[number]['id'];
 
@@ -125,6 +99,16 @@ type AnalyticsTabId = (typeof ANALYTICS_TABS)[number]['id'];
 
 export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }) {
   const orders = usePosOrders();
+  const refunds = usePosRefunds();
+  const giveBacks = useMemo(() => {
+    const window = getRangeWindow(range);
+    const refunded = refunds.filter((refund) => refund.status === 'completed' && refund.createdAt >= window.start && refund.createdAt <= window.end);
+    const reversed = ordersInRange(orders.filter((order) => order.status !== 'CANCELLED'), range);
+    return [
+      { name: 'Refunds', amount: refunded.reduce((sum, refund) => sum + refund.amount, 0) },
+      { name: 'Reversals', amount: reversed.reduce((sum, order) => sum + (order.reversalAmount || 0), 0) },
+    ];
+  }, [orders, refunds, range]);
   const data = useMemo(() => computeAnalytics(orders, range), [orders, range]);
   const [tab, setTab] = useState<AnalyticsTabId>('operations');
 
@@ -162,15 +146,56 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
     [data],
   );
 
-  if (data.empty) {
-    return (
-      <div className="flex flex-col gap-5">
-        <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-4">
-          {kpis.map((k) => (
-            <StatCard key={k.label} {...k} />
-          ))}
+  return (
+    <div className="dashboard-subpage analytics-dashboard flex h-full min-h-0 flex-col gap-3 overflow-hidden">
+      {/* KPI row (operational metrics, distinct from Overview sales totals) */}
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 sm:grid-cols-4">
+        {kpis.map((k) => (
+          <StatCard key={k.label} {...k} />
+        ))}
+      </div>
+
+      {/* View mode tabs */}
+      <div className="flex w-full shrink-0 items-center gap-2 overflow-x-auto">
+        {ANALYTICS_TABS.map((t) => {
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`flex-1 whitespace-nowrap rounded-lg border px-4 py-2 text-sm font-semibold shadow-sm transition-colors ${
+                active
+                  ? 'border-black bg-black text-white'
+                  : 'border-gray-300 bg-white text-black hover:bg-gray-50'
+              }`}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Menu & Inventory Insights work even when no orders exist in the selected period */}
+      {tab === 'menu' && (
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto">
+          <MenuIntelPanel className="min-h-full auto-rows-fr [&>section]:min-h-0 [&>section]:overflow-auto" />
         </div>
-        <div className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-gray-200 bg-white py-20 text-center">
+      )}
+      {tab === 'inventory' && (
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto">
+          <StockBatchRiskStrip />
+        </div>
+      )}
+      {tab === 'smart-buying' && (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <SmartBuyingInsightsPanel />
+        </div>
+      )}
+
+      {/* Empty state for order-based tabs (Operations / Financials / Order Insights) */}
+      {data.empty && (tab === 'operations' || tab === 'financials' || tab === 'insights') && (
+        <div className="flex min-h-[240px] flex-1 flex-col items-center justify-center rounded-xl border-2 border-dashed border-gray-200 bg-white p-4 text-center">
           <div className="flex h-14 w-14 items-center justify-center rounded-lg bg-gray-100">
             <Receipt className="h-7 w-7 text-gray-500" />
           </div>
@@ -180,43 +205,13 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
             channel mix, margins and payment insights populate here automatically.
           </p>
         </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col gap-5">
-      {/* KPI row (operational metrics, distinct from Overview sales totals) */}
-      <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-4">
-        {kpis.map((k) => (
-          <StatCard key={k.label} {...k} />
-        ))}
-      </div>
-
-      {/* View mode tabs */}
-      <div className="flex w-full items-center gap-1 overflow-x-auto rounded-xl border border-gray-300 bg-white p-1 shadow-sm">
-        {ANALYTICS_TABS.map((t) => {
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`flex-1 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
-                active ? 'bg-black text-white shadow-sm' : 'text-black hover:bg-black/5'
-              }`}
-            >
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
+      )}
 
       {/* Operations */}
-      {tab === 'operations' && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {!data.empty && tab === 'operations' && (
+        <div className="grid min-h-0 flex-1 auto-rows-fr grid-cols-1 gap-3 lg:grid-cols-2">
           <Panel title="Order Channel Mix" subtitle="Dine-in, takeaway and delivery orders per day">
-            <div className="h-[276px] w-full">
+            <div className="min-h-0 w-full flex-1">
               {data.channelMix.length === 0 ? (
                 <ChartEmpty label="No orders in this period" />
               ) : (
@@ -248,7 +243,7 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
           </Panel>
 
           <Panel title="Order Type Share" subtitle="Split of orders across service channels">
-            <div className="h-[276px] w-full">
+            <div className="min-h-0 w-full flex-1">
               {data.orderTypeShare.length === 0 ? (
                 <ChartEmpty label="No orders in this period" />
               ) : (
@@ -277,7 +272,7 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
           </Panel>
 
           <Panel title="Daily Order Volume" subtitle="Total orders handled across all channels" className="lg:col-span-2">
-            <div className="h-[232px] w-full">
+            <div className="min-h-0 w-full flex-1">
               {data.orderVolume.length === 0 ? (
                 <ChartEmpty label="No orders in this period" />
               ) : (
@@ -309,10 +304,10 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
       )}
 
       {/* Financials */}
-      {tab === 'financials' && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {!data.empty && tab === 'financials' && (
+        <div className="grid min-h-0 flex-1 auto-rows-fr grid-cols-1 gap-3 lg:grid-cols-2">
           <Panel title="Gross vs Net Revenue" subtitle="Revenue before and after discounts">
-            <div className="h-[276px] w-full">
+            <div className="min-h-0 w-full flex-1">
               {data.grossVsNet.length === 0 ? (
                 <ChartEmpty label="No revenue in this period" />
               ) : (
@@ -356,7 +351,7 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
           </Panel>
 
           <Panel title="Discounts & Credit" subtitle="Revenue leakage tracked over time">
-            <div className="h-[276px] w-full">
+            <div className="min-h-0 w-full flex-1">
               {data.leakage.length === 0 ? (
                 <ChartEmpty label="No discounts or credit yet" />
               ) : (
@@ -406,7 +401,7 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
           </Panel>
 
           <Panel title="Net Margin Trend" subtitle="Net revenue as a share of gross, by day" className="lg:col-span-2">
-            <div className="h-[232px] w-full">
+            <div className="min-h-0 w-full flex-1">
               {data.marginTrend.length === 0 ? (
                 <ChartEmpty label="No revenue in this period" />
               ) : (
@@ -450,10 +445,10 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
       )}
 
       {/* Order Insights */}
-      {tab === 'insights' && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {!data.empty && tab === 'insights' && (
+        <div className="grid min-h-0 flex-1 auto-rows-fr grid-cols-1 gap-3 lg:grid-cols-2">
           <Panel title="Payment Method Mix" subtitle="Money collected by payment channel">
-            <div className="h-[276px] w-full">
+            <div className="min-h-0 w-full flex-1">
               {data.paymentMethods.every((p) => p.amount === 0) ? (
                 <ChartEmpty label="No payments collected yet" />
               ) : (
@@ -484,7 +479,7 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
           </Panel>
 
           <Panel title="Order Status Breakdown" subtitle="Paid, partial and unpaid orders">
-            <div className="h-[276px] w-full">
+            <div className="min-h-0 w-full flex-1">
               {data.statusBreakdown.length === 0 ? (
                 <ChartEmpty label="No orders in this period" />
               ) : (
@@ -510,6 +505,19 @@ export default function AnalyticsDashboard({ range = '7d' }: { range?: RangeId }
                   </PieChart>
                 </ResponsiveContainer>
               )}
+            </div>
+          </Panel>
+          <Panel title="Refunds & Reversals" subtitle="Completed refunds and recorded reversals" className="lg:col-span-2">
+            <div className="min-h-0 w-full flex-1">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                <BarChart data={giveBacks} margin={{ top: 8, right: 16, left: 8, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
+                  <XAxis dataKey="name" tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} />
+                  <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} width={64} />
+                  <Tooltip cursor={TOOLTIP_CURSOR} content={(p) => <ChartTooltip {...p} nameMap={{ amount: 'Amount' }} valueMap={{ amount: currency }} />} />
+                  <Bar dataKey="amount" fill={CHART_INK} radius={[4, 4, 0, 0]} maxBarSize={36} />
+                </BarChart>
+              </ResponsiveContainer>
             </div>
           </Panel>
         </div>

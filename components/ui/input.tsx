@@ -1,8 +1,31 @@
+'use client';
+
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
+import { DateField } from "@/components/ui/date-field"
 
 function Input({ className, type, ...props }: React.ComponentProps<"input">) {
+  if (type === "date") {
+    return (
+      <DateField
+        id={props.id}
+        value={typeof props.value === "string" ? props.value : ""}
+        onChange={(iso) => {
+          props.onChange?.({
+            target: { value: iso },
+            currentTarget: { value: iso },
+          } as React.ChangeEvent<HTMLInputElement>);
+        }}
+        placeholder={props.placeholder ?? "Pick a date"}
+        ariaLabel={props["aria-label"]}
+        className={className}
+        disabled={props.disabled}
+        min={typeof props.min === "string" ? props.min : undefined}
+        max={typeof props.max === "string" ? props.max : undefined}
+      />
+    );
+  }
   return (
     <input
       type={type}

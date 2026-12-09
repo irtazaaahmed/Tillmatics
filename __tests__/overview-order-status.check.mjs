@@ -8,6 +8,10 @@ const errors = [];
 
 async function openOverview(empty = false) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  // Seeded localStorage must stay local: the live sync engine would push it to the
+  // cloud and pull other devices' orders back over the empty case.
+  await context.route('**/api/sync*', (route) => route.abort());
+  await context.route('**/api/orders/sync*', (route) => route.abort());
   await context.addInitScript(empty => {
     const stages = ['served', 'closed', 'kitchen', 'preparing', 'new', 'ready', undefined, 'closed', 'preparing'];
     const orders = empty ? [] : stages.map((stage, index) => ({
@@ -52,18 +56,19 @@ try {
   await checkTiles(full.card, { counts: ['2', '2', '3', '2'], percentages: ['22%', '22%', '33%', '22%'] });
   assert.equal(await full.card.locator('svg path').count(), 5);
   if (process.env.POS_TEST_SCREENSHOT) await full.card.screenshot({ path: process.env.POS_TEST_SCREENSHOT });
-  // Housekeeping is its own tier now, so the old "directly below the dial" geometry becomes two
-  // honest claims: the row stays even, and the whole tier sits under the money.
+  // The service cards and the storage dial share the overview-main grid under the money
+  // tier, so the old tier-separation claim becomes: same row as the dial, one height,
+  // and the whole grid below the money strip.
   const placement = await full.card.evaluate((e) => {
-    const row = e.closest('[data-overview-grid="needs"]');
-    const storage = Array.from(row.children).find(el => el.textContent.includes('Data Storage'));
+    const grid = e.closest('[data-overview-grid="overview-main"]');
+    const storage = Array.from(grid.querySelectorAll('[data-slot="card"]')).find(el => el.textContent.includes('Data Storage'));
     const money = document.querySelector('[data-overview-tier="money"]');
     const r = e.getBoundingClientRect(), s = storage.getBoundingClientRect(), m = money.getBoundingClientRect();
-    return { top: r.top, height: r.height, storageTop: s.top, storageHeight: s.height, moneyBottom: m.bottom, opsTop: row.getBoundingClientRect().top };
+    return { top: r.top, height: r.height, storageTop: s.top, storageHeight: s.height, moneyBottom: m.bottom, gridTop: grid.getBoundingClientRect().top };
   });
   assert.ok(Math.abs(placement.top - placement.storageTop) < 0.1, 'shares its row with the storage dial');
   assert.ok(Math.abs(placement.height - placement.storageHeight) < 0.1, 'the row is one height');
-  assert.ok(placement.opsTop > placement.moneyBottom, 'service state sits below the money on purpose');
+  assert.ok(placement.gridTop > placement.moneyBottom, 'service state sits below the money on purpose');
   await full.page.locator('[aria-label="Filter by period"]').click();
   await full.page.getByRole('option', { name: 'Last 30 Days', exact: true }).click();
   await full.page.waitForTimeout(2200);

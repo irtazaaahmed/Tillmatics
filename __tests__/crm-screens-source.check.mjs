@@ -21,7 +21,9 @@ assert.match(coupons, /import \{[^}]*usePosOrders[^}]*\} from '@\/lib\/pos-store
 assert.match(coupons, /from '@\/lib\/coupon-store'/, 'usage figures come through the coupon store');
 assert.ok(!coupons.includes('usedCount'), 'the till\'s unused per-rule counter appears nowhere on the screen');
 assert.ok(!coupons.includes('incrementDiscountUsage'), 'the dead usage counter is never invoked');
-assert.match(coupons, /startsWith\('DISC-coupon-'\)/, 'till rules are listed through the coupon namespace only');
+assert.ok(!coupons.includes('DISC-coupon-'), 'the coupon namespace is minted by the store (ruleIdFor), never hand-rolled on the screen');
+assert.match(coupons, /issueTillRule/, 'issuing a till rule goes through the coupon store');
+assert.match(clean('lib/coupon-store.ts'), /DISC-coupon-\$\{code\}/, 'the store still owns the DISC-coupon- namespace the till picker filters on');
 
 /* 2 — no screen-side audit writes; the stores own that path. */
 for (const [name, src] of [['coupons-screen', coupons], ['feedback-screen', feedback]]) {
@@ -31,7 +33,7 @@ for (const [name, src] of [['coupons-screen', coupons], ['feedback-screen', feed
 
 /* 3 — no tip, gratuity, or per-waiter metric is rendered. */
 const words = /tip|gratuit|waiter|service score/i;
-const metricLabels = (src) => [...src.matchAll(/<Metric\s[^>]*?label="([^"]*)"/gs)].map((m) => m[1]);
+const metricLabels = (src) => [...src.matchAll(/<(?:Metric|StatCard)\s[^>]*?label="([^"]*)"/gs)].map((m) => m[1]);
 assert.ok(metricLabels(coupons).length >= 4 && metricLabels(feedback).length >= 8, 'both screens render their metric strips');
 for (const label of [...metricLabels(coupons), ...metricLabels(feedback)]) {
   assert.ok(!words.test(label), `metric label "${label}" would display an unsupported figure`);

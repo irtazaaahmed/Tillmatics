@@ -1,33 +1,30 @@
 'use client';
 
-// Accounting ▸ Chart of Accounts.
-//
-// The fixture screen: the seeded PKR-restaurant chart, the venue's own accounts
-// added beneath it, cost-centre names, and period close/reopen. Every balance
-// shown is DERIVED from posted journal entries for all time — this screen stores
-// no number. It says plainly at the top that no transactions are seeded, because
-// that distinction is the whole point of the module.
+// Accounting ▸ Chart of Accounts — Seeded & Custom Accounts Tree + Period Close Control.
 
-import { useMemo, useState } from 'react';
-import { Lock, CircleCheck, Layers3, Plus } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  FIELD,
-  Metric,
-  Panel,
-  Scroll,
-  StatusChip,
-  EmptyState,
-  type TableColumn,
-  Table,
-  TABLE_CELL,
-  TABLE_ROW,
-  Toolbar,
-} from '@/components/shared/module-ui';
+  ChevronDown,
+  CircleCheck,
+  Layers3,
+  Lock,
+  Scale,
+  Search,
+  Unlock,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  useToast,
+} from '@/components/inventory/inventory-ui';
 import {
   addAccount,
-  addCostCentre,
   closePeriod,
   reopenPeriod,
   trialBalance,
@@ -35,9 +32,20 @@ import {
   type AccountType,
 } from '@/lib/accounting-store';
 import { formatMoney } from '@/lib/pos-store';
-import { cn } from '@/lib/utils';
+
+/* -------------------------------- Constants ------------------------------- */
 
 const rs = (paisa: number) => formatMoney(paisa / 100, true);
+
+type TypeFilter = 'all' | AccountType;
+
+const TYPE_OPTIONS: { key: TypeFilter; label: string }[] = [
+  { key: 'all', label: 'All Types' },
+  { key: 'asset', label: 'Asset' },
+  { key: 'liability', label: 'Liability' },
+  { key: 'revenue', label: 'Revenue' },
+  { key: 'expense', label: 'Expense' },
+];
 
 const TYPE_LABEL: Record<AccountType, string> = {
   asset: 'Asset',
@@ -46,205 +54,457 @@ const TYPE_LABEL: Record<AccountType, string> = {
   expense: 'Expense',
 };
 
-const treeColumns: TableColumn[] = [
-  { label: 'Code', width: 84 },
-  { label: 'Account', width: 320 },
-  { label: 'Type', width: 110 },
-  { label: 'Debits', width: 140, align: 'right' },
-  { label: 'Credits', width: 140, align: 'right' },
-  { label: 'Net', width: 140, align: 'right' },
-];
+const TYPE_TONE: Record<AccountType, string> = {
+  asset: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
+  liability: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  revenue: 'bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-600/15',
+  expense: 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-600/15',
+};
+
+const COL_WIDTHS = [100, 290, 120, 135, 135, 145];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function ColGroup({ widths }: { widths: number[] }) {
+  return (
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
+}
+
+/* ---------------------------------- Root ---------------------------------- */
 
 export default function ChartOfAccountsScreen() {
   const { accounts, entries, closedPeriods, costCentres } = useAccounting();
-  const [form, setForm] = useState({ code: '', name: '', type: 'expense' as AccountType, isHeader: false, parentCode: '' });
-  const [centreName, setCentreName] = useState('');
-  const [month, setMonth] = useState('');
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
+  const { push } = useToast();
 
-  // All-time movement per account, derived fresh on every render — a stored
-  // balance here would be a second version of money, which is what broke every
-  // other "accounting" attempt at a till.
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [typeOpen, setTypeOpen] = useState(false);
+
+  // Add Account modal
+  const [addOpen, setAddOpen] = useState(false);
+  const [code, setCode] = useState('');
+  const [name, setName] = useState('');
+  const [type, setType] = useState<AccountType>('expense');
+  const [isHeader, setIsHeader] = useState(false);
+  const [parentCode, setParentCode] = useState('');
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  // Period Close modal
+  const [periodsOpen, setPeriodsOpen] = useState(false);
+  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+
+  useEffect(() => {
+    const onNew = () => {
+      setCode('');
+      setName('');
+      setType('expense');
+      setIsHeader(false);
+      setParentCode('');
+      setFormErr(null);
+      setAddOpen(true);
+    };
+    const onPeriods = () => setPeriodsOpen(true);
+    window.addEventListener('pos:acc-new-account', onNew as EventListener);
+    window.addEventListener('pos:acc-periods', onPeriods as EventListener);
+    return () => {
+      window.removeEventListener('pos:acc-new-account', onNew as EventListener);
+      window.removeEventListener('pos:acc-periods', onPeriods as EventListener);
+    };
+  }, []);
+
   const tb = useMemo(() => trialBalance(entries, null), [entries]);
   const byCode = useMemo(() => new Map(tb.rows.map((r) => [r.account.code, r])), [tb]);
+  const headerTotals = useMemo(() => {
+    const map = new Map<string, { debit: number; credit: number }>();
+    for (const a of accounts) {
+      if (a.isHeader || !a.parentCode) continue;
+      const row = byCode.get(a.code);
+      if (!row) continue;
+      const cur = map.get(a.parentCode) ?? { debit: 0, credit: 0 };
+      cur.debit += row.debit;
+      cur.credit += row.credit;
+      map.set(a.parentCode, cur);
+    }
+    return map;
+  }, [accounts, byCode]);
   const leaves = accounts.filter((a) => !a.isHeader).length;
+  const headerOptions = useMemo(
+    () => accounts.filter((a) => a.isHeader && a.type === type),
+    [accounts, type],
+  );
 
-  function submitAccount(e: React.FormEvent) {
-    e.preventDefault();
-    const out = addAccount({
-      code: form.code,
-      name: form.name,
-      type: form.type,
-      isHeader: form.isHeader,
-      parentCode: form.isHeader ? null : form.parentCode || null,
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return accounts.filter((a) => {
+      if (typeFilter !== 'all' && a.type !== typeFilter) return false;
+      if (!q) return true;
+      return [a.code, a.name, TYPE_LABEL[a.type]].some((v) => v.toLowerCase().includes(q));
     });
-    if (!out.ok) return setFeedback({ kind: 'bad', text: out.error ?? 'Could not add that account.' });
-    setFeedback({ kind: 'ok', text: `${form.code} ${form.name.trim()} added to the chart.` });
-    setForm({ code: '', name: '', type: 'expense', isHeader: false, parentCode: '' });
-  }
+  }, [accounts, typeFilter, search]);
 
-  const label = (kind: 'ok' | 'bad') =>
-    kind === 'ok' ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300';
+  const handleAddAccount = () => {
+    const out = addAccount({
+      code: code.trim(),
+      name: name.trim(),
+      type,
+      isHeader,
+      parentCode: isHeader ? null : parentCode || null,
+    });
+    if (!out.ok) {
+      setFormErr(out.error ?? 'Could not add account.');
+      return;
+    }
+    push(`Added account ${code.trim()} ${name.trim()}`);
+    setAddOpen(false);
+  };
+
+  const handleCloseMonth = () => {
+    const out = closePeriod(month.trim());
+    if (!out.ok) {
+      push(out.error ?? 'Could not close period.');
+      return;
+    }
+    push(`Closed accounting period ${month.trim()}`);
+  };
+
+  const handleReopenMonth = (m: string) => {
+    const out = reopenPeriod(m);
+    if (!out.ok) {
+      push(out.error ?? 'Could not reopen period.');
+      return;
+    }
+    push(`Reopened accounting period ${m}`);
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Posting accounts" value={leaves} hint={`${accounts.length - leaves} group headers structure the chart`} icon={Layers3} />
-        <Metric label="Journal entries" value={entries.length} hint="Posted by the venue or imported from operations — none are seeded" icon={Lock} />
-        <Metric label="Total debits" value={rs(tb.debitTotal)} hint="All time, derived from posted lines" icon={CircleCheck} tone={tb.balanced ? 'good' : 'bad'} />
-        <Metric label="Total credits" value={rs(tb.creditTotal)} hint={tb.balanced ? 'Debits equal credits to the paisa' : 'Out of balance — a posted entry is wrong'} icon={CircleCheck} tone={tb.balanced ? 'good' : 'bad'} />
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Posting Accounts"
+          value={String(leaves)}
+          delta=""
+          positive
+          hint={`${accounts.length - leaves} header groups · ${accounts.length} total`}
+          icon={Layers3}
+        />
+        <StatCard
+          label="Journal Entries"
+          value={String(entries.length)}
+          delta=""
+          positive
+          hint="All balances derived live from journal"
+          icon={CircleCheck}
+        />
+        <StatCard
+          label="Total Debits"
+          value={rs(tb.debitTotal)}
+          delta=""
+          positive={tb.debitTotal === tb.creditTotal}
+          hint={`Credits ${rs(tb.creditTotal)}`}
+          icon={Scale}
+        />
+        <StatCard
+          label="Closed Periods"
+          value={String(closedPeriods.length)}
+          delta=""
+          positive
+          hint={`${costCentres.filter((c) => c.active).length} active cost centres`}
+          icon={Lock}
+        />
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <Panel
-          title="Chart of accounts"
-          subtitle="The chart is a fixture — seeded because every PKR restaurant needs these accounts. Entries and balances are never seeded; they only come from postings."
-          className="min-h-0 flex-1"
-        >
-          {accounts.length === 0 ? (
-            <EmptyState icon={Layers3} title="No accounts" description="Add the first account with the form beside this list." />
-          ) : (
-            <Table columns={treeColumns} caption="Chart of accounts with all-time movements" ariaLabel="Chart of accounts">
-              {[...accounts]
-                .sort((a, b) => (a.code < b.code ? -1 : 1))
-                .map((a) => {
-                  const row = byCode.get(a.code);
-                  const net = (row?.debit ?? 0) - (row?.credit ?? 0);
-                  if (a.isHeader) {
-                    return (
-                      <tr key={a.code} className={cn(TABLE_ROW, 'bg-muted/40')}>
-                        <td className={cn(TABLE_CELL, 'pl-4 font-mono text-[11px] font-bold tabular-nums text-muted-foreground')}>{a.code}</td>
-                        <td className={cn(TABLE_CELL, 'font-bold uppercase tracking-[0.06em] text-foreground')}>{a.name}</td>
-                        <td className={TABLE_CELL}><StatusChip tone="idle" label={TYPE_LABEL[a.type]} /></td>
-                        <td colSpan={3} className={cn(TABLE_CELL, 'text-[11px] italic text-muted-foreground')}>Header — postings go to the accounts beneath it</td>
-                      </tr>
-                    );
-                  }
+      {/* Row 2: Streamlined Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search account code, name, or type..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+
+        <Popover open={typeOpen} onOpenChange={setTypeOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{TYPE_OPTIONS.find((t) => t.key === typeFilter)?.label}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-gray-400 transition-transform ${typeOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl"
+          >
+            {TYPE_OPTIONS.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => {
+                  setTypeFilter(t.key);
+                  setTypeOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  typeFilter === t.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Code</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Account</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Type</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Debits</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Credits</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Net Balance</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No accounts match your filter" />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((a) => {
+                  const row = a.isHeader ? headerTotals.get(a.code) : byCode.get(a.code);
+                  const debit = row?.debit ?? 0;
+                  const credit = row?.credit ?? 0;
+                  const net = debit - credit;
                   return (
-                    <tr key={a.code} className={TABLE_ROW}>
-                      <td className={cn(TABLE_CELL, 'pl-4 font-mono text-[11px] tabular-nums text-muted-foreground')}>{a.code}</td>
-                      <td className={cn(TABLE_CELL, 'font-medium text-foreground')}>{a.name}</td>
-                      <td className={cn(TABLE_CELL, 'text-[11px] text-muted-foreground')}>{TYPE_LABEL[a.type]}</td>
-                      <td className={cn(TABLE_CELL, 'text-right tabular-nums text-foreground')}>{row?.debit ? rs(row.debit) : <span className="text-muted-foreground">—</span>}</td>
-                      <td className={cn(TABLE_CELL, 'text-right tabular-nums text-foreground')}>{row?.credit ? rs(row.credit) : <span className="text-muted-foreground">—</span>}</td>
-                      <td className={cn(TABLE_CELL, 'text-right font-semibold tabular-nums', net < 0 ? 'text-amber-700 dark:text-amber-300' : 'text-foreground')}>
-                        {row ? rs(net) : <span className="text-muted-foreground">—</span>}
+                    <tr
+                      key={a.code}
+                      onClick={() => {
+                        if (!a.isHeader) {
+                          window.dispatchEvent(
+                            new CustomEvent('pos:acc-open-ledger', { detail: { accountCode: a.code } }),
+                          );
+                        }
+                      }}
+                      title={a.isHeader ? undefined : 'View General Ledger for this account'}
+                      className={`transition-colors hover:bg-gray-50 ${
+                        a.isHeader ? 'bg-gray-50/70' : 'cursor-pointer'
+                      }`}
+                    >
+                      <td className="px-3 py-2.5 align-middle font-mono text-[11px] font-semibold text-gray-900">
+                        {a.code}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span
+                          className={`block truncate ${
+                            a.isHeader ? 'font-bold text-gray-900' : 'pl-3 font-medium text-gray-800'
+                          }`}
+                        >
+                          {a.name}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle">
+                        <span
+                          className={`inline-flex items-center justify-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${TYPE_TONE[a.type]}`}
+                        >
+                          {TYPE_LABEL[a.type]}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                        {debit > 0 ? rs(debit) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 align-middle tabular-nums text-gray-700">
+                        {credit > 0 ? rs(credit) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-middle font-semibold tabular-nums text-gray-900">
+                        {debit === 0 && credit === 0 ? '—' : rs(net)}
                       </td>
                     </tr>
                   );
-                })}
-            </Table>
-          )}
-        </Panel>
-
-        <Scroll className="flex min-h-0 flex-col gap-3">
-          <Panel title="Add an account" subtitle="Venue-specific accounts slot under the seeded group headers.">
-            <form onSubmit={submitAccount} className="flex flex-col gap-3 p-4">
-              <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-2">
-                <div>
-                  <label htmlFor="coa-code" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Code</label>
-                  <input id="coa-code" value={form.code} onChange={(e) => setForm((f) => ({ ...f, code: e.target.value }))} placeholder="6600" className={cn(FIELD, 'w-full tabular-nums')} inputMode="numeric" />
-                </div>
-                <div>
-                  <label htmlFor="coa-name" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Name</label>
-                  <input id="coa-name" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="Bin / sanitation" className={cn(FIELD, 'w-full')} />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label htmlFor="coa-type" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Type</label>
-                  <select id="coa-type" value={form.type} onChange={(e) => setForm((f) => ({ ...f, type: e.target.value as AccountType }))} className={cn(FIELD, 'w-full')}>
-                    {(Object.keys(TYPE_LABEL) as AccountType[]).map((t) => (
-                      <option key={t} value={t}>{TYPE_LABEL[t]}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="coa-parent" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Group header</label>
-                  <select id="coa-parent" value={form.parentCode} disabled={form.isHeader} onChange={(e) => setForm((f) => ({ ...f, parentCode: e.target.value }))} className={cn(FIELD, 'w-full')}>
-                    <option value="">No parent</option>
-                    {accounts.filter((a) => a.isHeader).map((a) => (
-                      <option key={a.code} value={a.code}>{a.code} — {a.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <label htmlFor="coa-header" className="flex items-center gap-2 text-[12px] text-foreground">
-                <input id="coa-header" type="checkbox" checked={form.isHeader} onChange={(e) => setForm((f) => ({ ...f, isHeader: e.target.checked }))} className="h-3.5 w-3.5 rounded border-border" />
-                This is a group header (takes no postings)
-              </label>
-              <button type="submit" className={cn(BTN_PRIMARY, 'w-full justify-center')}>
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add account
-              </button>
-            </form>
-          </Panel>
-
-          <Panel title="Cost centres" subtitle="Labels for who a cost belongs to — the rollup lives on the Cost Centres screen.">
-            <div className="flex flex-col gap-3 p-4">
-              <form
-                className="flex gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const out = addCostCentre(centreName);
-                  if (!out.ok) return setFeedback({ kind: 'bad', text: out.error ?? 'Could not add that centre.' });
-                  setFeedback({ kind: 'ok', text: `Cost centre "${centreName.trim()}" added.` });
-                  setCentreName('');
-                }}
-              >
-                <label htmlFor="coa-centre" className="sr-only">New cost centre name</label>
-                <input id="coa-centre" value={centreName} onChange={(e) => setCentreName(e.target.value)} placeholder="e.g. Courtyard" className={cn(FIELD, 'min-w-0 flex-1')} />
-                <button type="submit" disabled={!centreName.trim()} className={BTN_PRIMARY}>Add</button>
-              </form>
-              <ul className="flex flex-wrap gap-1.5">
-                {costCentres.map((c) => (
-                  <li key={c.id}>
-                    <StatusChip tone={c.active ? 'good' : 'idle'} label={c.name} />
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </Panel>
-
-          <Panel title="Closed periods" subtitle="Nothing posts into a closed month — exactly what the Journal screen will refuse.">
-            <div className="flex flex-col gap-3 p-4">
-              {closedPeriods.length ? (
-                <ul className="flex flex-wrap gap-1.5">
-                  {closedPeriods.map((m) => (
-                    <li key={m} className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 py-0.5 pl-2.5 pr-1 text-[11px] font-semibold tabular-nums text-foreground">
-                      {m}
-                      <button type="button" onClick={() => reopenPeriod(m)} className={cn(BTN_GHOST, 'h-6 px-2 text-[10px]')} aria-label={`Reopen ${m}`}>
-                        Reopen
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-[11px] text-muted-foreground">No period is closed. Every posted month stays open to corrections.</p>
+                })
               )}
-              <Toolbar>
-                <label htmlFor="coa-month" className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Close month</label>
-                <input id="coa-month" value={month} onChange={(e) => setMonth(e.target.value)} placeholder="2026-11" className={cn(FIELD, 'w-28 tabular-nums')} />
-                <button
-                  type="button"
-                  className={BTN_GHOST}
-                  onClick={() => {
-                    const out = closePeriod(month);
-                    if (!out.ok) return setFeedback({ kind: 'bad', text: out.error ?? 'Could not close that period.' });
-                    setFeedback({ kind: 'ok', text: `${month} is closed — the journal will refuse postings dated inside it.` });
-                    setMonth('');
+            </tbody>
+          </table>
+        </div>
+
+        <div className="shrink-0 overflow-x-hidden border-t border-gray-200 bg-gray-50">
+          <table
+            data-erp-table="true"
+            className="w-full border-collapse text-[12px]"
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <tfoot className="font-semibold">
+              <tr className="tabular-nums">
+                <td className="text-gray-900">Total ({filtered.length})</td>
+                <td />
+                <td />
+                <td className="text-gray-900">{rs(tb.debitTotal)}</td>
+                <td className="text-gray-900">{rs(tb.creditTotal)}</td>
+                <td className="text-right text-emerald-700">{rs(tb.debitTotal - tb.creditTotal)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+
+      {/* Add Account Modal */}
+      {addOpen && (
+        <Modal
+          open={addOpen}
+          onClose={() => setAddOpen(false)}
+          title="Add Account"
+          subtitle="Extend the chart of accounts with a new header or posting account"
+          maxWidth="max-w-md"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setAddOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleAddAccount}>Add Account</Button>
+            </>
+          }
+        >
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Account Code *</FieldLabel>
+                <Input
+                  value={code}
+                  onChange={(e) => {
+                    setCode(e.target.value);
+                    setFormErr(null);
+                  }}
+                  placeholder="e.g. 5210"
+                />
+              </div>
+              <div>
+                <FieldLabel>Account Type *</FieldLabel>
+                <Select
+                  value={type}
+                  onChange={(e) => {
+                    setType(e.target.value as AccountType);
+                    setParentCode('');
                   }}
                 >
-                  <Lock className="h-3.5 w-3.5" aria-hidden="true" /> Close
-                </button>
-              </Toolbar>
+                  <option value="asset">Asset</option>
+                  <option value="liability">Liability</option>
+                  <option value="revenue">Revenue</option>
+                  <option value="expense">Expense</option>
+                </Select>
+              </div>
             </div>
-          </Panel>
+            <div>
+              <FieldLabel>Account Name *</FieldLabel>
+              <Input
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setFormErr(null);
+                }}
+                placeholder="e.g. Generator Diesel & Fuel"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-gray-700">
+              <input
+                type="checkbox"
+                checked={isHeader}
+                onChange={(e) => setIsHeader(e.target.checked)}
+                className="h-4 w-4 rounded border-gray-300 accent-black"
+              />
+              Header group (cannot receive direct journal postings)
+            </label>
+            {!isHeader && headerOptions.length > 0 && (
+              <div>
+                <FieldLabel>Parent Group (Optional)</FieldLabel>
+                <Select value={parentCode} onChange={(e) => setParentCode(e.target.value)}>
+                  <option value="">None</option>
+                  {headerOptions.map((h) => (
+                    <option key={h.code} value={h.code}>
+                      {h.code} — {h.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+            {formErr && <p className="text-xs font-medium text-red-600">{formErr}</p>}
+          </div>
+        </Modal>
+      )}
 
-          <p role="status" aria-live="polite" className="min-h-[16px] px-1 text-[11px] leading-relaxed">
-            {feedback && <span className={label(feedback.kind)}>{feedback.text}</span>}
-          </p>
-        </Scroll>
-      </div>
+      {/* Period Close / Reopen Modal */}
+      {periodsOpen && (
+        <Modal
+          open={periodsOpen}
+          onClose={() => setPeriodsOpen(false)}
+          title="Accounting Periods"
+          subtitle="Lock a month to prevent backdated journal postings, or reopen to adjust"
+          maxWidth="max-w-md"
+          footer={
+            <Button variant="secondary" onClick={() => setPeriodsOpen(false)}>
+              Close
+            </Button>
+          }
+        >
+          <div className="space-y-4">
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <FieldLabel>Month (YYYY-MM)</FieldLabel>
+                <Input value={month} onChange={(e) => setMonth(e.target.value)} placeholder="2026-12" />
+              </div>
+              <Button onClick={handleCloseMonth}>
+                <Lock className="h-3.5 w-3.5" />
+                Close Month
+              </Button>
+            </div>
+
+            {closedPeriods.length === 0 ? (
+              <p className="rounded-lg border border-gray-200 bg-gray-50 py-6 text-center text-xs text-gray-400">
+                No periods are closed yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-gray-100 rounded-lg border border-gray-200">
+                {closedPeriods.map((m) => (
+                  <div key={m} className="flex items-center justify-between px-3.5 py-2.5 text-xs">
+                    <span className="font-mono font-semibold text-gray-900">{m}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleReopenMonth(m)}
+                      className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                    >
+                      <Unlock className="h-3 w-3" />
+                      Reopen
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

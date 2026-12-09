@@ -29,7 +29,7 @@ export type PeriodOption = {
   id: PeriodId;
   label: string;
   type: PeriodType;
-  /** Number of distinct days this option covers (used to scale mock data). */
+  /** Number of distinct days this option covers. */
   days: number;
   /** How many days ago the option's range starts (inclusive). */
   startOffset: number;

@@ -51,14 +51,18 @@ for (const abs of files) {
     ok(`${rel}:${i + 1} still prints Rs — ${t.slice(0, 70)}`, false);
   });
 
-  if (src.includes('getCurrency(') && rel !== 'lib/pos-store.ts') {
+  // formatMoney() reads the live symbol inside pos-store, so a screen that went
+  // through it is as currency-aware as one that calls getCurrency() itself.
+  if ((src.includes('getCurrency(') || src.includes('formatMoney(')) && rel !== 'lib/pos-store.ts') {
     users++;
-    ok(`${rel} uses getCurrency without importing it`,
-      /import\s*\{[^}]*\bgetCurrency\b[^}]*\}\s*from\s*['"]@\/lib\/pos-store['"]/.test(src));
+    if (src.includes('getCurrency(')) {
+      ok(`${rel} uses getCurrency without importing it`,
+        /import\s*\{[^}]*\bgetCurrency\b[^}]*\}\s*from\s*['"]@\/lib\/pos-store['"]/.test(src));
+    }
   }
 }
 
-ok('no file lost its getCurrency import', users >= 30);
+ok('no file lost its live-currency import', users >= 30);
 ok('the formatter still prefixes with the live symbol',
   readFileSync(join(ROOT, 'lib/pos-store.ts'), 'utf8').includes('`${symbol} ${value}`'));
 

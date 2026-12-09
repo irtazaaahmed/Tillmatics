@@ -127,7 +127,7 @@ export default function LowStock() {
   if (lowItems.length === 0) {
     return (
       <div className="flex flex-col gap-5">
-        <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+        <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
           <StatCard label="Items Below Reorder" value="0" delta="" positive hint="At or under reorder point" icon={AlertTriangle} />
           <StatCard label="Out of Stock" value="0" delta="" positive hint="Zero on hand" icon={PackageX} />
           <StatCard label="Est. Reorder Cost" value={money(0)} delta="" positive hint="To restock to par" icon={Wallet} />
@@ -154,7 +154,7 @@ export default function LowStock() {
     <div className="flex flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 bg-gray-50 pb-5">
       {/* KPIs */}
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Items Below Reorder" value={String(kpis.belowReorder)} delta="" positive hint="At or under reorder point" icon={AlertTriangle} />
         <StatCard label="Out of Stock" value={String(kpis.outOfStock)} delta="" positive hint="Zero on hand" icon={PackageX} />
         <StatCard label="Est. Reorder Cost" value={money(kpis.estReorderCost)} delta="" positive hint="To restock to par" icon={Wallet} />
@@ -182,7 +182,7 @@ export default function LowStock() {
       {/* Table */}
       <Card className="overflow-hidden">
         <div className="inv-no-scrollbar overflow-x-auto">
-          <table className="w-full table-fixed border-collapse text-sm" style={{ minWidth: LOW_TABLE_MIN_WIDTH }}>
+          <table data-erp-table="true" className="w-full table-fixed border-collapse text-sm" style={{ minWidth: LOW_TABLE_MIN_WIDTH }}>
             <LowColGroup />
             <thead>
               <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[13px] text-white/90 shadow-sm">

@@ -2,6 +2,11 @@ import type { Metadata, Viewport } from 'next';
 import React from 'react';
 import { Analytics } from '@vercel/analytics/next';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { StandaloneThemeToggle } from '@/components/admin/theme-toggle';
+import { ThemeSync } from '@/hooks/useThemeChoice';
+import { ErpTableTagWidthSync } from '@/components/erp-table-tag-width-sync';
+import { DemoPurgeGate } from '@/components/demo-purge-gate';
+import { DesktopStorageSync } from '@/lib/desktop-storage-sync';
 import './globals.css';
 
 const siteUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
@@ -87,7 +92,7 @@ export const viewport: Viewport = {
   maximumScale: 5,
   userScalable: true,
   viewportFit: 'cover',
-  colorScheme: 'light dark',
+  colorScheme: 'light',
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#ffffff' },
     { media: '(prefers-color-scheme: dark)', color: '#09090b' },
@@ -129,21 +134,20 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="bg-white" suppressHydrationWarning>
+    <html lang="en" className="light bg-background" suppressHydrationWarning>
       <head>
         <link
           rel="preload"
-          href="/fonts/iJWKBXyIfDnIV7nBrXw.woff2"
+          href="/fonts/pxiEyp8kv8JHgFVrJJfecg.woff2"
           as="font"
           type="font/woff2"
           crossOrigin="anonymous"
         />
         <link rel="stylesheet" href="/fonts/fonts.css" />
-        {/* The scheme is decided before first paint, so a dark session never
-            flashes the light surfaces while React boots. */}
+        {/* Apply light mode before first paint, including previously saved dark sessions. */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem('theme');var d=t==='dark'||((t===null||t==='system')&&window.matchMedia('(prefers-color-scheme: dark)').matches);var c=document.documentElement.classList;c.toggle('dark',d);c.toggle('light',!d);}catch(e){}})();`,
+            __html: `(function(){var root=document.documentElement;root.classList.remove('dark');root.classList.add('light');})();`,
           }}
         />
         <script
@@ -151,7 +155,12 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
       </head>
-      <body className="font-sans antialiased bg-white text-foreground">
+      <body className="font-sans antialiased bg-background text-foreground">
+        <ThemeSync />
+        <DesktopStorageSync />
+        <DemoPurgeGate />
+        <ErpTableTagWidthSync />
+        <StandaloneThemeToggle />
         <TooltipProvider>
           {children}
           {process.env.NODE_ENV === 'production' && process.env.VERCEL === '1' && <Analytics />}

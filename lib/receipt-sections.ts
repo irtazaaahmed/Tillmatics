@@ -50,14 +50,18 @@ export const RECEIPT_SECTIONS: { id: ReceiptSectionId; label: string; hint: stri
   { id: 'payments', label: 'Payment details', hint: 'Tender, received, change and credit' },
   { id: 'thankYou', label: 'Thank-you line', hint: 'The closing sentence to the guest' },
   { id: 'poweredBy', label: 'Powered-by line', hint: 'The software credit under it' },
-  { id: 'fbrLogo', label: 'FBR logo', hint: 'Tax registration mark in the footer' },
-  { id: 'qrCode', label: 'QR scanner image', hint: 'Scan-to-pay code in the footer' },
+  { id: 'fbrLogo', label: 'Payment mark', hint: 'Only prints the mark you upload in Brand identity' },
+  { id: 'qrCode', label: 'QR scanner image', hint: 'Only prints the code you upload in Brand identity' },
 ];
 
 export type ReceiptVisibility = Record<ReceiptSectionId, boolean>;
 
-export const ALL_RECEIPT_VISIBLE: ReceiptVisibility = RECEIPT_SECTIONS.reduce(
-  (acc, { id }) => ({ ...acc, [id]: true }),
+/** Off until the owner turns them on: the software credit, and the two footer
+ *  images, which only have something to print once an image is uploaded. */
+const OFF_BY_DEFAULT: ReceiptSectionId[] = ['poweredBy', 'fbrLogo', 'qrCode'];
+
+const DEFAULT_RECEIPT_VISIBLE: ReceiptVisibility = RECEIPT_SECTIONS.reduce(
+  (acc, { id }) => ({ ...acc, [id]: !OFF_BY_DEFAULT.includes(id) }),
   {} as ReceiptVisibility,
 );
 
@@ -76,7 +80,7 @@ const RECEIPT_KEY = 'pos:settings:receipt';
 export function resolveReceiptSections(
   stored: Record<string, unknown> | null,
 ): ReceiptVisibility {
-  const next: ReceiptVisibility = { ...ALL_RECEIPT_VISIBLE };
+  const next: ReceiptVisibility = { ...DEFAULT_RECEIPT_VISIBLE };
   if (!stored) return next;
 
   for (const { id } of RECEIPT_SECTIONS) {
@@ -89,12 +93,12 @@ export function resolveReceiptSections(
 }
 
 export function readReceiptSections(): ReceiptVisibility {
-  if (typeof window === 'undefined') return ALL_RECEIPT_VISIBLE;
+  if (typeof window === 'undefined') return DEFAULT_RECEIPT_VISIBLE;
   try {
     const raw = localStorage.getItem(RECEIPT_KEY);
     return resolveReceiptSections(raw ? JSON.parse(raw) : null);
   } catch {
-    return ALL_RECEIPT_VISIBLE;
+    return DEFAULT_RECEIPT_VISIBLE;
   }
 }
 
@@ -114,7 +118,7 @@ export function writeReceiptSections(next: ReceiptVisibility): void {
 /** Defaults on the first paint, the saved switches after mount — the same shape
  *  as `useBrand()`, for the same hydration reason. */
 export function useReceiptSections(): ReceiptVisibility {
-  const [visible, setVisible] = useState<ReceiptVisibility>(ALL_RECEIPT_VISIBLE);
+  const [visible, setVisible] = useState<ReceiptVisibility>(DEFAULT_RECEIPT_VISIBLE);
 
   useEffect(() => {
     const sync = () => setVisible(readReceiptSections());

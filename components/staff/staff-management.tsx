@@ -40,7 +40,7 @@ import {perDayOf, rateOn, type SalaryRevision} from '@/lib/salary-history';
 import type {OvertimeRule} from '@/lib/overtime-rule';
 import {useExpenses, saveExpense, deleteExpense} from '@/lib/inventory-store';
 import {actorName} from '@/lib/session-store';
-import {FieldLabel, Input as InvInput} from '@/components/inventory/inventory-ui';
+import {EmptyPanel, FieldLabel, Input as InvInput} from '@/components/inventory/inventory-ui';
    import {Button} from '@/components/ui/button';
   import {Input} from '@/components/ui/input';
 import {Label} from '@/components/ui/label';
@@ -58,6 +58,7 @@ import {cn} from '@/lib/utils';
 import {ShiftDefinition} from '@/lib/pos-store';
 import {useShiftWindows, setShiftWindowEnabled, getShiftWindowEnabled, toShiftDefinition, minToHhmm, type ShiftWindow} from '@/lib/shift-windows';
 import {canApprove} from '@/lib/session-store';
+import { isHashedPin, maskPinDisplay } from '@/lib/pin-security';
 
 /** minute-of-day -> "6:00 AM" style label. */
 const shiftMinLabel = (min: number) => {
@@ -416,7 +417,7 @@ function Modal({
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent
-        showCloseButton={!cashierHeader}
+        showCloseButton={false}
         className={cn(
           'flex flex-col gap-0 p-0',
           overflowVisible ? 'overflow-visible' : 'overflow-hidden',
@@ -426,27 +427,25 @@ function Modal({
           panelClassName,
         )}
       >
-        {cashierHeader ? (
-          <DialogHeader className="flex flex-row items-center justify-between gap-2 space-y-0 border-none bg-black px-4 py-[15px] text-left shadow-none [&]:border-0">
-            <div className="flex flex-col gap-0.5">
-              <DialogTitle className="text-[14px] font-bold text-white">{title}</DialogTitle>
-              {subtitle && <DialogDescription className="text-xs text-gray-300">{subtitle}</DialogDescription>}
+        <DialogHeader className="flex flex-row items-center justify-between gap-3 space-y-0 border-none bg-black px-6 py-4 text-left shadow-none">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
+              <Users className="h-5 w-5 text-white" />
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              className="text-lg leading-none text-white transition-colors hover:text-gray-300"
-            >
-              ✕
-            </button>
-          </DialogHeader>
-        ) : (
-          <DialogHeader className="px-5 pt-5 text-left">
-            <DialogTitle className="text-base font-bold">{title}</DialogTitle>
-            {subtitle && <DialogDescription className="text-xs">{subtitle}</DialogDescription>}
-          </DialogHeader>
-        )}
+            <div className="min-w-0">
+              <DialogTitle className="truncate text-base font-bold text-white">{title}</DialogTitle>
+              {subtitle && <DialogDescription className="truncate text-xs text-gray-300">{subtitle}</DialogDescription>}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </DialogHeader>
         <div className={cn('min-h-0 flex-1 px-5 py-4 scrollbar-hide', overflowVisible ? 'overflow-visible' : 'overflow-auto')}>{children}</div>
         {footer && <DialogFooter className="px-5 pb-5 pt-1">{footer}</DialogFooter>}
       </DialogContent>
@@ -692,6 +691,7 @@ export default function StaffManagement({ initialTab = 'all', attView = 'roll', 
       const exists = prev.some((s) => s.id === m.id);
       return exists ? prev.map((s) => (s.id === m.id ? m : s)) : [...prev, m];
     });
+    if (isNew && ['waiter', 'rider'].includes(m.role)) openStaff(m.id);
     logActivity(isNew ? 'Added staff' : 'Edited staff', `${fullName(m)} · ${metaFor(m.role).label}`);
     setStaffDialogOpen(false);
   };
@@ -928,7 +928,7 @@ function AllStaffTab({
   return (
     <Screen>
       <div className="flex h-full min-h-0 flex-col gap-5">
-        <div className="grid w-full shrink-0 grid-cols-4 gap-2">
+        <div className="grid w-full shrink-0 grid-cols-4 gap-3">
           {listSummary.map((c) => (
             <div key={c.label} className="flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between">
@@ -1090,7 +1090,7 @@ function StaffCard({
             className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 opacity-0 transition-all hover:bg-gray-200 hover:text-gray-900 group-hover:opacity-100"
             aria-label="Edit"
           >
-            <Pencil className="h-4 w-4" />
+            <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
           </button>
         )}
       </div>
@@ -1211,11 +1211,11 @@ function RoleCard({
             <Eye className="h-3.5 w-3.5" />
           </IconBtn>
           <IconBtn label={`Edit ${label}`} onClick={onEdit}>
-            <Pencil className="h-3.5 w-3.5" />
+            <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
           </IconBtn>
           {onDelete && (
             <IconBtn label={`Delete ${label}`} danger onClick={onDelete}>
-              <Trash2 className="h-3.5 w-3.5" />
+              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
             </IconBtn>
           )}
         </div>
@@ -2460,8 +2460,8 @@ function MusterRoll({
   const CUTS_COL_W = 104;
   return (
     <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-gray-200 bg-white shadow-sm scrollbar-hide">
-      <table
-        className="w-full table-fixed border-separate border-spacing-0 text-[12px]"
+      <table data-erp-table="true"
+        className={`w-full table-fixed border-separate border-spacing-0 text-[12px]${rows.length === 0 ? ' h-full' : ''}`}
         style={{ minWidth: EMP_COL_W + days * DAY_COL_W + LATE_COL_W + CUTS_COL_W }}
       >
         <colgroup>
@@ -2497,8 +2497,8 @@ function MusterRoll({
         <tbody>
           {rows.length === 0 && (
             <tr>
-              <td colSpan={days + 3} className="px-4 py-8 text-center text-[12px] text-gray-400">
-                No employees match this filter.
+              <td colSpan={days + 3} className="px-3 py-0 align-middle">
+                <EmptyPanel row title="No employees match this filter." />
               </td>
             </tr>
           )}
@@ -2781,7 +2781,7 @@ function LeaveQueue({
         <Empty>No leave requests yet. Add one and it appears here for approval.</Empty>
       ) : (
         <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-gray-200 bg-white shadow-sm scrollbar-hide">
-          <table className="w-full text-[12px]">
+          <table data-erp-table="true" className="w-full text-[12px]">
             <thead>
               <tr className="border-b border-white/10 text-[12px] text-white/90 shadow-sm">
                 <th className="sticky top-0 z-10 whitespace-nowrap bg-gradient-to-b from-neutral-900 to-black py-3 pl-16 pr-3 text-left text-[12px] font-normal text-white">Employee</th>
@@ -3550,7 +3550,7 @@ function PayrollTab({
         )}
 
         <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-gray-200 bg-white shadow-sm scrollbar-hide">
-          <table className="w-full border-separate border-spacing-0 text-sm" style={{ tableLayout: 'fixed', minWidth }}>
+          <table data-erp-table="true" className={`w-full border-separate border-spacing-0 text-sm${rows.length === 0 ? ' h-full' : ''}`} style={{ tableLayout: 'fixed', minWidth }}>
             <colgroup>
               <col style={{ width: PAY_EMP_COL_W }} />
               <col style={{ width: PAY_TYPE_COL_W }} />
@@ -3578,8 +3578,8 @@ function PayrollTab({
             <tbody>
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="px-3 py-6 text-center text-xs text-gray-400">
-                    Nobody on the roster matches these filters.
+                  <td colSpan={9} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="Nobody on the roster matches these filters." />
                   </td>
                 </tr>
               )}
@@ -3782,7 +3782,7 @@ function ScheduleTab({ staff, metaFor }: { staff: StaffMember[]; metaFor: (role:
           <Empty>Nothing to roster yet — every employee is inactive.</Empty>
         ) : (
           <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-gray-200 bg-white shadow-sm scrollbar-hide">
-            <table
+            <table data-erp-table="true"
               className="w-full table-fixed border-separate border-spacing-0 text-[12px]"
               style={{ minWidth: ROSTER_EMP_COL_W + WEEK_DAYS.length * ROSTER_DAY_COL_W }}
             >
@@ -4549,10 +4549,11 @@ function StaffDrawer({
                   value={shiftSummary.count ? `${shiftSummary.title} · ${shiftSummary.hours}` : shiftSummary.hours}
                 />
                 <InfoCell icon={<CalendarDays className="h-3.5 w-3.5" />} label="Join date" value={staff.hireDate} />
-                <InfoCell icon={<ShieldCheck className="h-3.5 w-3.5" />} label="POS PIN" value={staff.pin ?? '—'} />
+                <InfoCell icon={<ShieldCheck className="h-3.5 w-3.5" />} label="POS PIN" value={maskPinDisplay(staff.pin)} />
                 {staff.idProof && <InfoCell icon={<ShieldCheck className="h-3.5 w-3.5" />} label="ID proof" value={staff.idProof} />}
                 {staff.address && <div className="col-span-2"><InfoCell icon={<Users className="h-3.5 w-3.5" />} label="Address" value={staff.address} /></div>}
               </div>
+
 
               <div className="grid grid-cols-3 gap-2">
                 <Stat label="Present" value={`${stats.present}d`} />
@@ -4923,13 +4924,10 @@ function InfoCell({ icon, label, value }: { icon: React.ReactNode; label: string
     </div>
   );
 }
+import { StatCard } from '@/components/reports/report-ui';
+
 function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl bg-white px-3 py-2.5 text-center">
-      <p className="text-lg font-bold tabular-nums text-gray-900">{value}</p>
-      <p className="text-xs text-gray-400">{label}</p>
-    </div>
-  );
+  return <StatCard label={label} value={value} delta="" positive />;
 }
 function Section({ title, action, card, children }: { title: string; action?: React.ReactNode; card?: boolean; children: React.ReactNode }) {
   const head = (
@@ -5175,7 +5173,7 @@ function StaffDialog({
   const [seededFor, setSeededFor] = useState<string | null>(null);
   const seedKey = `${open}-${editing?.id ?? 'new'}`;
   if (open && seededFor !== seedKey) {
-    setForm(editing ?? { ...blank });
+    setForm(editing ? { ...editing, pin: isHashedPin(editing.pin) ? '' : (editing.pin ?? '') } : { ...blank });
     setRoleOpen(false);
     setTypeOpen(false);
     setShowErrors(false);
@@ -5230,9 +5228,10 @@ function StaffDialog({
     // The POS PIN is entered by the manager — validation guarantees it exists,
     // is 6 digits, and is unique, so it is saved as typed (never generated).
     const linkedShiftIds = selectedShiftIds;
+    const enteredPin = (form.pin ?? '').trim();
     onSave({
       ...form,
-      pin: (form.pin ?? '').trim(),
+      pin: enteredPin || (editing && isHashedPin(editing.pin) ? editing.pin : ''),
       id: form.id || `s-${Date.now()}`,
       // Persist the full list, plus mirror the first into the legacy single
       // field so older readers (staff table, register period match) keep working.
@@ -5478,7 +5477,7 @@ function StaffDialog({
                   with POS/back-office access (cashier, manager, admin-owner)
                   carry a PIN, so the field only renders for those roles. */}
               {roleUsesPin(form.role) && (
-                <SField label="Password (POS PIN)" required>
+                <SField label="Password (POS PIN)" required={!editing || !isHashedPin(editing.pin)}>
                   <div className="relative">
                     <Input
                       id="sf-pin"
@@ -5488,7 +5487,7 @@ function StaffDialog({
                       inputMode="numeric"
                       autoComplete="off"
                       maxLength={6}
-                      placeholder="e.g. 123456"
+                      placeholder={editing && isHashedPin(editing.pin) ? 'Leave blank to keep current PIN' : 'e.g. 123456'}
                       aria-invalid={!!err('pin')}
                       /* Wide tracking only once digits exist, so the placeholder
                          renders with the same spacing as the other fields. */

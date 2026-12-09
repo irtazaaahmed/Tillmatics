@@ -16,7 +16,7 @@ import {
   HandPlatter,
   X,
 } from 'lucide-react';
-import { currency } from '@/components/reports/report-ui';
+import { currency, StatCard as Card } from '@/components/reports/report-ui';
 import {
   usePosOrders,
   usePosCounters,
@@ -27,13 +27,14 @@ import {
   orderOvertimeMs,
   CANCELLED_LINGER_MS,
   type PosOrder,
-  type PosCounter,
 } from '@/lib/pos-store';
 import {
   ORDER_TYPE_LABEL,
   orderLabel,
   effectiveKitchenStatus,
 } from '@/components/operations/operations-ui';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
+import { computeKitchenIntelligence } from '@/lib/decision-engine';
 
 /**
  * Live Orders — management oversight dashboard.
@@ -48,9 +49,6 @@ import {
  */
 
 /* --------------------------------- Config -------------------------------- */
-
-/** Fallback registers used only if the managed counters list is momentarily empty. */
-const FALLBACK_TERMINALS = ['Counter 1', 'Counter 2', 'Counter 3', 'Bar Terminal', 'Drive-Thru'];
 
 /**
  * Per-type SLA shown in the board's copy. Read per call rather than captured at
@@ -128,36 +126,29 @@ export function isLiveOrder(o: PosOrder, now: number = Date.now()): boolean {
 /** Stable identity for an order across renders. */
 export const orderKey = (o: PosOrder) => `${o.orderNumber}-${o.createdAt}`;
 
-/** Tiny stable string hash so derived fields stay consistent across renders. */
-function hashString(s: string): number {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-  return Math.abs(h);
+/**
+ * The register a ticket was punched on. Nothing in the stores stamps `order.terminal`
+ * yet, so an unstamped order has none: the old code hashed the order key onto the
+ * counter list — or onto five built-in names when the list was empty — and reported an
+ * attribution this shop never recorded.
+ */
+export function terminalOf(o: PosOrder): string {
+  return (o.terminal as string | undefined) || '';
 }
 
-/** Register / terminal an order is attributed to (stable per order). */
-export function terminalOf(o: PosOrder, names: string[]): string {
-  const pool = names.length ? names : FALLBACK_TERMINALS;
-  return (o.terminal as string | undefined) || pool[hashString(orderKey(o)) % pool.length];
-}
-
-/** "Table 5" for dine-in, else the attributed register. */
-function tableOrTerminal(o: PosOrder, names: string[]): string {
+/** "Table 5" for dine-in, else the register on the record. */
+function tableOrTerminal(o: PosOrder): string {
   if (o.orderType === 'dine-in' && o.tableNumber) return `Table ${o.tableNumber}`;
-  return terminalOf(o, names);
+  return terminalOf(o) || '—';
 }
 
 /**
- * Cashier who punched the order: stamped by the till at checkout, else the
- * cashier bound to its terminal. A dash rather than an invented name when
- * neither resolves — an old ticket predates the stamp and guessing a person
- * on a supervision board is worse than admitting the record is silent.
+ * Cashier who punched the order: the name the till stamped at checkout, or a dash.
+ * Guessing a person from a register name would put a ticket on someone who may not
+ * have been on shift — the record being silent is the truth here.
  */
-function assignedCashierOf(o: PosOrder, counters: PosCounter[], names: string[]): string {
-  if (o.cashier) return o.cashier;
-  const t = terminalOf(o, names);
-  const matched = counters.find((c) => c.name === t);
-  return matched?.assignedCashier || '—';
+function assignedCashierOf(o: PosOrder): string {
+  return o.cashier || '—';
 }
 
 /* --------------------------- Elapsed (mm:ss) ------------------------------ */
@@ -237,11 +228,9 @@ const TYPE_ICON: Record<PosOrder['orderType'], typeof Utensils> = {
 /* ------------------------------ Metric card ------------------------------- */
 
 function MetricCard({
-  icon: Icon,
   label,
   value,
   hint,
-  emphasize = false,
 }: {
   icon: typeof Activity;
   label: string;
@@ -249,22 +238,7 @@ function MetricCard({
   hint?: string;
   emphasize?: boolean;
 }) {
-  return (
-    <div
-      className={`flex flex-col rounded-xl border p-5 shadow-sm ${
-        emphasize ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-200 bg-white text-gray-900'
-      }`}
-    >
-      <div className="flex items-center justify-between">
-        <p className={`text-xs font-bold ${emphasize ? 'text-white' : 'text-gray-900'}`}>{label}</p>
-        <Icon className={`h-3.5 w-3.5 ${emphasize ? 'text-gray-300' : 'text-gray-400'}`} />
-      </div>
-      <p className="mt-3 text-xl font-bold tabular-nums">{value}</p>
-      {hint && (
-        <p className={`mt-2 text-xs ${emphasize ? 'text-gray-300' : 'text-gray-500'}`}>{hint}</p>
-      )}
-    </div>
-  );
+  return <Card label={label} value={value} hint={hint} delta="" positive />;
 }
 
 /* ------------------------------ Empty state ------------------------------- */
@@ -334,14 +308,10 @@ export function LiveEmptyState({
  */
 function LiveOrderDrawer({
   order,
-  counters,
-  counterNames,
   now,
   onClose,
 }: {
   order: PosOrder;
-  counters: PosCounter[];
-  counterNames: string[];
   now: number;
   onClose: () => void;
 }) {
@@ -395,7 +365,7 @@ function LiveOrderDrawer({
             <div>
               <p className="text-gray-500">Cashier</p>
               <p className="font-semibold text-gray-900">
-                {assignedCashierOf(order, counters, counterNames)}
+                {assignedCashierOf(order)}
               </p>
             </div>
             <div>
@@ -544,18 +514,20 @@ export default function LiveOrders() {
     return { count, revenue, avgWait, maxWait, overdue, dineIn, takeaway, delivery };
   }, [live, now]);
 
+  const kitchenIntel = useMemo(() => computeKitchenIntelligence({ orders, now }), [orders, now]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return live.filter((o) => {
       if (typeFilter !== 'all' && o.orderType !== typeFilter) return false;
-      if (terminalFilter !== 'all' && terminalOf(o, counterNames) !== terminalFilter) return false;
+      if (terminalFilter !== 'all' && terminalOf(o) !== terminalFilter) return false;
       if (q) {
         const hay = `${orderLabel(o.orderNumber)} ${(o.customerName as string | undefined) ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [live, typeFilter, terminalFilter, search, counterNames]);
+  }, [live, typeFilter, terminalFilter, search]);
 
   /* The banner's Export writes the tickets on the board with the same type /
      register / search filters applied. Wait is the ELAPSED MINUTES the mm:ss clock
@@ -574,18 +546,18 @@ export default function LiveOrders() {
             orderLabel(o.orderNumber),
             `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
             `${pad(d.getHours())}:${pad(d.getMinutes())}`,
-            tableOrTerminal(o, counterNames),
+            tableOrTerminal(o),
             ORDER_TYPE_LABEL[o.orderType] ?? o.orderType,
             effectiveKitchenStatus(o),
             isOverTime(o, now) ? 'Yes' : 'No',
             +(((elapsedEnd(o, now) - o.createdAt) / 60000).toFixed(1)),
             o.items.reduce((n, it) => n + it.quantity, 0),
             o.total ?? 0,
-            assignedCashierOf(o, counters, counterNames),
+            assignedCashierOf(o),
           ];
         }),
       })),
-    [filtered, counters, counterNames, now],
+    [filtered, now],
   );
 
   const TYPE_OPTIONS: { value: TypeFilter; label: string }[] = [
@@ -623,7 +595,7 @@ export default function LiveOrders() {
   return (
     <div className="flex h-full flex-col gap-4">
       {/* Live metrics bar */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
         <MetricCard
           icon={Activity}
           label="Active Orders"
@@ -643,38 +615,35 @@ export default function LiveOrders() {
           hint={metrics.overdue > 0 ? 'Needs attention' : 'All on time'}
           emphasize={metrics.overdue > 0}
         />
-        <div className="col-span-2 flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:col-span-1 sm:p-5">
+        <div className="col-span-2 flex min-w-0 flex-col rounded-[4px] border border-gray-200 bg-white p-5 shadow-sm sm:col-span-1">
           <div className="flex items-center justify-between">
             <p className="text-xs font-bold text-gray-900">Type Mix</p>
-            <Utensils className="h-3.5 w-3.5 text-gray-400" />
           </div>
-          <div className="flex w-full items-end justify-between gap-2">
-            <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
-              <span className="-translate-y-[0.2px] text-base font-bold tabular-nums text-gray-900 sm:text-lg lg:text-xl">
-                {metrics.dineIn}
-              </span>
-              <span className="w-full truncate text-center text-[10px] font-medium leading-tight text-gray-500">
-                Dine-in
-              </span>
+          <div className="mt-3 grid grid-cols-3 gap-2">
+            <div className="min-w-0">
+              <p className="text-xl font-bold tabular-nums text-gray-900">{metrics.dineIn}</p>
+              <p className="mt-1.5 truncate text-[10.5px] leading-snug text-gray-500">Dine-in</p>
             </div>
-            <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
-              <span className="-translate-y-[0.2px] text-base font-bold tabular-nums text-gray-900 sm:text-lg lg:text-xl">
-                {metrics.takeaway}
-              </span>
-              <span className="w-full truncate text-center text-[10px] font-medium leading-tight text-gray-500">
-                Takeaway
-              </span>
+            <div className="min-w-0">
+              <p className="text-xl font-bold tabular-nums text-gray-900">{metrics.takeaway}</p>
+              <p className="mt-1.5 truncate text-[10.5px] leading-snug text-gray-500">Takeaway</p>
             </div>
-            <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
-              <span className="-translate-y-[0.2px] text-base font-bold tabular-nums text-gray-900 sm:text-lg lg:text-xl">
-                {metrics.delivery}
-              </span>
-              <span className="w-full truncate text-center text-[10px] font-medium leading-tight text-gray-500">
-                Delivery
-              </span>
+            <div className="min-w-0">
+              <p className="text-xl font-bold tabular-nums text-gray-900">{metrics.delivery}</p>
+              <p className="mt-1.5 truncate text-[10.5px] leading-snug text-gray-500">Delivery</p>
             </div>
           </div>
         </div>
+        {/* The old "Capacity Prep Est." tile is gone: it divided live item count by a
+            kitchen-line count nothing in the stores records, so the minutes were invented
+            twice over. The board keeps only what its orders actually prove. */}
+        <MetricCard
+          icon={AlertTriangle}
+          label="Missed / Lost Sales"
+          value={currency(kitchenIntel.missedSalesValue)}
+          hint={`${kitchenIntel.missedSalesCount} cancelled / refunded`}
+          emphasize={kitchenIntel.missedSalesValue > 0}
+        />
       </div>
 
       {/* Filter row */}
@@ -772,9 +741,9 @@ export default function LiveOrders() {
       */}
       <>
           {/* Desktop table */}
-          <div className="hidden min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm md:flex">
+          <div className="hidden min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm md:flex">
             <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-            <table className={`w-full min-w-[760px] border-collapse text-center text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}>
+            <table data-erp-table="true" className={`w-full min-w-[760px] border-collapse text-center text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}>
               <thead className="sticky top-0 z-10">
                 <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-white/90 shadow-sm">
                   <th className="px-3 py-3 text-[12px] font-normal">Order #</th>
@@ -791,7 +760,7 @@ export default function LiveOrders() {
                 {filtered.length === 0 && (
                   <tr>
                     <td colSpan={8} className="px-3 py-0 align-middle">
-                      <LiveEmptyState filtered={live.length > 0} />
+                      <EmptyPanel row title={live.length > 0 ? 'No matching orders' : 'No live orders yet'} />
                     </td>
                   </tr>
                 )}
@@ -817,8 +786,8 @@ export default function LiveOrders() {
                             : isExpanded
                               ? 'bg-gray-50'
                               : overTime
-                                ? 'bg-red-50/60'
-                                : 'bg-white hover:bg-gray-50/70'
+                                ? 'bg-red-50/70 hover:bg-red-50'
+                                : 'bg-white even:bg-gray-50/40 hover:bg-gray-50/90'
                         }`}
                       >
                         <td
@@ -835,7 +804,7 @@ export default function LiveOrders() {
                           </button>
                         </td>
                         <td className="px-3 py-3 text-[12px] text-gray-700">
-                          <div className="font-medium text-gray-900">{tableOrTerminal(o, counterNames)}</div>
+                          <div className="font-medium text-gray-900">{tableOrTerminal(o)}</div>
                           <div className="text-[12px] text-gray-500">{ORDER_TYPE_LABEL[o.orderType]}</div>
                         </td>
                         <td className="px-3 py-3">
@@ -871,7 +840,7 @@ export default function LiveOrders() {
                           {currency(o.total)}
                         </td>
                         <td className="px-3 py-3 text-[12px] text-gray-700">
-                          {assignedCashierOf(o, counters, counterNames)}
+                          {assignedCashierOf(o)}
                         </td>
                         <td className="px-3 py-3">
                           {cancelled ? (
@@ -1003,7 +972,7 @@ export default function LiveOrders() {
                   </div>
                   <div className="flex items-center gap-1.5 text-[12px] text-gray-500">
                     <TypeIcon className="h-3.5 w-3.5" />
-                    {tableOrTerminal(o, counterNames)} · {ORDER_TYPE_LABEL[o.orderType]}
+                    {tableOrTerminal(o)} · {ORDER_TYPE_LABEL[o.orderType]}
                   </div>
                   <div className="flex items-center justify-between text-[12px]">
                     <span className="text-gray-600">
@@ -1041,7 +1010,7 @@ export default function LiveOrders() {
                   )}
 
                   <div className="flex items-center justify-between border-t border-gray-100 pt-2">
-                    <span className="text-[11px] text-gray-500">{assignedCashierOf(o, counters, counterNames)}</span>
+                    <span className="text-[11px] text-gray-500">{assignedCashierOf(o)}</span>
                     <span className="text-[15px] font-bold tabular-nums text-gray-900">{currency(o.total)}</span>
                   </div>
                   <div className="mt-1 flex items-center justify-center gap-1.5 rounded-lg bg-gray-50 px-3 py-2 text-[12px] font-medium text-gray-400">
@@ -1064,8 +1033,6 @@ export default function LiveOrders() {
       {drawerOrder && (
         <LiveOrderDrawer
           order={drawerOrder}
-          counters={counters}
-          counterNames={counterNames}
           now={now}
           onClose={() => setDrawerKey(null)}
         />

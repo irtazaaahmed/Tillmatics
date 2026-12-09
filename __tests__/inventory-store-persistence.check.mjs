@@ -49,12 +49,13 @@ assert.ok(first.getInventoryState, 'the store loads headless');
 const written = globalThis.window.localStorage.getItem(KEY);
 assert.ok(written, 'the first load persists the built-in state');
 const parsedFirst = JSON.parse(written);
-assert.ok(Array.isArray(parsedFirst.suppliers) && parsedFirst.suppliers.length > 0, 'the managed copy carries the suppliers');
+assert.ok(Array.isArray(parsedFirst.suppliers) && parsedFirst.suppliers.length === 0, 'a fresh venue ships NO demo suppliers');
 assert.equal(parsedFirst.payments.length, 0, 'no payments exist yet');
 
 /* ------------------- a payment survives the next page load ------------------ */
 
-const supplierId = first.getInventoryState().suppliers[0].id;
+const supplier = first.saveSupplier({ name: 'Fresh Produce Co', paymentTerms: 'Net 15' });
+const supplierId = supplier.id;
 const payment = first.recordSupplierPayment({
   supplierId,
   amount: 1234.5,

@@ -38,7 +38,10 @@ function previousRangeOrders(orders: PosOrder[], range: RangeId): PosOrder[] {
 export type Delta = { label: string; positive: boolean };
 
 function delta(current: number, previous: number): Delta {
-  if (!previous) return { label: current > 0 ? 'New' : '0%', positive: current >= 0 };
+  // No orders in the equivalent window before this one means there is no
+  // baseline to compare against, so the tile claims no change at all rather
+  // than a "0%" that would read as a measured flat period.
+  if (!previous) return { label: '', positive: current >= 0 };
   const pct = ((current - previous) / previous) * 100;
   const rounded = Math.abs(pct) < 0.05 ? 0 : pct;
   return {
@@ -321,7 +324,7 @@ export function computeAnalytics(all: PosOrder[], range: RangeId): AnalyticsData
 
   const aov = count ? revenue / count : 0;
   const prevAov = prevCount ? prevNet / prevCount : 0;
-  const discountRate = rateOf(discountTotal, prevGross === 0 ? gross : gross);
+  const discountRate = rateOf(discountTotal, gross);
   const prevDiscountRate = rateOf(prevDiscount, prevGross);
   const creditRate = rateOf(creditTotal, revenue);
   const prevCreditRate = rateOf(prevCredit, prevNet);

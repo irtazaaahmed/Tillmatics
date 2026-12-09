@@ -1,4 +1,5 @@
 'use client';
+import { Input } from '@/components/ui/input';
 
 /**
  * Equipment — the asset and servicing register.
@@ -14,7 +15,6 @@ import { AlertTriangle, CalendarClock, ShieldCheck, Thermometer, Wrench } from '
 import {
   BTN_GHOST,
   BTN_PRIMARY,
-  EmptyState,
   FIELD,
   Metric,
   Panel,
@@ -33,6 +33,7 @@ import {
   type Asset, type AssetCategory, type AssetStatus, type ServiceState,
 } from '@/lib/equipment-store';
 import { useHaccp } from '@/lib/haccp-store';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import { useSession } from '@/lib/session-store';
 import { cn } from '@/lib/utils';
 
@@ -155,11 +156,11 @@ function AssetForm({
         </div>
         <div>
           <label htmlFor="eq-installed" className={lbl}>Installed on</label>
-          <input id="eq-installed" type="date" value={form.installedOn} onChange={(e) => set({ installedOn: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} />
+          <Input id="eq-installed" type="date" value={form.installedOn} onChange={(e) => set({ installedOn: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} />
         </div>
         <div>
           <label htmlFor="eq-serviced" className={lbl}>Last serviced</label>
-          <input id="eq-serviced" type="date" value={form.lastServicedOn} onChange={(e) => set({ lastServicedOn: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} />
+          <Input id="eq-serviced" type="date" value={form.lastServicedOn} onChange={(e) => set({ lastServicedOn: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} />
         </div>
       </div>
       <label className="flex items-center gap-2 text-[12px] text-foreground">
@@ -258,7 +259,7 @@ export default function EquipmentScreen() {
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Registered assets" value={assets.length} hint={`${assets.filter((a) => a.status !== 'decommissioned').length} still in service`} icon={Wrench} />
-        <Metric label="Service overdue" value={overdue.length} hint={overdue.length ? 'Book the engineer — these dates have passed' : 'Nothing past its service date'} icon={AlertTriangle} tone={overdue.length ? 'bad' : 'good'} />
+        <Metric label="Service overdue" value={overdue.length} hint={overdue.length ? 'Book the engineer — dates passed' : 'Nothing past its service date'} icon={AlertTriangle} tone={overdue.length ? 'bad' : 'good'} />
         <Metric label={`Due within ${DUE_SOON_DAYS} days`} value={dueSoon.length} hint="Vendor slots fill up; plan ahead" icon={CalendarClock} tone={dueSoon.length ? 'warn' : 'good'} />
         <Metric label="Probes awaiting calibration" value={staleProbes.length} hint={staleProbes.length ? 'Their control point readings are unreliable' : 'Every linked instrument is current'} icon={Thermometer} tone={staleProbes.length ? 'bad' : 'good'} />
       </div>
@@ -289,17 +290,20 @@ export default function EquipmentScreen() {
       </Toolbar>
 
       <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <Panel title="Asset register" subtitle="Every physical unit, its service plan and what it backs." className="min-h-0">
-          {assets.length === 0 ? (
-            <EmptyState icon={Wrench} title="No assets registered yet"
-              description="Add the fryers, chillers and probe thermometers this kitchen relies on. Each one gets a location, a serial and, where it matters, a service interval." />
-          ) : (
-            <Table columns={COLUMNS} caption="Kitchen assets and their service status" ariaLabel="Asset register">
-              {visible.length === 0 && (
-                <tr className={TABLE_ROW}>
-                  <td colSpan={COLUMNS.length} className={cn(TABLE_CELL, 'py-8 text-center text-muted-foreground')}>No asset matches these filters.</td>
-                </tr>
-              )}
+        <Panel
+          title="Asset register"
+          subtitle="Every physical unit, its service plan and what it backs."
+          className="min-h-0"
+          bodyClassName="flex flex-col"
+        >
+          <Table columns={COLUMNS} caption="Kitchen assets and their service status" ariaLabel="Asset register" empty={assets.length === 0}>
+            {visible.length === 0 && (
+              <tr className={TABLE_ROW}>
+                <td colSpan={COLUMNS.length} className="px-3 py-0 align-middle">
+                  <EmptyPanel row title={assets.length === 0 ? 'No assets registered yet' : 'No asset matches these filters.'} />
+                </td>
+              </tr>
+            )}
               {visible.map((a) => {
                 const ss = serviceState(a, now);
                 const due = serviceDueDate(a);
@@ -338,7 +342,7 @@ export default function EquipmentScreen() {
                       {servicing?.id === a.id ? (
                         <span className="flex items-center gap-1.5">
                           <label className="sr-only" htmlFor={`eq-svc-${a.id}`}>Service date for {a.name}</label>
-                          <input id={`eq-svc-${a.id}`} type="date" value={servicing.date} max={todayIsoDate()}
+                          <Input id={`eq-svc-${a.id}`} type="date" value={servicing.date} max={todayIsoDate()}
                             onChange={(e) => setServicing({ id: a.id, date: e.target.value })} className={cn(FIELD, 'w-[124px]')} />
                           <button type="button" onClick={() => confirmService(a)} disabled={!servicing.date} className={BTN_PRIMARY}>Save</button>
                           <button type="button" onClick={() => setServicing(null)} className={BTN_GHOST}>Cancel</button>
@@ -354,7 +358,6 @@ export default function EquipmentScreen() {
                 );
               })}
             </Table>
-          )}
         </Panel>
 
         <Scroll className="flex min-h-0 flex-col gap-3">

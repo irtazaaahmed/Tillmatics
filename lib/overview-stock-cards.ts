@@ -10,7 +10,7 @@ export function topStockValue(items: InventoryItem[], limit = STOCK_CARD_ROWS): 
 
 export function recentMovements(txns: InventoryTransaction[], limit = STOCK_CARD_ROWS): InventoryTransaction[] {
   return [...txns]
-    .sort((a, b) => b.timestamp.localeCompare(a.timestamp) || b.id - a.id)
+    .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0) || b.id - a.id)
     .slice(0, limit);
 }
 
@@ -23,8 +23,10 @@ export function lowStockRows(items: InventoryItem[], limit = STOCK_CARD_ROWS): I
     .slice(0, limit);
 }
 
-export function movementDirection(t: InventoryTransaction): 'In' | 'Out' {
-  return t.quantity < 0 ? 'Out' : 'In';
+export function movementDirection(t: InventoryTransaction): 'In' | 'Out' | 'Neutral' {
+  if (t.quantity < 0) return 'Out';
+  if (t.quantity > 0) return 'In';
+  return 'Neutral';
 }
 
 /** Seed rows carry the location NAME in `locationId`; live writes carry the slug id. */

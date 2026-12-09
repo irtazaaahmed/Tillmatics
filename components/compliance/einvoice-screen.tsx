@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock3,
-  FileText,
   Loader2,
   Plus,
   ReceiptText,
@@ -14,10 +13,10 @@ import {
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   BTN_GHOST,
   BTN_PRIMARY,
-  EmptyState,
   FIELD,
   Metric,
   Panel,
@@ -149,8 +148,8 @@ export default function EInvoiceScreen() {
       <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Records" value={records.length} hint="Invoices prepared from settled POS orders" icon={ReceiptText} tone="neutral" />
         <Metric label="Accepted" value={accepted.length} hint={accepted.length ? 'Confirmed by a submission outcome' : 'Nothing accepted yet'} icon={CheckCircle2} tone={accepted.length ? 'good' : 'neutral'} />
-        <Metric label="Rejected" value={rejected.length} hint={rejected.length ? 'Each can be retried from the register' : 'No failures outstanding'} icon={XCircle} tone={rejected.length ? 'bad' : 'good'} />
-        <Metric label="Unreported value" value={formatMoney(openValue)} hint="Gross of every record short of accepted" icon={AlertTriangle} tone={openValue > 0 ? 'warn' : 'good'} />
+        <Metric label="Rejected" value={rejected.length} hint={rejected.length ? 'Each retriable from the register' : 'No failures outstanding'} icon={XCircle} tone={rejected.length ? 'bad' : 'good'} />
+        <Metric label="Unreported value" value={formatMoney(openValue)} hint="Gross of all unaccepted records" icon={AlertTriangle} tone={openValue > 0 ? 'warn' : 'good'} />
       </div>
 
       <Toolbar>
@@ -232,19 +231,16 @@ export default function EInvoiceScreen() {
         title="Submission register"
         subtitle="One row per POS invoice prepared for FBR. Amounts come from the settled order and must reconcile to net + GST = gross."
         className="min-h-0 flex-1"
+        bodyClassName="flex flex-col"
       >
-        {visible.length === 0 ? (
-          <EmptyState
-            icon={FileText}
-            title={records.length ? 'No records match this filter' : 'Nothing in the register yet'}
-            description={
-              records.length
-                ? 'Widen the status filter to see the rest of the trail.'
-                : 'Settled PAID orders become invoice records here. Use “Add settled orders” to prepare the ones already rung up.'
-            }
-          />
-        ) : (
-          <Table columns={columns} caption="FBR e-invoice submission register" ariaLabel="E-invoice register">
+        <Table columns={columns} caption="FBR e-invoice submission register" ariaLabel="E-invoice register" empty={visible.length === 0}>
+          {visible.length === 0 && (
+            <tr>
+              <td colSpan={columns.length} className="px-3 py-0 align-middle">
+                <EmptyPanel row title={records.length ? 'No records match this filter' : 'Nothing in the register yet'} />
+              </td>
+            </tr>
+          )}
             {visible.map((r) => (
               <tr key={r.id} className={TABLE_ROW}>
                 <td className={cn(TABLE_CELL, 'truncate font-semibold text-foreground tabular-nums')}>{r.invoiceNo}</td>
@@ -273,8 +269,7 @@ export default function EInvoiceScreen() {
                 </td>
               </tr>
             ))}
-          </Table>
-        )}
+        </Table>
       </Panel>
 
       <p role="status" aria-live="polite" className="min-h-[16px] shrink-0 text-[11px] leading-relaxed">

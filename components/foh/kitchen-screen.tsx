@@ -667,7 +667,7 @@ export default function KitchenScreen() {
               aria-modal="true"
               aria-label="KDS settings"
               className="kds-drawer-in flex flex-col bg-white shadow-2xl"
-              style={{ width: '400px', maxWidth: 'calc(100vw - 16px)', height: 'calc(100vh - 89px - 1rem)', marginTop: '89px', marginRight: '14px', borderRadius: '8px', overflow: 'hidden' }}
+              style={{ width: '400px', maxWidth: 'calc(100vw - 16px)', height: 'calc(100vh - 89px - 1rem)', marginTop: '89px', marginRight: '14px', borderRadius: 'var(--radius-sm)', overflow: 'hidden' }}
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex shrink-0 items-center justify-between bg-black px-4 py-[15px] text-white">
@@ -1070,7 +1070,7 @@ function KdsMenuEditor({ menu, onChange, onClose, categoryOptions, seatOptions }
       aria-modal="true"
       aria-label={`Edit ${menu.name}`}
       className="kds-drawer-in flex h-full flex-col bg-white shadow-2xl"
-      style={{ width: '380px', maxWidth: '100%', borderRadius: '8px', overflow: 'hidden' }}
+      style={{ width: '380px', maxWidth: '100%', borderRadius: 'var(--radius-sm)', overflow: 'hidden' }}
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex shrink-0 items-center gap-3 border-b border-gray-200 px-4 py-[13px]">

@@ -62,20 +62,24 @@ test('money is derived through the tested rollups, never recomputed in a card', 
   assert.ok(!/subtotal\s*[-+]\s*.*discount/i.test(joined), 'a card must not re-derive gross from subtotal minus discount');
 });
 
-test('a screen never writes: no activity logging from the board', () => {
+test('a screen never writes business data: no audit logging from the board', () => {
   assert.ok(!joined.includes('logActivity'), 'screens read stores; the store owns its own audit');
-  assert.ok(!joined.includes('localStorage.setItem'), 'the Overview writes nothing');
+  // The board persists exactly two user preferences — the card layout and the
+  // owner's daily sales target. Any further write must be a preference key too,
+  // never a business record or an audit entry.
+  const writes = [...joined.matchAll(/localStorage\.setItem\(([^,]+)/g)].map((m) => m[1].trim()).sort();
+  assert.deepEqual(writes, ['TARGET_KEY', 'storageKey'], 'a new board write needs a preference key, not a data store');
 });
 
 test('the honesty captions that make a dash readable are present', () => {
   const strip = all.find((f) => f.name === 'money-strip.tsx').src;
-  assert.match(strip, /collected − expenses/, 'net position must say what it is');
-  assert.match(strip, /cancelled excluded/, 'the ticket count must disclose cancelled tickets');
-  assert.match(strip, /no covers field/, 'AOV must disclose why it is not per-cover');
+  assert.match(strip, /Collected less expenses/, 'net position must say what it is');
+  assert.match(strip, /Cancelled excluded/, 'the ticket count must disclose cancelled tickets');
+  assert.match(strip, /Sales per ticket/, 'AOV must disclose its per-ticket base');
   const band = all.find((f) => f.name === 'margin-band.tsx').src;
-  assert.match(band, /no payroll run posted/, 'labour must distinguish an unposted run from free labour');
-  assert.match(band, /books a stock draw/, 'food cost must disclose its base');
-  assert.match(band, /this device/, 'the stock register is a device readout, not an actual');
+  assert.match(band, /No payroll posted/, 'labour must distinguish an unposted run from free labour');
+  assert.match(band, /Booked stock cost/, 'food cost must disclose its base');
+  assert.match(band, /No stock draw recorded/, 'and say so when nothing was consumed');
 });
 
 test('no fabricated ops data, no random values, no timers', () => {
@@ -97,8 +101,8 @@ test('the order trend keeps its area fill and mean line', () => {
 });
 
 test('the empty states the checks promise are literal strings', () => {
-  assert.match(joined, /No dishes ordered in this period/);
-  assert.match(joined, /Insights will appear when orders are recorded\./);
+  assert.match(joined, /No dishes ordered/);
+  assert.match(joined, /No insights yet/);
   assert.match(joined, /No orders in this period/);
   assert.match(joined, /No sales and no expenses in this period/);
   assert.match(joined, /Nothing needs you right now/);
@@ -113,16 +117,18 @@ test('a tile with no previous window claims no direction', () => {
 });
 
 test('the DOM hooks the browser checks select through are stamped on the board', () => {
-  // Renaming one of these silently turns five Playwright checks into `waitFor` timeouts. A source
-  // guard is the only place left where the pairing can be stated while both sides are visible.
+  // Renaming one of these silently turns the Playwright overview checks into `waitFor`
+  // timeouts. A source guard is the only place left where the pairing can be stated while
+  // both sides are visible.
   const index = all.find((f) => f.name === 'index.tsx').src;
-  for (const tier of ['money', 'cost', 'channels', 'menu', 'needs']) {
+  for (const tier of ['money', 'channels', 'menu']) {
     assert.match(index, new RegExp(`data-overview-tier="${tier}"`), `tier ${tier} lost its hook`);
   }
-  for (const grid of ['cost', 'channels', 'menu', 'needs']) {
+  for (const grid of ['overview-sales-costs', 'overview-alerts', 'overview-main', 'overview-menu']) {
     assert.match(index, new RegExp(`<Grid name="${grid}">`), `grid ${grid} lost its name`);
   }
-  assert.match(all.find((f) => f.name === 'money-strip.tsx').src, /data-overview="money-strip"/);
+  assert.match(all.find((f) => f.name === 'money-strip.tsx').src, /<OverviewGrid name="money">/, 'the strip must render through the money grid');
+  assert.match(all.find((f) => f.name === 'layout-editor.tsx').src, /data-overview=\{money \? 'money-strip' : undefined\}/, 'the money grid must stamp the strip hook');
 });
 
 console.log(`\n${ran} source guards passed`);

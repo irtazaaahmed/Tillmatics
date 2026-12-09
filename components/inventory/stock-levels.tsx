@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { registerExportProvider } from '@/lib/csv-export';
-import { LiveEmptyState } from '@/components/operations/live-orders';
 import {
   Package,
   Search,
@@ -62,6 +61,7 @@ import {
   Badge,
   Button,
   Card,
+  EmptyPanel,
   FieldLabel,
   Input,
   Modal,
@@ -437,16 +437,17 @@ export default function StockLevels({ range }: { range?: RangeId }) {
 
   return (
     <div className="flex h-full flex-col gap-5">
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Total Items" value={String(summary.total)} delta="" positive hint="All stock items" />
         <StatCard label="Stock Value" value={money(summary.value)} delta="" positive hint="Batch-weighted value" />
         <StatCard label="Low / Out of Stock" value={String(summary.lowOut)} delta="" positive={summary.lowOut === 0} hint="Need attention" />
         <StatCard label="Expiring / Expired" value={String(summary.expiring)} delta="" positive={summary.expiring === 0} hint="Within 7 days or past" />
       </div>
 
+
       {/* Location scope metrics — only when a specific location is selected. */}
       {locationSummary && (
-        <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+        <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
           <StatCard label="Total Stock" value={String(locationSummary.totalStock)} delta="" positive hint="Across all locations" />
           <StatCard label="Location Stock" value={String(locationSummary.locationStock)} delta="" positive hint={`On hand at ${activeLocationName}`} />
           <StatCard label="Incoming Transfer" value={String(locationSummary.incoming)} delta="" positive hint="In-flight, arriving here" />
@@ -631,25 +632,25 @@ export default function StockLevels({ range }: { range?: RangeId }) {
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-hidden">
           {/* Fixed header — the vertical scrollbar below affects only the item rows */}
-          <table className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
+          <table data-erp-table="true" className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
             <StockColGroup />
             <thead>
               <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
                 {['Item', 'Category', 'Type', 'Unit', 'Stock Level', 'Reorder', 'Value', 'Status', 'Actions'].map((h, idx) => (
-                  <th key={`${h}-${idx}`} className={`text-[12px] whitespace-nowrap px-3 py-3 font-normal ${h === 'Item' ? 'text-left pl-16 text-white' : 'text-center'}`}>{h}</th>
+                  <th key={`${h}-${idx}`} className={`text-[12px] whitespace-nowrap px-3 py-3 font-normal ${h === 'Item' ? 'pl-6! text-left text-white' : h === 'Actions' ? 'pr-6! text-left!' : 'text-center'}`}>{h === 'Actions' ? <span className="ml-auto block w-[131px] text-left">{h}</span> : h}</th>
                 ))}
               </tr>
             </thead>
           </table>
           {/* Scrollable body — vertical scrollbar starts here, below the header */}
           <div className="inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto" style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
-            <table className={`w-full table-fixed border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`} style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
+            <table data-erp-table="true" className={`w-full table-fixed border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`} style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
               <StockColGroup />
               <tbody>
                 {rows.length === 0 && (
                   <tr>
                     <td colSpan={9} className="px-3 py-0 align-middle">
-                      <LiveEmptyState filtered={false} title="No items found" body="Items created with Add Item appear here." glyphSrc="/icons/stock-boxes.png" />
+                      <EmptyPanel row title="No items found" />
                     </td>
                   </tr>
                 )}
@@ -691,11 +692,8 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                       aria-expanded={isOpen}
                       className={`group cursor-pointer border-b border-gray-100 transition-colors hover:bg-gray-50 ${isOpen ? 'bg-gray-50' : ''}`}
                     >
-                      <td className="text-[12px] font-normal px-3 py-3">
+                      <td className="text-[12px] font-normal px-3 py-3 pl-6!">
                         <div className="flex items-center gap-3">
-                          <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${CATEGORY_BADGE}`}>
-                            <Package className="h-4 w-4" />
-                          </div>
                           <div className="min-w-0">
                             <div className="truncate font-normal text-gray-900">{item.name}</div>
                             <div className="font-mono text-[12px] text-gray-400">{item.sku}</div>
@@ -730,8 +728,8 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                       <td className="text-[12px] font-normal px-3 py-3 text-center">
                         <Badge className={`${DISPLAY_BADGE[view.status]} w-28 justify-center !px-1 !py-1 text-[12px]`}>{view.status}</Badge>
                       </td>
-                      <td className="text-[12px] font-normal px-3 py-3">
-                        <div onClick={(e) => e.stopPropagation()} className="flex items-center justify-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100">
+                      <td className="text-[12px] font-normal px-3 py-3 pr-6!">
+                        <div onClick={(e) => e.stopPropagation()} className="-mr-1.5 flex items-center justify-end gap-0.5 opacity-60 transition-opacity group-hover:opacity-100">
                           <button
                             onClick={() => setRestockTarget(item)}
                             aria-label={`Raise procurement demand for ${item.name}`}
@@ -809,9 +807,9 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                             {/* Open batches */}
                             <div className={detailTab === 'batches' ? '' : 'hidden'}>
                               {/* Rule 13 balance — derived from the batches below, never edited directly. */}
-                              <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                              <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-5">
                                 {([
-                                  { key: 'onHand', label: 'On hand', value: view.onHand, tone: 'text-gray-900', ring: 'ring-gray-400', hint: 'Physical stock' },
+                                  { key: 'onHand', label: 'On Hand', value: view.onHand, tone: 'text-gray-900', ring: 'ring-gray-400', hint: 'Physical stock' },
                                   { key: 'available', label: 'Available', value: view.available, tone: 'text-emerald-700', ring: 'ring-emerald-500', hint: 'Free to use / sell' },
                                   { key: 'reserved', label: 'Reserved', value: view.reserved, tone: 'text-amber-700', ring: 'ring-amber-500', hint: 'Committed to orders' },
                                   { key: 'allocated', label: 'Allocated', value: view.allocated, tone: 'text-sky-700', ring: 'ring-sky-500', hint: 'In-flight / production' },
@@ -825,21 +823,18 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                                       onClick={() => setMetricFilter(active ? null : m.key)}
                                       aria-pressed={active}
                                       title={active ? 'Show all batches' : `Show batches contributing to ${m.label}`}
-                                      className={`rounded-lg border bg-white px-3 py-2 text-left transition-all hover:border-gray-300 hover:shadow-sm ${active ? `border-transparent ring-2 ${m.ring}` : 'border-gray-200'}`}
+                                      className={`flex min-w-0 flex-col rounded-[4px] border bg-white p-4 text-left shadow-sm transition-all hover:border-gray-300 ${active ? `border-transparent ring-2 ${m.ring}` : 'border-gray-200'}`}
                                     >
-                                      <div className="text-[12px] font-normal uppercase tracking-wider text-gray-400">{m.label}</div>
-                                      <div className={`mt-0.5 text-[12px] font-normal tabular-nums ${m.tone}`}>
-                                        {(+m.value.toFixed(3)).toLocaleString()} <span className="text-[12px] font-normal text-gray-400">{item.unit}</span>
-                                      </div>
-                                      <div className="text-[12px] text-gray-400">{m.hint}</div>
+                                      <p className="text-xs font-bold text-gray-900">{m.label}</p>
+                                      <p className={`mt-2.5 text-xl font-bold tabular-nums ${m.tone}`}>
+                                        {(+m.value.toFixed(3)).toLocaleString()}{' '}
+                                        <span className="text-sm font-semibold text-gray-400">{item.unit}</span>
+                                      </p>
+                                      <p className="mt-1.5 truncate text-[10.5px] leading-snug text-gray-500">{m.hint}</p>
                                     </button>
                                   );
                                 })}
                               </div>
-                              <p className="mb-3 text-[12px] text-gray-400">
-                                {'available = on hand − reserved − allocated − quarantined'} · valued at{' '}
-                                <span className="font-normal text-gray-600">{money(view.value)}</span> (available × batch cost)
-                              </p>
                               {allBatches.length === 0 ? (
                                 <p className="rounded-lg border border-dashed border-gray-200 bg-white px-3 py-4 text-center text-[12px] text-gray-400">No batches.</p>
                               ) : filteredBatches.length === 0 ? (
@@ -849,7 +844,7 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                                 </p>
                               ) : (
                                 <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
-                                  <table className="w-full border-collapse text-[12px]">
+                                  <table data-erp-table="true" className="w-full border-collapse text-[12px]">
                                     <thead>
                                       <tr className="border-b border-gray-100 bg-gray-50 text-center text-[12px] text-gray-500">
                                         <th className="text-[12px] px-3 py-2 font-normal">Batch</th>
@@ -892,17 +887,17 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                                             <td className="text-[12px] font-normal px-3 py-2 text-center font-mono text-[12px] text-gray-500">{b.batchNo}</td>
                                             <td className="text-[12px] font-normal px-3 py-2 text-center">
                                               {pending ? (
-                                                <span className="inline-flex items-center justify-center rounded-full bg-amber-100 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-amber-700">Pending</span>
+                                                <span className="inline-flex items-center justify-center rounded-sm bg-amber-100 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-amber-700">Pending</span>
                                               ) : isReturned ? (
-                                                <span className="inline-flex items-center justify-center rounded-full bg-purple-100 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-purple-700">Returned</span>
+                                                <span className="inline-flex items-center justify-center rounded-sm bg-purple-100 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-purple-700">Returned</span>
                                               ) : partial ? (
-                                                <span className="inline-flex items-center justify-center rounded-full bg-indigo-100 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-indigo-700">Partial</span>
+                                                <span className="inline-flex items-center justify-center rounded-sm bg-indigo-100 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-indigo-700">Partial</span>
                                               ) : closed ? (
-                                                <span className="inline-flex items-center justify-center rounded-full bg-gray-200 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-gray-500">Closed</span>
+                                                <span className="inline-flex items-center justify-center rounded-sm bg-gray-200 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-gray-500">Closed</span>
                                               ) : sealed ? (
-                                                <span className="inline-flex items-center justify-center rounded-full bg-sky-100 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-sky-700">Sealed</span>
+                                                <span className="inline-flex items-center justify-center rounded-sm bg-sky-100 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-sky-700">Sealed</span>
                                               ) : (
-                                                <span className="inline-flex items-center justify-center rounded-full bg-emerald-100 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-emerald-700">Open</span>
+                                                <span className="inline-flex items-center justify-center rounded-sm bg-emerald-100 px-2 py-0.5 text-[12px] font-normal uppercase tracking-wide text-emerald-700">Open</span>
                                               )}
                                             </td>
                                             <td className={`text-[12px] font-normal px-3 py-2 text-center tabular-nums ${pending ? 'text-amber-700' : isReturned ? 'text-purple-700' : closed ? 'text-gray-400' : 'text-gray-900'}`}>
@@ -977,7 +972,7 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                               <p className="rounded-lg border border-dashed border-gray-200 bg-white px-3 py-4 text-center text-[12px] text-gray-400">No stock movements yet.</p>
                             ) : (
                               <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
-                                <table className="w-full border-collapse text-[12px]">
+                                <table data-erp-table="true" className="w-full border-collapse text-[12px]">
                                   <thead>
                                     <tr className="border-b border-gray-100 bg-gray-50 text-center text-[12px] text-gray-500">
                                       <th className="text-[12px] px-3 py-2 font-normal text-center">Date</th>
@@ -2305,7 +2300,7 @@ function BulkImportModal({ onClose }: { onClose: () => void }) {
         />
         {parsed.length > 0 && (
           <div className="overflow-hidden rounded-lg border border-gray-200">
-            <table className="w-full border-collapse text-[12px]">
+            <table data-erp-table="true" className="w-full border-collapse text-[12px]">
               <thead>
                 <tr className="border-b border-gray-100 bg-gray-50 text-left text-[12px] text-gray-500">
                   {['Name', 'Category', 'Type', 'Unit', 'Qty', 'Reorder', 'Cost', 'Supplier', 'SKU', ''].map((h, i) => (

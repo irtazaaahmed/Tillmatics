@@ -1,4 +1,6 @@
 'use client';
+import { DateField } from '@/components/ui/date-field';
+import { SelectField } from '@/components/ui/select-field';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
@@ -10,10 +12,12 @@ import {
   PackageCheck, AlertCircle, Eye, Copy, MessageSquare, PhoneCall, Navigation,
 } from 'lucide-react';
 import {
-  ROLES, PERMISSIONS, RESTAURANT, DAYS, DAY_DATES, roleBadgeStyle,
+  ROLES, PERMISSIONS, DAYS, roleBadgeStyle,
   INITIAL_STAFF, INITIAL_SHIFTS, INITIAL_ATTENDANCE, INITIAL_ORDERS, INITIAL_RIDER_LOCATIONS, INITIAL_ROLE_PERMISSIONS,
   type Staff, type Shift, type AttendanceRecord, type DeliveryOrder, type RiderLocation, type RolePermission,
 } from './rms-types';
+import { StatCard as Card } from '@/components/reports/report-ui';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 
 const LiveMap = dynamic(() => import('./live-map'), {
   ssr: false,
@@ -135,6 +139,27 @@ function Button({
 
 function Input(props: React.InputHTMLAttributes<HTMLInputElement> & { icon?: React.ReactNode }) {
   const { icon, className = '', ...rest } = props;
+  if (rest.type === 'date') {
+    const val = typeof rest.value === 'string' ? rest.value : typeof rest.defaultValue === 'string' ? rest.defaultValue : '';
+    return (
+      <DateField
+        id={rest.id}
+        value={val}
+        onChange={(iso) => {
+          rest.onChange?.({
+            target: { value: iso, name: rest.name ?? '' },
+            currentTarget: { value: iso, name: rest.name ?? '' },
+          } as React.ChangeEvent<HTMLInputElement>);
+        }}
+        placeholder={rest.placeholder || 'Pick a date'}
+        ariaLabel={rest['aria-label']}
+        disabled={rest.disabled}
+        min={typeof rest.min === 'string' ? rest.min : undefined}
+        max={typeof rest.max === 'string' ? rest.max : undefined}
+        className={className}
+      />
+    );
+  }
   return (
     <div className="relative w-full">
       {icon && <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">{icon}</span>}
@@ -150,16 +175,9 @@ function Select({ value, onChange, children, className = '' }: {
   value: string; onChange: (v: string) => void; children: React.ReactNode; className?: string;
 }) {
   return (
-    <div className="relative">
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className={`w-full appearance-none rounded-xl border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-sm text-gray-900 outline-none transition focus:border-gray-400 focus:ring-1 focus:ring-gray-200 ${className}`}
-      >
-        {children}
-      </select>
-      <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-    </div>
+    <SelectField value={value} onChange={(e) => onChange(e.target.value)} className={className}>
+      {children}
+    </SelectField>
   );
 }
 
@@ -180,12 +198,26 @@ function Modal({ title, onClose, children, footer }: {
   return (
     <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-gray-900/30 p-4 backdrop-blur-sm" onClick={onClose}>
       <div
-        className="rms-modal w-full max-w-md rounded-2xl border border-gray-100 bg-white shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        className="rms-modal w-full max-w-md overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-4">
-          <h3 className="text-base font-bold text-gray-900">{title}</h3>
-          <button onClick={onClose} className="text-gray-400 transition hover:text-gray-900"><X className="h-5 w-5" /></button>
+        <div className="flex items-center justify-between bg-black px-6 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
+              <Users className="h-5 w-5 text-white" />
+            </div>
+            <h3 className="text-base font-bold text-white">{title}</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-5 w-5" />
+          </button>
         </div>
         <div className="max-h-[70vh] overflow-y-auto px-5 py-4 rms-scroll">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-gray-100 px-5 py-4">{footer}</div>}
@@ -199,16 +231,28 @@ function Drawer({ title, subtitle, badge, onClose, children }: {
 }) {
   return (
     <div className="fixed inset-0 z-[2000] flex justify-end bg-gray-900/20 backdrop-blur-sm" onClick={onClose}>
-      <div className="rms-drawer flex h-full w-full max-w-[480px] flex-col border-l border-gray-100 bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-gray-100 bg-white/95 px-5 py-4 backdrop-blur">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h3 className="truncate text-base font-bold text-gray-900">{title}</h3>
-              {badge}
+      <div role="dialog" aria-modal="true" className="rms-drawer flex h-full w-full max-w-[480px] flex-col overflow-hidden bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="sticky top-0 z-10 flex items-center justify-between bg-black px-6 py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
+              <User className="h-5 w-5 text-white" />
             </div>
-            {subtitle && <p className="truncate text-xs text-gray-400">{subtitle}</p>}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="truncate text-base font-bold text-white">{title}</h3>
+                {badge}
+              </div>
+              {subtitle && <p className="truncate text-xs text-gray-300">{subtitle}</p>}
+            </div>
           </div>
-          <button onClick={onClose} className="text-gray-400 transition hover:text-gray-900"><X className="h-5 w-5" /></button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="rounded-lg p-1.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-5 w-5" />
+          </button>
         </div>
         <div className="flex-1 overflow-y-auto px-5 py-5 rms-scroll">{children}</div>
       </div>
@@ -217,15 +261,7 @@ function Drawer({ title, subtitle, badge, onClose, children }: {
 }
 
 function StatCard({ icon, label, value, accent }: { icon: React.ReactNode; label: string; value: string; accent?: string }) {
-  return (
-    <div className="rounded-2xl border border-gray-100 bg-gray-50 p-4">
-      <div className="mb-2 flex items-center gap-2 text-gray-400">
-        {icon}
-        <span className="text-[10px] font-bold uppercase tracking-widest">{label}</span>
-      </div>
-      <p className={`text-2xl font-extrabold ${accent ?? 'text-gray-900'}`}>{value}</p>
-    </div>
-  );
+  return <Card label={label} value={value} delta="" positive valueClassName={accent ?? 'text-gray-900'} />;
 }
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
@@ -236,6 +272,28 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 
 let idSeq = 1000;
 const nextId = () => ++idSeq;
+
+const isoDay = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** Today (local), or `offset` days from it — the date filters' real starting window. */
+const dayOffsetIso = (offset: number) => {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  return isoDay(d);
+};
+
+/** This week's Mon–Sun dates, derived from the real calendar. */
+const currentWeekDates = (): Record<string, string> => {
+  const now = new Date();
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+  return Object.fromEntries(
+    DAYS.map((d, i) => {
+      const dt = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+      return [d, isoDay(dt)];
+    }),
+  );
+};
 
 export default function RmsDashboard() {
   const [staff, setStaff] = useState<Staff[]>(INITIAL_STAFF);
@@ -256,8 +314,8 @@ export default function RmsDashboard() {
   const [roleFilter, setRoleFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [sortBy, setSortBy] = useState('Name');
-  const [dateFrom, setDateFrom] = useState('2026-08-04');
-  const [dateTo, setDateTo] = useState('2026-08-16');
+  const [dateFrom, setDateFrom] = useState(() => dayOffsetIso(-6));
+  const [dateTo, setDateTo] = useState(() => dayOffsetIso(0));
   const [cashierView, setCashierView] = useState(false);
   const [mobileFilters, setMobileFilters] = useState(false);
 
@@ -267,7 +325,6 @@ export default function RmsDashboard() {
   // Live Map layer toggles
   const [showRiders, setShowRiders] = useState(true);
   const [showOrders, setShowOrders] = useState(true);
-  const [showZone, setShowZone] = useState(true);
 
   // modals / drawers
   const [staffModal, setStaffModal] = useState<{ open: boolean; edit: Staff | null }>({ open: false, edit: null });
@@ -286,47 +343,8 @@ export default function RmsDashboard() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3000);
   }, []);
 
-  /* ---------- rider tracking simulation ---------- */
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setRiderLocations((locs) => {
-        const arrivals: { orderId: number; riderName: string; orderNumber: string }[] = [];
-        const next = locs.map((loc) => {
-          const rider = staff.find((s) => s.id === loc.riderId);
-          const order = rider?.currentOrderId ? orders.find((o) => o.id === rider.currentOrderId) : null;
-          if (!order) {
-            return { ...loc, speed: 0, updatedAt: new Date().toISOString().slice(0, 19).replace('T', ' ') };
-          }
-          const dLat = order.deliveryLat - loc.lat;
-          const dLng = order.deliveryLng - loc.lng;
-          const dist = Math.hypot(dLat, dLng);
-          if (dist < 0.001) {
-            arrivals.push({ orderId: order.id, riderName: rider!.name, orderNumber: order.orderNumber });
-            return { ...loc, speed: 0, updatedAt: new Date().toISOString().slice(0, 19).replace('T', ' ') };
-          }
-          const step = Math.min(0.0016, dist);
-          const heading = ((Math.atan2(dLng, dLat) * 180) / Math.PI + 360) % 360;
-          return {
-            ...loc,
-            lat: loc.lat + (dLat / dist) * step,
-            lng: loc.lng + (dLng / dist) * step,
-            speed: Math.round(10 + Math.random() * 12),
-            heading: Math.round(heading),
-            updatedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
-          };
-        });
-        if (arrivals.length) {
-          setOrders((os) => os.map((o) => (arrivals.some((a) => a.orderId === o.id) ? { ...o, status: 'Delivered' as const } : o)));
-          setStaff((ss) => ss.map((s) => (arrivals.some((a) => orders.find((o) => o.id === s.currentOrderId)?.id === a.orderId) ? { ...s, currentOrderId: null } : s)));
-          arrivals.forEach((a) => pushToast(`Order ${a.orderNumber} delivered by ${a.riderName}`));
-        }
-        return next;
-      });
-    }, 5000);
-    return () => clearInterval(interval);
-  }, [staff, orders, pushToast]);
-
   /* ---------- derived ---------- */
+  const weekDates = useMemo(() => currentWeekDates(), []);
   const shiftCount = useCallback((sid: number) => shifts.filter((s) => s.staffId === sid).length, [shifts]);
 
   const filteredStaff = useMemo(() => {
@@ -378,14 +396,15 @@ export default function RmsDashboard() {
       const now = new Date();
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       if (s.clockedIn) {
-        // clock out -> attendance record
-        const inTime = s.lastClockIn ?? '09:00';
-        const [ih, im] = inTime.split(':').map(Number);
+        // clock out -> attendance record. No recorded clock-in means no hours
+        // can be claimed, rather than an invented 09:00 start.
+        const inTime = s.lastClockIn ?? '';
+        const [ih, im] = inTime ? inTime.split(':').map(Number) : [0, 0];
         const [nh, nm] = hhmm.split(':').map(Number);
-        let hours = (nh * 60 + nm - (ih * 60 + im)) / 60;
+        let hours = inTime ? (nh * 60 + nm - (ih * 60 + im)) / 60 : 0;
         if (hours < 0) hours += 24;
         const rec: AttendanceRecord = {
-          id: nextId(), staffId: id, date: '2026-08-09', clockIn: inTime, clockOut: hhmm,
+          id: nextId(), staffId: id, date: isoDay(new Date()), clockIn: inTime, clockOut: hhmm,
           hours: Math.round(hours * 10) / 10, status: 'On Time', note: '',
         };
         setAttendance((a) => [rec, ...a]);
@@ -395,10 +414,6 @@ export default function RmsDashboard() {
         }
         pushToast(`${s.name} clocked out`);
         return { ...s, clockedIn: false, lastClockOut: hhmm, currentOrderId: null };
-      }
-      // clock in
-      if (s.role === 'Delivery') {
-        setRiderLocations((l) => (l.some((x) => x.riderId === id) ? l : [...l, { riderId: id, lat: RESTAURANT.lat, lng: RESTAURANT.lng, updatedAt: '2026-08-09 20:35', speed: 0, heading: 0 }]));
       }
       pushToast(`${s.name} clocked in`);
       return { ...s, clockedIn: true, lastClockIn: hhmm };
@@ -445,7 +460,6 @@ export default function RmsDashboard() {
   const assignRider = (orderId: number, riderId: number) => {
     setOrders((os) => os.map((o) => (o.id === orderId ? { ...o, riderId, status: 'Assigned' as const } : o)));
     setStaff((ss) => ss.map((s) => (s.id === riderId ? { ...s, currentOrderId: orderId } : s)));
-    setRiderLocations((l) => (l.some((x) => x.riderId === riderId) ? l : [...l, { riderId, lat: RESTAURANT.lat, lng: RESTAURANT.lng, updatedAt: '2026-08-09 20:35', speed: 0, heading: 0 }]));
     pushToast('Rider assigned');
   };
 
@@ -544,8 +558,8 @@ export default function RmsDashboard() {
               <div className="w-32"><Select value={roleFilter} onChange={setRoleFilter}><option>All</option>{allRoles.map((r) => <option key={r}>{r}</option>)}</Select></div>
               <div className="w-32"><Select value={statusFilter} onChange={setStatusFilter}><option value="All">All Status</option><option>Active</option><option>On Leave</option><option>Inactive</option></Select></div>
               <div className="w-28"><Select value={sortBy} onChange={setSortBy}><option>Name</option><option>Role</option><option>Rate</option><option>Status</option><option>Hours</option></Select></div>
-              <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="rounded-xl border border-gray-200 bg-white px-2 py-2.5 text-xs text-gray-600 outline-none focus:border-gray-400" />
-              <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="rounded-xl border border-gray-200 bg-white px-2 py-2.5 text-xs text-gray-600 outline-none focus:border-gray-400" />
+              <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="rounded-xl border border-gray-200 bg-white px-2 py-2.5 text-xs text-gray-600 outline-none focus:border-gray-400" />
+              <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="rounded-xl border border-gray-200 bg-white px-2 py-2.5 text-xs text-gray-600 outline-none focus:border-gray-400" />
               <button
                 onClick={() => setCashierView((v) => !v)}
                 className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition ${cashierView ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-200 bg-white text-gray-400 hover:text-gray-900'}`}
@@ -603,8 +617,6 @@ export default function RmsDashboard() {
                 <span className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Layers</span>
                 <Checkbox checked={showRiders} onChange={() => setShowRiders((v) => !v)} label="Show Riders" />
                 <Checkbox checked={showOrders} onChange={() => setShowOrders((v) => !v)} label="Show Orders" />
-                <Checkbox checked={showZone} onChange={() => setShowZone((v) => !v)} label="Delivery Zone" />
-                <span className="ml-auto flex items-center gap-1.5 text-xs text-gray-400"><span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-teal-400 opacity-60" /><span className="relative inline-flex h-2 w-2 rounded-full bg-teal-500" /></span>Live tracking active</span>
               </div>
               <div className="min-h-[380px] flex-1">
               <LiveMap
@@ -613,7 +625,6 @@ export default function RmsDashboard() {
                 riderLocations={riderLocations}
                 showRiders={showRiders}
                 showOrders={showOrders}
-                showZone={showZone}
                 focusRiderId={focusRider}
                 onViewOrder={(id) => { setTab('dispatch'); setOrderDrawer(id); }}
                 onViewRider={(id) => { setTab('dispatch'); setFocusRider(id); }}
@@ -672,9 +683,9 @@ export default function RmsDashboard() {
             {filteredStaff.map((s) => (
               <div key={s.id} onClick={() => openStaffDrawer(s.id)} className="group relative cursor-pointer rounded-2xl border border-gray-100 bg-white p-5 transition hover:border-gray-200 hover:shadow-md">
                 <div className="absolute right-3 top-3 flex gap-1 opacity-0 transition group-hover:opacity-100">
-                  <button onClick={(e) => { e.stopPropagation(); setStaffModal({ open: true, edit: s }); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900"><Pencil className="h-3.5 w-3.5" /></button>
+                  <button onClick={(e) => { e.stopPropagation(); setStaffModal({ open: true, edit: s }); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900"><img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
                   <button onClick={(e) => { e.stopPropagation(); toggleClock(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900">{s.clockedIn ? <LogOut className="h-3.5 w-3.5" /> : <LogIn className="h-3.5 w-3.5" />}</button>
-                  <button onClick={(e) => { e.stopPropagation(); deleteStaff(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                  <button onClick={(e) => { e.stopPropagation(); deleteStaff(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
                 </div>
                 <div className="flex items-center gap-3">
                   <Avatar initials={s.avatar} size={44} role={s.role} />
@@ -694,14 +705,21 @@ export default function RmsDashboard() {
           </div>
         ) : (
           <div className="overflow-x-auto no-scrollbar">
-            <table className="w-full min-w-[720px] border-collapse">
+            <table data-erp-table="true" className="w-full min-w-[720px] border-collapse">
               <thead>
                 <tr className="border-b border-gray-100 text-left text-[10px] font-bold uppercase tracking-widest text-gray-400">
                   <th className="py-3 pr-4">Staff</th><th className="py-3 pr-4">Role</th><th className="py-3 pr-4">Status</th><th className="py-3 pr-4">Rate</th><th className="py-3 pr-4">Shifts</th><th className="py-3">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredStaff.map((s) => (
+                {filteredStaff.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No staff match your filters." />
+                    </td>
+                  </tr>
+                ) : (
+                filteredStaff.map((s) => (
                   <tr key={s.id} onClick={() => openStaffDrawer(s.id)} className="group cursor-pointer border-b border-gray-100 last:border-0 hover:bg-gray-50">
                     <td className="py-3 pr-4"><div className="flex items-center gap-3"><Avatar initials={s.avatar} size={32} role={s.role} /><div><p className="text-sm font-semibold text-gray-900">{s.name}</p><p className="text-xs text-gray-400">{s.phone}</p></div></div></td>
                     <td className="py-3 pr-4"><RoleBadge role={s.role} /></td>
@@ -709,17 +727,20 @@ export default function RmsDashboard() {
                     <td className="py-3 pr-4 text-sm text-gray-600">{s.hourlyRate > 0 ? `$${s.hourlyRate.toFixed(2)}` : '—'}</td>
                     <td className="py-3 pr-4 text-sm text-gray-400">{shiftCount(s.id)}</td>
                     <td className="py-3"><div className="flex gap-1 opacity-0 transition group-hover:opacity-100">
-                      <button onClick={(e) => { e.stopPropagation(); setStaffModal({ open: true, edit: s }); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900"><Pencil className="h-3.5 w-3.5" /></button>
+                      <button onClick={(e) => { e.stopPropagation(); setStaffModal({ open: true, edit: s }); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900"><img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
                       <button onClick={(e) => { e.stopPropagation(); toggleClock(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900">{s.clockedIn ? <LogOut className="h-3.5 w-3.5" /> : <LogIn className="h-3.5 w-3.5" />}</button>
-                      <button onClick={(e) => { e.stopPropagation(); deleteStaff(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                      <button onClick={(e) => { e.stopPropagation(); deleteStaff(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
                     </div></td>
                   </tr>
-                ))}
+                ))
+                )}
               </tbody>
             </table>
           </div>
         )}
-        {filteredStaff.length === 0 && <p className="py-16 text-center text-sm text-gray-400">No staff match your filters.</p>}
+        {view === 'grid' && filteredStaff.length === 0 && (
+          <p className="py-16 text-center text-sm text-gray-400">No staff match your filters.</p>
+        )}
       </div>
     );
   }
@@ -782,14 +803,14 @@ export default function RmsDashboard() {
 
         {mode === 'week' ? (
           <div className="overflow-x-auto no-scrollbar rounded-2xl border border-gray-100">
-            <table className="w-full min-w-[860px] border-collapse">
+            <table data-erp-table="true" className="w-full min-w-[860px] border-collapse">
               <thead>
                 <tr>
                   <th className="sticky left-0 z-10 w-40 bg-white p-3 text-left text-[10px] font-bold uppercase tracking-widest text-gray-400">Staff</th>
                   {DAYS.map((d) => (
                     <th key={d} className="border-l border-gray-100 p-3 text-left">
                       <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400">{d}</p>
-                      <p className="text-xs text-gray-600">{DAY_DATES[d].slice(8)}</p>
+                      <p className="text-xs text-gray-600">{weekDates[d].slice(8)}</p>
                     </th>
                   ))}
                 </tr>
@@ -868,12 +889,19 @@ export default function RmsDashboard() {
           <StatCard icon={<AlertCircle className="h-4 w-4" />} label="Absent" value={String(absent)} accent="text-red-600" />
         </div>
         <div className="overflow-x-auto no-scrollbar">
-          <table className="w-full min-w-[760px] border-collapse">
+          <table data-erp-table="true" className="w-full min-w-[760px] border-collapse">
             <thead><tr className="border-b border-gray-100 text-left text-[10px] font-bold uppercase tracking-widest text-gray-400">
               <th className="py-3 pr-4">Staff</th><th className="py-3 pr-4">Date</th><th className="py-3 pr-4">In</th><th className="py-3 pr-4">Out</th><th className="py-3 pr-4">Hours</th><th className="py-3 pr-4">Status</th><th className="py-3">Note</th>
             </tr></thead>
             <tbody>
-              {shown.map((r) => {
+              {recs.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No attendance in this range." />
+                  </td>
+                </tr>
+              ) : (
+              shown.map((r) => {
                 const s = staff.find((x) => x.id === r.staffId);
                 return (
                   <tr key={r.id} onClick={() => s && openStaffDrawer(s.id)} className="cursor-pointer border-b border-gray-100 last:border-0 hover:bg-gray-50">
@@ -886,11 +914,11 @@ export default function RmsDashboard() {
                     <td className="py-3 text-sm text-gray-400">{r.note || '—'}</td>
                   </tr>
                 );
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>
-        {recs.length === 0 && <p className="py-12 text-center text-sm text-gray-400">No attendance in this range.</p>}
         {pages > 1 && (
           <div className="flex items-center justify-center gap-2">
             <button disabled={page === 0} onClick={() => setPage((p) => p - 1)} className="rounded-lg border border-gray-200 p-1.5 text-gray-500 disabled:opacity-40"><ChevronLeft className="h-4 w-4" /></button>
@@ -921,7 +949,7 @@ export default function RmsDashboard() {
           <StatCard icon={<TrendingUp className="h-4 w-4" />} label="Total Overtime" value={`${totalOT.toFixed(1)} h`} accent="text-amber-600" />
         </div>
         <div className="overflow-x-auto no-scrollbar">
-          <table className="w-full min-w-[900px] border-collapse">
+          <table data-erp-table="true" className="w-full min-w-[900px] border-collapse">
             <thead><tr className="border-b border-gray-100 text-left text-[10px] font-bold uppercase tracking-widest text-gray-400">
               <th className="py-3 pr-4">Staff</th><th className="py-3 pr-4">Role</th><th className="py-3 pr-4">Reg h</th><th className="py-3 pr-4">OT h</th><th className="py-3 pr-4">Rate</th><th className="py-3 pr-4">Reg Pay</th><th className="py-3 pr-4">OT Pay</th><th className="py-3 pr-4">Total</th><th className="py-3">Payment</th>
             </tr></thead>
@@ -979,7 +1007,7 @@ export default function RmsDashboard() {
           <StatCard icon={<Bike className="h-4 w-4" />} label="Active Riders" value={String(activeRiders.length)} />
           <StatCard icon={<Navigation className="h-4 w-4" />} label="Orders In Transit" value={String(inTransit)} accent="text-teal-600" />
           <StatCard icon={<Package className="h-4 w-4" />} label="Pending Assign" value={String(pendingAssign)} />
-          <StatCard icon={<Timer className="h-4 w-4" />} label="Avg Delivery" value={`${avgTime} min`} />
+          <StatCard icon={<Timer className="h-4 w-4" />} label="Avg Delivery" value={delivered.length ? `${avgTime} min` : '—'} />
         </div>
 
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
@@ -1085,7 +1113,7 @@ export default function RmsDashboard() {
               <li className="flex items-center gap-2"><Mail className="h-4 w-4 text-gray-400" />{s.email}</li>
               <li className="flex items-center gap-2"><Phone className="h-4 w-4 text-gray-400" />{s.phone}</li>
               <li className="flex items-center gap-2"><Calendar className="h-4 w-4 text-gray-400" />Hired {s.hireDate}</li>
-              <li className="flex items-center gap-2"><Hash className="h-4 w-4 text-gray-400" />PIN {s.pin}</li>
+              {s.pin && <li className="flex items-center gap-2"><Hash className="h-4 w-4 text-gray-400" />PIN {s.pin}</li>}
               <li className="flex items-center gap-2"><MapPin className="h-4 w-4 text-gray-400" />{s.address}</li>
             </ul>
           </div>
@@ -1246,8 +1274,8 @@ function StaffModal({ edit, allRoles, onClose, onSave }: {
 }) {
   const [form, setForm] = useState<Staff>(
     edit ?? {
-      id: 0, name: '', email: '', phone: '', role: 'Waiter', status: 'Active', hourlyRate: 15,
-      hireDate: '2026-08-01', avatar: '', shifts: [], clockedIn: false, lastClockIn: null, lastClockOut: null,
+      id: 0, name: '', email: '', phone: '', role: 'Waiter', status: 'Active', hourlyRate: 0,
+      hireDate: '', avatar: '', shifts: [], clockedIn: false, lastClockIn: null, lastClockOut: null,
       pin: '', address: '', lat: null, lng: null, vehicleType: null, licensePlate: null, currentOrderId: null,
     }
   );
@@ -1256,7 +1284,7 @@ function StaffModal({ edit, allRoles, onClose, onSave }: {
 
   const submit = () => {
     if (!form.name.trim() || !form.email.trim()) return;
-    const pin = form.pin || String(1000 + Math.floor(Math.random() * 9000));
+    const pin = form.pin.trim();
     onSave({ ...form, pin });
   };
 
@@ -1270,7 +1298,7 @@ function StaffModal({ edit, allRoles, onClose, onSave }: {
         <div><label className="mb-1 block text-xs font-semibold text-gray-500">Role</label><Select value={form.role} onChange={(v) => set('role', v)}>{allRoles.map((r) => <option key={r}>{r}</option>)}</Select></div>
         <div><label className="mb-1 block text-xs font-semibold text-gray-500">Hourly Rate</label><Input type="number" step="0.5" value={form.hourlyRate} onChange={(e) => set('hourlyRate', Number(e.target.value))} /></div>
         <div><label className="mb-1 block text-xs font-semibold text-gray-500">Hire Date</label><Input type="date" value={form.hireDate} onChange={(e) => set('hireDate', e.target.value)} /></div>
-        <div><label className="mb-1 block text-xs font-semibold text-gray-500">PIN</label><Input value={form.pin} onChange={(e) => set('pin', e.target.value)} placeholder="auto" maxLength={4} /></div>
+        <div><label className="mb-1 block text-xs font-semibold text-gray-500">PIN</label><Input value={form.pin} onChange={(e) => set('pin', e.target.value)} placeholder="4 digits" maxLength={4} /></div>
         <div><label className="mb-1 block text-xs font-semibold text-gray-500">Status</label><Select value={form.status} onChange={(v) => set('status', v as Staff['status'])}><option>Active</option><option>On Leave</option><option>Inactive</option></Select></div>
         <div className="col-span-2"><label className="mb-1 block text-xs font-semibold text-gray-500">Address</label><Input value={form.address} onChange={(e) => set('address', e.target.value)} placeholder="123 Main St" /></div>
         {form.role === 'Delivery' && (
@@ -1305,7 +1333,7 @@ function ShiftModal({ activeStaff, preset, onClose, onSave }: {
 
   const submit = () => {
     if (!staffId) return;
-    onSave({ id: 1000 + Math.floor(Math.random() * 90000), staffId: Number(staffId), day, start, end, role, date: DAY_DATES[day] });
+    onSave({ id: nextId(), staffId: Number(staffId), day, start, end, role, date: currentWeekDates()[day] });
   };
 
   return (

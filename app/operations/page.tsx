@@ -9,8 +9,8 @@ export const metadata: Metadata = {
 };
 
 const FONT_STYLE: React.CSSProperties & { '--font-rms': string } = {
-  fontFamily: "'Rubik', sans-serif",
-  '--font-rms': "'Rubik', sans-serif",
+  fontFamily: "'Poppins', sans-serif",
+  '--font-rms': "'Poppins', sans-serif",
 };
 
 export default function OperationsPage() {

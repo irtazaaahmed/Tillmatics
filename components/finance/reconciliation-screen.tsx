@@ -114,7 +114,7 @@ export default function ReconciliationScreen() {
 
   return (
     <div className="flex h-full flex-col gap-5">
-      <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-4">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
           label="Reconciliation"
           value={summary.clean ? 'Clean' : 'Breaks found'}
@@ -155,37 +155,40 @@ export default function ReconciliationScreen() {
               cash + card + online, per business date
             </span>
           </div>
-          {tender.length === 0 ? (
-            <EmptyPanel icon={CircleDollarSign} title="No sales in this window" />
-          ) : (
-            <div className="inv-no-scrollbar overflow-x-auto">
-              <table className="w-full min-w-[760px] table-fixed border-collapse text-[12px]">
-                <colgroup>
-                  {[22, 12, 20, 20, 26].map((p, i) => <col key={i} style={{ width: `${p}%` }} />)}
-                </colgroup>
-                <thead>
-                  <tr className={HEAD}>
-                    <th className={`${TH} text-left pl-16`}>Business date</th>
-                    <th className={TH}>Tickets</th>
-                    <th className={TH}>Tender re-summed</th>
-                    <th className={TH}>Rollup collected</th>
-                    <th className={`${TH} text-right pr-3`}>Variance</th>
+          <div className="inv-no-scrollbar overflow-x-auto">
+            <table data-erp-table="true" className="w-full min-w-[760px] table-fixed border-collapse text-[12px]">
+              <colgroup>
+                {[22, 12, 20, 20, 26].map((p, i) => <col key={i} style={{ width: `${p}%` }} />)}
+              </colgroup>
+              <thead>
+                <tr className={HEAD}>
+                  <th className={`${TH} text-left pl-16`}>Business date</th>
+                  <th className={TH}>Tickets</th>
+                  <th className={TH}>Tender re-summed</th>
+                  <th className={TH}>Rollup collected</th>
+                  <th className={`${TH} text-right pr-3`}>Variance</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tender.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No sales in this window" />
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {tender.map((r) => (
-                    <tr key={r.day} className="group border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50">
-                      <td className="px-3 py-3 pl-16 text-left font-semibold text-gray-900">{r.day}</td>
-                      <td className={`${TH} tabular-nums text-gray-700`}>{r.tickets}</td>
-                      <td className={`${TH} tabular-nums text-gray-900`}>{money(r.tenderSum)}</td>
-                      <td className={`${TH} tabular-nums text-gray-700`}>{money(r.rollupCollected)}</td>
-                      <td className={`${TH} text-right pr-3`}><VarianceCell value={r.variance} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                )}
+                {tender.map((r) => (
+                  <tr key={r.day} className="group border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50">
+                    <td className="px-3 py-3 pl-16 text-left font-semibold text-gray-900">{r.day}</td>
+                    <td className={`${TH} tabular-nums text-gray-700`}>{r.tickets}</td>
+                    <td className={`${TH} tabular-nums text-gray-900`}>{money(r.tenderSum)}</td>
+                    <td className={`${TH} tabular-nums text-gray-700`}>{money(r.rollupCollected)}</td>
+                    <td className={`${TH} text-right pr-3`}><VarianceCell value={r.variance} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Card>
 
         {/* 2 — every refund traced to its order */}
@@ -195,47 +198,50 @@ export default function ReconciliationScreen() {
             <h3 className="text-[13.5px] font-bold text-gray-900">Refunds against orders</h3>
             <span className="ml-auto text-[11px] text-gray-400">{refundRows.length} refund records</span>
           </div>
-          {refundRows.length === 0 ? (
-            <EmptyPanel icon={Ticket} title="No refunds recorded" hint="Nothing has been refunded, so there is nothing to trace." />
-          ) : (
-            <div className="inv-no-scrollbar overflow-x-auto">
-              <table className="w-full min-w-[900px] table-fixed border-collapse text-[12px]">
-                <colgroup>
-                  {[11, 11, 12, 12, 14, 14, 26].map((p, i) => <col key={i} style={{ width: `${p}%` }} />)}
-                </colgroup>
-                <thead>
-                  <tr className={HEAD}>
-                    <th className={`${TH} text-left pl-16`}>Refund</th>
-                    <th className={TH}>Order</th>
-                    <th className={TH}>Method</th>
-                    <th className={TH}>Status</th>
-                    <th className={TH}>Amount</th>
-                    <th className={TH}>On the order</th>
-                    <th className={`${TH} text-left`}>Finding</th>
+          <div className="inv-no-scrollbar overflow-x-auto">
+            <table data-erp-table="true" className="w-full min-w-[900px] table-fixed border-collapse text-[12px]">
+              <colgroup>
+                {[11, 11, 12, 12, 14, 14, 26].map((p, i) => <col key={i} style={{ width: `${p}%` }} />)}
+              </colgroup>
+              <thead>
+                <tr className={HEAD}>
+                  <th className={`${TH} text-left pl-16`}>Refund</th>
+                  <th className={TH}>Order</th>
+                  <th className={TH}>Method</th>
+                  <th className={TH}>Status</th>
+                  <th className={TH}>Amount</th>
+                  <th className={TH}>On the order</th>
+                  <th className={`${TH} text-left`}>Finding</th>
+                </tr>
+              </thead>
+              <tbody>
+                {refundRows.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No refunds recorded" />
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {refundRows.map((r) => (
-                    <tr key={r.refundNumber} className="group border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50">
-                      <td className="px-3 py-3 pl-16 text-left font-mono text-gray-900">REF-{String(r.refundNumber).padStart(4, '0')}</td>
-                      <td className={`${TH} font-mono text-gray-700`}>BP-{String(r.orderNumber).padStart(5, '0')}</td>
-                      <td className={`${TH} text-gray-700`}>{r.method}</td>
-                      <td className={`${TH} text-gray-700`}>{r.status}</td>
-                      <td className={`${TH} tabular-nums text-gray-900`}>{money(r.amount)}</td>
-                      <td className={`${TH} tabular-nums text-gray-700`}>{money(r.recordedOnOrder)}</td>
-                      <td className="px-3 py-3 text-left">
-                        {r.problem ? (
-                          <span className="text-[12px] font-semibold text-red-700">{r.problem}</span>
-                        ) : (
-                          <span className="text-[12px] text-gray-400">Reconciles</span>
-                        )}
-                      </td>
+                )}
+                {refundRows.map((r) => (
+                  <tr key={r.refundNumber} className="group border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50">
+                    <td className="px-3 py-3 pl-16 text-left font-mono text-gray-900">REF-{String(r.refundNumber).padStart(4, '0')}</td>
+                    <td className={`${TH} font-mono text-gray-700`}>BP-{String(r.orderNumber).padStart(5, '0')}</td>
+                    <td className={`${TH} text-gray-700`}>{r.method}</td>
+                    <td className={`${TH} text-gray-700`}>{r.status}</td>
+                    <td className={`${TH} tabular-nums text-gray-900`}>{money(r.amount)}</td>
+                    <td className={`${TH} tabular-nums text-gray-700`}>{money(r.recordedOnOrder)}</td>
+                    <td className="px-3 py-3 text-left">
+                      {r.problem ? (
+                        <span className="text-[12px] font-semibold text-red-700">{r.problem}</span>
+                      ) : (
+                        <span className="text-[12px] text-gray-400">Reconciles</span>
+                      )}
+                    </td>
                     </tr>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+              </tbody>
+            </table>
+          </div>
         </Card>
 
         {/* 3 — supplier payable triangle */}
@@ -245,37 +251,40 @@ export default function ReconciliationScreen() {
             <h3 className="text-[13.5px] font-bold text-gray-900">Supplier payables</h3>
             <span className="ml-auto text-[11px] text-gray-400">billed − paid must equal outstanding</span>
           </div>
-          {payableRows.length === 0 ? (
-            <EmptyPanel icon={Truck} title="No suppliers yet" hint="Payables appear once a supplier exists on the Inventory tabs." />
-          ) : (
-            <div className="inv-no-scrollbar overflow-x-auto">
-              <table className="w-full min-w-[820px] table-fixed border-collapse text-[12px]">
-                <colgroup>
-                  {[26, 18, 18, 18, 20].map((p, i) => <col key={i} style={{ width: `${p}%` }} />)}
-                </colgroup>
-                <thead>
-                  <tr className={HEAD}>
-                    <th className={`${TH} text-left pl-16`}>Supplier</th>
-                    <th className={TH}>Billed</th>
-                    <th className={TH}>Paid</th>
-                    <th className={TH}>Outstanding</th>
-                    <th className={`${TH} text-right pr-3`}>Variance</th>
+          <div className="inv-no-scrollbar overflow-x-auto">
+            <table data-erp-table="true" className="w-full min-w-[820px] table-fixed border-collapse text-[12px]">
+              <colgroup>
+                {[26, 18, 18, 18, 20].map((p, i) => <col key={i} style={{ width: `${p}%` }} />)}
+              </colgroup>
+              <thead>
+                <tr className={HEAD}>
+                  <th className={`${TH} text-left pl-16`}>Supplier</th>
+                  <th className={TH}>Billed</th>
+                  <th className={TH}>Paid</th>
+                  <th className={TH}>Outstanding</th>
+                  <th className={`${TH} text-right pr-3`}>Variance</th>
+                </tr>
+              </thead>
+              <tbody>
+                {payableRows.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-0 align-middle">
+                      <EmptyPanel row title="No suppliers yet" />
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {payableRows.map((r) => (
-                    <tr key={r.supplierId} className="group border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50">
-                      <td className="px-3 py-3 pl-16 text-left font-semibold text-gray-900">{r.name}</td>
-                      <td className={`${TH} tabular-nums text-gray-700`}>{money(r.billed)}</td>
-                      <td className={`${TH} tabular-nums text-emerald-600`}>{money(r.paid)}</td>
-                      <td className={`${TH} tabular-nums text-gray-900`}>{money(r.outstanding)}</td>
-                      <td className={`${TH} text-right pr-3`}><VarianceCell value={r.variance} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                )}
+                {payableRows.map((r) => (
+                  <tr key={r.supplierId} className="group border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50">
+                    <td className="px-3 py-3 pl-16 text-left font-semibold text-gray-900">{r.name}</td>
+                    <td className={`${TH} tabular-nums text-gray-700`}>{money(r.billed)}</td>
+                    <td className={`${TH} tabular-nums text-emerald-600`}>{money(r.paid)}</td>
+                    <td className={`${TH} tabular-nums text-gray-900`}>{money(r.outstanding)}</td>
+                    <td className={`${TH} text-right pr-3`}><VarianceCell value={r.variance} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Card>
       </div>
     </div>

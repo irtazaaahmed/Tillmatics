@@ -1,59 +1,63 @@
 'use client';
 
+// Inventory ▸ Wastage — rebuilt cleanly from scratch.
+//
+// Tracks inventory spoilage, damage, spillage, overproduction, and staff comps
+// with FIFO batch drawdown, supplier credit claims, expiring-soon watchlist,
+// and cost breakdown reporting.
+
 import { useEffect, useMemo, useState } from 'react';
-import { registerExportProvider } from '@/lib/csv-export';
-import { LiveEmptyState } from '@/components/operations/live-orders';
 import {
-  Trash2,
-  Search,
-  CalendarClock,
   AlertTriangle,
-  ClipboardList,
+  CalendarClock,
   ChartColumn,
-  Layers,
   ChevronDown,
-  CalendarDays,
-  Package,
+  ClipboardList,
+  Layers,
+  Search,
+  Trash2,
+  Utensils,
 } from 'lucide-react';
-import {
-  useWastage,
-  useInventoryItems,
-  useBatches,
-  useSuppliers,
-  logWastage,
-  deleteWastage,
-  previewWastageDraw,
-  orderBatchesFifo,
-  daysUntil,
-  WASTAGE_REASONS,
-  COMP_REASON,
-  type WastageLog,
-  type WastageReason,
-  type ItemBatch,
-  type InventoryItem,
-} from '@/lib/inventory-store';
+import { registerExportProvider } from '@/lib/csv-export';
 import { actorName } from '@/lib/session-store';
+import { StatCard } from '@/components/reports/report-ui';
+import { WasteVariancePanel } from '@/components/shared/decision-panels';
+import { DateField } from '@/components/ui/date-field';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
-  Badge,
   Button,
-  Card,
   EmptyPanel,
   FieldLabel,
   Input,
-  MiniBar,
   Modal,
   NumberStepper,
-  Select,
   Textarea,
-  WASTAGE_BADGE,
-  CATEGORY_BADGE,
   money,
   moneyExact,
   useToast,
 } from '@/components/inventory/inventory-ui';
-import { StatCard } from '@/components/reports/report-ui';
-import { Calendar } from '@/components/ui/calendar';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  COMP_REASON,
+  WASTAGE_REASONS,
+  computeSupplierBalance,
+  daysUntil,
+  deleteWastage,
+  logWastage,
+  orderBatchesFifo,
+  previewWastageDraw,
+  useBatches,
+  useExpenses,
+  useInventoryItems,
+  useSupplierPayments,
+  useSuppliers,
+  useWastage,
+  type InventoryItem,
+  type ItemBatch,
+  type WastageLog,
+  type WastageReason,
+} from '@/lib/inventory-store';
+
+/* --------------------------------- Helpers -------------------------------- */
 
 type View = 'log' | 'expiring' | 'report';
 
@@ -63,118 +67,99 @@ const VIEWS: { key: View; label: string; icon: React.ComponentType<{ className?:
   { key: 'report', label: 'Report', icon: ChartColumn },
 ];
 
-/* -------------------------------- helpers --------------------------------- */
+const REASON_TONE: Record<string, string> = {
+  Expired: 'bg-red-100 text-red-700',
+  Damaged: 'bg-orange-100 text-orange-700',
+  Spillage: 'bg-amber-100 text-amber-700',
+  Overproduction: 'bg-blue-100 text-blue-700',
+  'Theft/Loss': 'bg-purple-100 text-purple-700',
+  'Staff Meal/Comp': 'bg-cyan-100 text-cyan-700',
+  Other: 'bg-gray-100 text-gray-700',
+};
 
-/** Shared column widths so the fixed header and scrollable body stay aligned. */
-function WastageCols() {
-  const widths = ['18%', '10%', '9%', '8%', '12%', '13%', '12%', '10%', '8%'];
+const LOG_COL_WIDTHS = [205, 105, 120, 92, 110, 120, 118, 165, 68];
+const LOG_TABLE_MIN_W = LOG_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+const EXP_COL_WIDTHS = [220, 130, 110, 108, 92, 110, 115, 105];
+const EXP_TABLE_MIN_W = EXP_COL_WIDTHS.reduce((a, b) => a + b, 0);
+
+function LogColGroup() {
   return (
     <colgroup>
-      {widths.map((w, i) => (
+      {LOG_COL_WIDTHS.map((w, i) => (
         <col key={i} style={{ width: w }} />
       ))}
     </colgroup>
   );
 }
 
-const iso = (d: Date) => d.toISOString().slice(0, 10);
-function shift(days: number) {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return iso(d);
-}
-
-/** Parse a yyyy-mm-dd string into a local-time Date (no timezone drift). */
-function isoToDate(value: string): Date | undefined {
-  if (!value) return undefined;
-  const [y, m, d] = value.split('-').map(Number);
-  if (!y || !m || !d) return undefined;
-  return new Date(y, m - 1, d);
-}
-
-/** Format a local Date back to a yyyy-mm-dd string. */
-function dateToISO(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-/** Format a yyyy-mm-dd string as "12 Aug 2025" with an abbreviated month. */
-function fmtDate(iso: string): string {
-  if (!iso) return '—';
-  const [y, m, d] = iso.split('-').map(Number);
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  if (!y || !m || !d) return iso;
-  return `${d} ${months[m - 1]} ${y}`;
-}
-
-/** Calendar-backed date field exchanging plain yyyy-mm-dd strings — mirrors the Add Stock Item form. */
-function DateField({
-  value,
-  onChange,
-  placeholder = 'Pick a date',
-  ariaLabel,
-}: {
-  value: string;
-  onChange: (iso: string) => void;
-  placeholder?: string;
-  ariaLabel?: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const selected = isoToDate(value);
+function ExpColGroup() {
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={ariaLabel}
-          className={`flex h-10 w-44 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-sm transition-colors hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-black/10 ${selected ? 'text-gray-900' : 'text-gray-400'}`}
-        >
-          <span className="tabular-nums">
-            {selected ? selected.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' }) : placeholder}
-          </span>
-          <CalendarDays className="h-4 w-4 shrink-0 text-gray-400" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent className="z-[120] w-auto overflow-hidden rounded-3xl border-black bg-black p-0 shadow-2xl" align="start" alignOffset={-66} side="bottom">
-        <Calendar
-          mode="single"
-          className="rounded-3xl border !border-black !bg-black p-4 pr-[calc(1rem+10px)] pl-[calc(1rem+10px)] text-white [--cell-size:--spacing(7)] [&_.rdp-caption_label]:font-semibold [&_.rdp-caption_label]:text-white [&_.rdp-day_button]:text-white [&_.rdp-day_button:hover]:!bg-white/10 [&_.rdp-weekday]:text-white/40 [&_thead]:hidden [&_.rdp-weekdays]:!hidden [&_.rdp-month]:gap-2 [&_.rdp-month_grid]:-mt-2 [&_button]:text-white [&_[data-selected-single=true]]:!bg-white [&_[data-selected-single=true]]:!text-black [&_[data-today=true]]:!bg-white/10 [&_[data-today=true]]:!text-white"
-          selected={selected}
-          defaultMonth={selected}
-          onSelect={(date) => {
-            onChange(date ? dateToISO(date) : '');
-            setOpen(false);
-          }}
-        />
-      </PopoverContent>
-    </Popover>
+    <colgroup>
+      {EXP_COL_WIDTHS.map((w, i) => (
+        <col key={i} style={{ width: w }} />
+      ))}
+    </colgroup>
   );
 }
 
-/** Prefill payload used to open the log modal targeting a specific batch. */
+function shiftDate(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function fmtDate(iso: string | null): string {
+  if (!iso) return '—';
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  if (!y || !m || !d) return iso;
+  return `${String(d).padStart(2, '0')} ${months[m - 1]} ${y}`;
+}
+
+function expiryUrgency(days: number): { label: string; tone: string; dayTone: string } {
+  if (days < 0) return { label: 'Expired', tone: 'bg-red-100 text-red-700', dayTone: 'font-semibold text-red-600' };
+  if (days <= 2) return { label: '0–2 Days', tone: 'bg-red-100 text-red-700', dayTone: 'font-semibold text-red-600' };
+  if (days <= 7) return { label: '3–7 Days', tone: 'bg-amber-100 text-amber-700', dayTone: 'font-semibold text-amber-700' };
+  return { label: '8–14 Days', tone: 'bg-gray-100 text-gray-700', dayTone: 'text-gray-700' };
+}
+
 interface Prefill {
   itemId: number;
   batchId?: number;
   reason?: WastageReason;
 }
 
-/* ================================== root ================================== */
+/* ---------------------------------- Root ---------------------------------- */
 
-export default function Wastage({ hideLogButton = false, fillHeight = false }: { hideLogButton?: boolean; fillHeight?: boolean } = {}) {
+export default function Wastage({
+  hideLogButton = false,
+  fillHeight = false,
+}: {
+  hideLogButton?: boolean;
+  fillHeight?: boolean;
+} = {}) {
+  void hideLogButton;
   const logs = useWastage();
   const batches = useBatches();
   const items = useInventoryItems();
+
   const [view, setView] = useState<View>('log');
   const [modal, setModal] = useState<Prefill | 'new' | null>(null);
+  const [showVariance, setShowVariance] = useState(false);
 
-  // Allow an external toolbar (e.g. the admin panel top bar) to open the
-  // "Log Wastage" modal via a custom event, keeping a single source of truth.
   useEffect(() => {
     const onLog = () => setModal('new');
+    const onVariance = () => setShowVariance(true);
     window.addEventListener('pos:log-wastage', onLog as EventListener);
-    return () => window.removeEventListener('pos:log-wastage', onLog as EventListener);
+    window.addEventListener('pos:wastage-variance', onVariance as EventListener);
+    return () => {
+      window.removeEventListener('pos:log-wastage', onLog as EventListener);
+      window.removeEventListener('pos:wastage-variance', onVariance as EventListener);
+    };
   }, []);
 
   const stats = useMemo(() => {
@@ -183,18 +168,53 @@ export default function Wastage({ hideLogButton = false, fillHeight = false }: {
     const expiringSoon = batches.filter(
       (b) => b.qtyRemaining > 0 && b.expiryDate && daysUntil(b.expiryDate) <= 7,
     ).length;
-    return { wastageCost, compCost, expiringSoon, incidents: logs.length };
+    return {
+      wastageCost: +wastageCost.toFixed(2),
+      compCost: +compCost.toFixed(2),
+      expiringSoon,
+      incidents: logs.length,
+    };
   }, [logs, batches]);
 
   return (
-    <div className={`flex flex-col gap-5 ${fillHeight ? 'h-full min-h-0' : ''}`}>
-      <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
-        <StatCard label="Wastage Cost" value={money(stats.wastageCost)} delta="" positive={false} hint="Excludes staff meals / comps" />
-        <StatCard label="Staff Meal / Comp" value={money(stats.compCost)} delta="" positive hint="Tracked separately" />
-        <StatCard label="Incidents" value={String(stats.incidents)} delta="" positive hint="Entries logged" />
-        <StatCard label="Expiring ≤ 7 days" value={String(stats.expiringSoon)} delta="" positive={stats.expiringSoon === 0} hint="Open batches at risk" />
+    <div className={`flex flex-col gap-5 ${fillHeight ? 'h-full min-h-0' : 'h-full min-h-0'}`}>
+      {/* KPI Summary */}
+      <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard
+          label="Wastage Cost"
+          value={money(stats.wastageCost)}
+          delta=""
+          positive={stats.wastageCost === 0}
+          hint="Excludes staff meals / comps"
+          icon={Trash2}
+        />
+        <StatCard
+          label="Staff Meal / Comp"
+          value={money(stats.compCost)}
+          delta=""
+          positive
+          hint="Tracked separately"
+          icon={Utensils}
+        />
+        <StatCard
+          label="Incidents"
+          value={String(stats.incidents)}
+          delta=""
+          positive
+          hint="Entries logged"
+          icon={AlertTriangle}
+        />
+        <StatCard
+          label="Expiring ≤7 Days"
+          value={String(stats.expiringSoon)}
+          delta=""
+          positive={stats.expiringSoon === 0}
+          hint="Open batches at risk"
+          icon={CalendarClock}
+        />
       </div>
 
+      {/* View Switcher */}
       <div className="flex shrink-0 items-center gap-1.5">
         {VIEWS.map((v) => (
           <button
@@ -202,10 +222,10 @@ export default function Wastage({ hideLogButton = false, fillHeight = false }: {
             type="button"
             onClick={() => setView(v.key)}
             aria-pressed={view === v.key}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-medium transition-colors ${
               view === v.key
                 ? 'border-black bg-black text-white shadow-sm'
-                : 'border-gray-200 bg-white text-gray-500 hover:bg-gray-100 hover:text-gray-900'
+                : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100 hover:text-gray-900'
             }`}
           >
             <v.icon className="h-3.5 w-3.5" />
@@ -214,64 +234,67 @@ export default function Wastage({ hideLogButton = false, fillHeight = false }: {
         ))}
       </div>
 
+      {/* Active View */}
       {view === 'log' ? (
-        <LogView logs={logs} fillHeight={fillHeight} />
+        <LogView logs={logs} batches={batches} />
       ) : view === 'expiring' ? (
-        <div className="scrollbar-hide min-h-0 flex-1 overflow-y-auto">
-          <ExpiringView batches={batches} items={items} onLog={setModal} />
-        </div>
+        <ExpiringView batches={batches} items={items} onLog={setModal} />
       ) : (
-        <div className="scrollbar-hide min-h-0 flex-1 overflow-y-auto">
-          <ReportView logs={logs} />
-        </div>
+        <ReportView logs={logs} />
       )}
 
+      {/* Log Wastage Modal */}
       {modal && (
         <WastageModal
           prefill={modal === 'new' ? undefined : modal}
           onClose={() => setModal(null)}
         />
       )}
+
+      {/* Variance & Audit Modal */}
+      {showVariance && (
+        <Modal
+          open
+          onClose={() => setShowVariance(false)}
+          title="Theoretical vs Actual Variance"
+          subtitle="Compares recipe consumption against stock count adjustments and logged wastage"
+          maxWidth="max-w-4xl"
+          footer={
+            <Button variant="secondary" onClick={() => setShowVariance(false)}>
+              Close
+            </Button>
+          }
+        >
+          <WasteVariancePanel />
+        </Modal>
+      )}
     </div>
   );
 }
 
-/* ================================ log view ================================ */
+/* ================================ Log View ================================ */
 
-/** Solid-fill variant of the reason badge colors, used only in the Log table. */
-const WASTAGE_BADGE_SOLID: Record<string, string> = {
-  Expired: 'bg-red-600 text-white',
-  Damaged: 'bg-orange-600 text-white',
-  Spillage: 'bg-amber-600 text-white',
-  Overproduction: 'bg-blue-600 text-white',
-  'Theft/Loss': 'bg-purple-600 text-white',
-  'Staff Meal/Comp': 'bg-cyan-600 text-white',
-  Other: 'bg-gray-600 text-white',
-};
-
-function LogView({ logs, fillHeight = false }: { logs: WastageLog[]; fillHeight?: boolean }) {
-  const toast = useToast();
-  const batches = useBatches();
-  const [reason, setReason] = useState('All');
+function LogView({ logs, batches }: { logs: WastageLog[]; batches: ItemBatch[] }) {
+  const { push } = useToast();
+  const [search, setSearch] = useState('');
+  const [reasonFilter, setReasonFilter] = useState('All');
   const [reasonOpen, setReasonOpen] = useState(false);
-  const [query, setQuery] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return logs.filter(
-      (w) =>
-        (reason === 'All' || w.reason === reason) &&
-        (!from || w.date >= from) &&
-        (!to || w.date <= to) &&
-        (!q || w.itemName.toLowerCase().includes(q)),
-    );
-  }, [logs, reason, from, to, query]);
+    const q = search.trim().toLowerCase();
+    return logs.filter((w) => {
+      if (reasonFilter !== 'All' && w.reason !== reasonFilter) return false;
+      if (from && w.date < from) return false;
+      if (to && w.date > to) return false;
+      if (!q) return true;
+      return [w.itemName, w.category, w.reason, w.reportedBy, w.notes].some((v) =>
+        (v || '').toLowerCase().includes(q),
+      );
+    });
+  }, [logs, reasonFilter, from, to, search]);
 
-  // The banner's Export writes the rows the Start date / End date panel leaves
-  // visible. Money is the raw number and the screen's `—` placeholders become
-  // empty cells, so the file stays summable and filterable.
   useEffect(
     () =>
       registerExportProvider('wastage', () => ({
@@ -280,7 +303,10 @@ function LogView({ logs, fillHeight = false }: { logs: WastageLog[]; fillHeight?
         rows: filtered.map((w) => {
           const batch = w.consumed.length
             ? w.consumed.map((c) => `#${c.batchId}`).join(' ')
-            : batches.filter((b) => b.itemId === w.itemId).map((b) => b.batchNo).join(', ');
+            : batches
+                .filter((b) => b.itemId === w.itemId)
+                .map((b) => b.batchNo)
+                .join(', ');
           return [
             w.itemName,
             w.category,
@@ -296,152 +322,178 @@ function LogView({ logs, fillHeight = false }: { logs: WastageLog[]; fillHeight?
           ];
         }),
       })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [filtered, batches],
   );
 
-  const totals = useMemo(() => {
-    const wastage = filtered.filter((w) => !w.comped).reduce((s, w) => s + w.costImpact, 0);
-    const comp = filtered.filter((w) => w.comped).reduce((s, w) => s + w.costImpact, 0);
-    return { wastage, comp };
-  }, [filtered]);
-
   return (
-    <div className={`flex flex-col gap-3 ${fillHeight ? 'min-h-0 flex-1' : ''}`}>
-      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      {/* Search & Filters */}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
         <div className="relative min-w-[200px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
           <input
             type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search item..."
-            className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search item, category, staff or note..."
+            aria-label="Search wastage log"
+            className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-[13px] text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
+
         <Popover open={reasonOpen} onOpenChange={setReasonOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
               aria-label="Filter by reason"
-              className="relative w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
+              className="relative w-auto min-w-[9.5rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:border-gray-400"
             >
-              {reason === 'All' ? 'All Reasons' : reason}
+              {reasonFilter === 'All' ? 'All Reasons' : reasonFilter}
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
             </button>
           </PopoverTrigger>
-          <PopoverContent className="z-[120] w-44 overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg" align="start" side="bottom" sideOffset={4}>
+          <PopoverContent
+            className="inv-no-scrollbar z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            align="start"
+            side="bottom"
+            sideOffset={4}
+          >
             {['All', ...WASTAGE_REASONS].map((r) => (
               <button
                 key={r}
                 type="button"
                 onClick={() => {
-                  setReason(r);
+                  setReasonFilter(r);
                   setReasonOpen(false);
                 }}
-                className={`flex w-full items-center rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${reason === r ? 'font-semibold text-gray-900' : 'text-gray-700'}`}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
+                  reasonFilter === r ? 'font-semibold text-gray-900' : 'text-gray-700'
+                }`}
               >
                 {r === 'All' ? 'All Reasons' : r}
               </button>
             ))}
           </PopoverContent>
         </Popover>
+
         <div className="flex items-center gap-1.5">
-          <DateField value={from} onChange={setFrom} placeholder="Start date" ariaLabel="Start date" />
+          <DateField value={from} onChange={setFrom} placeholder="Start date" ariaLabel="Start date" className="h-[38px] w-40 border-gray-300 text-[13px]" />
           <span className="text-xs text-gray-400">to</span>
-          <DateField value={to} onChange={setTo} placeholder="End date" ariaLabel="End date" />
+          <DateField value={to} onChange={setTo} placeholder="End date" ariaLabel="End date" className="h-[38px] w-40 border-gray-300 text-[13px]" />
         </div>
       </div>
 
-      <Card className={`overflow-hidden ${fillHeight ? 'flex min-h-0 flex-1 flex-col' : ''}`}>
-        <div className={`inv-no-scrollbar overflow-x-auto ${fillHeight ? 'flex min-h-0 flex-1 flex-col overflow-y-hidden' : ''}`}>
-          {/* Fixed header — the vertical scrollbar below affects only the rows */}
-          <table className="w-full min-w-[680px] table-fixed border-collapse text-[12px]">
-            <WastageCols />
-            <thead>
+      {/* Table */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: LOG_TABLE_MIN_W }}
+          >
+            <LogColGroup />
+            <thead className="sticky top-0 z-10">
               <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-[12px] text-white/90 shadow-sm">
-                {['Item', 'Date', 'Batch', 'Qty', 'Cost Impact', 'Reason', 'Reported By', 'Note', 'Action'].map((h) => (
-                  <th key={h} className="text-[12px] whitespace-nowrap px-3 py-3 font-normal">{h}</th>
-                ))}
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Item</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Date</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Batch</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Qty</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Cost Impact</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Reason</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Reported By</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Note</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Action</th>
               </tr>
             </thead>
-          </table>
-          {/* Scrollable body — vertical scrollbar starts here, below the header */}
-          <div className={`inv-no-scrollbar min-w-[680px] overflow-x-hidden overflow-y-auto ${fillHeight ? 'min-h-0 flex-1' : 'h-[480px]'}`}>
-            <table className={`w-full min-w-[680px] table-fixed border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}>
-              <WastageCols />
-              <tbody>
-                {filtered.length === 0 && (
-                  <tr>
-                    <td colSpan={9} className="px-3 py-0 align-middle">
-                      <LiveEmptyState filtered={false} title="No wastage found" body="Wastage logged with Log Wastage appears here." glyph={<img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="w-6 h-6 brightness-0" />} />
-                    </td>
-                  </tr>
-                )}
-                {filtered.map((w) => (
-                  <tr key={w.id} className="group border-b border-gray-100 transition-colors last:border-0 hover:bg-gray-50">
-                    <td className="text-[12px] font-normal px-3 py-3">
-                      <div className="flex items-center gap-3 pl-4">
-                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${CATEGORY_BADGE}`}>
-                          <Package className="h-4 w-4" />
-                        </div>
-                        <div className="min-w-0 text-left">
-                          <div className="truncate font-normal text-gray-900">{w.itemName}</div>
-                          <div className="truncate text-[12px] text-gray-400">{w.category}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-500">{fmtDate(w.date)}</td>
-                    <td className="text-[12px] font-normal px-3 py-3 text-center text-gray-500">
-                      {(() => {
-                        if (w.consumed.length) return w.consumed.map((c) => `#${c.batchId}`).join(', ')
-                        // Seed / legacy rows carry no FIFO breakdown — fall back to the
-                        // item's known batch numbers so the column still shows a batch.
-                        const itemBatches = batches.filter((b) => b.itemId === w.itemId)
-                        return itemBatches.length ? itemBatches.map((b) => b.batchNo).join(', ') : '—'
-                      })()}
-                    </td>
-                    <td className="text-[12px] font-normal px-3 py-3 text-center tabular-nums text-gray-900">{w.qtyWasted} <span className="font-normal text-gray-400">{w.unit}</span></td>
-                    <td className="text-[12px] font-normal px-3 py-3 text-center tabular-nums text-gray-900">{money(w.costImpact)}</td>
-                    <td className="text-[12px] font-normal px-3 py-3 text-center"><Badge className={`w-28 justify-center py-1 text-[12px] ${WASTAGE_BADGE_SOLID[w.reason]}`}>{w.reason === 'Staff Meal/Comp' ? 'Staff Meal' : w.reason === 'Overproduction' ? 'Overprod.' : w.reason}</Badge></td>
-                    <td className="text-[12px] font-normal px-3 py-3 text-center"><Badge className={`w-24 justify-center !py-1 text-[12px] ${CATEGORY_BADGE}`}>{w.reportedBy}</Badge></td>
-                    <td className="text-[12px] font-normal px-3 py-3 max-w-[180px] truncate text-center text-gray-400" title={w.notes}>{w.notes || '—'}</td>
-                    <td className="text-[12px] font-normal px-3 py-3">
-                      <div className="flex items-center justify-center gap-0.5">
-                        <button
-                          aria-label="Delete"
-                          onClick={() => { deleteWastage(w.id); toast.push('Wastage entry deleted', 'error'); }}
-                          className="px-1.5 py-1.5 rounded-[7px] text-red-600 cursor-pointer"
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={LOG_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="No wastage entries found" />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((w) => {
+                  const batchText = w.consumed.length
+                    ? w.consumed.map((c) => `#${c.batchId}`).join(', ')
+                    : batches
+                        .filter((b) => b.itemId === w.itemId)
+                        .slice(0, 2)
+                        .map((b) => b.batchNo)
+                        .join(', ') || '—';
+
+                  return (
+                    <tr key={w.id} className="text-center transition-colors hover:bg-gray-50">
+                      <td className="px-3 py-2 text-left align-middle">
+                        <p className="truncate font-semibold text-gray-900" title={w.itemName}>
+                          {w.itemName}
+                        </p>
+                        <p className="truncate text-[11px] leading-tight text-gray-400">{w.category}</p>
+                      </td>
+                      <td className="px-3 py-2 align-middle tabular-nums text-gray-600">{fmtDate(w.date)}</td>
+                      <td className="px-3 py-2 align-middle">
+                        <span className="block truncate font-mono text-[11px] text-gray-600" title={batchText}>
+                          {batchText}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 align-middle tabular-nums whitespace-nowrap text-gray-900">
+                        {w.qtyWasted}
+                        <span className="ml-1 text-[11px] text-gray-400">{w.unit}</span>
+                      </td>
+                      <td className="px-3 py-2 align-middle tabular-nums font-medium text-gray-900">
+                        {money(w.costImpact)}
+                      </td>
+                      <td className="px-3 py-2 align-middle">
+                        <span
+                          className={`inline-flex w-[100px] items-center justify-center rounded-sm px-2 py-1 text-[11px] font-medium ${
+                            REASON_TONE[w.reason] ?? 'bg-gray-100 text-gray-700'
+                          }`}
                         >
-                          <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="Delete" className="h-[15px] w-[15px]" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                          {w.reason === 'Staff Meal/Comp'
+                            ? 'Staff Meal'
+                            : w.reason === 'Overproduction'
+                              ? 'Overprod.'
+                              : w.reason}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 align-middle">
+                        <span className="block truncate text-gray-700">{w.reportedBy}</span>
+                      </td>
+                      <td className="px-3 py-2 text-left align-middle">
+                        <span className="block truncate text-gray-500" title={w.notes || undefined}>
+                          {w.notes || '—'}
+                        </span>
+                      </td>
+                      <td className="px-2 py-2 align-middle">
+                        <div className="flex items-center justify-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              deleteWastage(w.id);
+                              push('Wastage entry deleted', 'error');
+                            }}
+                            title="Delete wastage entry"
+                            aria-label="Delete wastage entry"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-900 transition-colors hover:bg-red-50"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
-      </Card>
+      </div>
     </div>
   );
 }
 
-/* ============================= expiring view ============================== */
-
-const BUCKETS: { key: string; label: string; test: (d: number) => boolean; tone: 'red' | 'amber' | 'gray' }[] = [
-  { key: 'expired', label: 'Already expired', test: (d) => d < 0, tone: 'red' },
-  { key: 'critical', label: 'Expiring in 0–2 days', test: (d) => d >= 0 && d <= 2, tone: 'red' },
-  { key: 'soon', label: 'Expiring in 3���7 days', test: (d) => d >= 3 && d <= 7, tone: 'amber' },
-  { key: 'watch', label: 'Expiring in 8–14 days', test: (d) => d >= 8 && d <= 14, tone: 'gray' },
-];
-
-const TONE_STYLES: Record<'red' | 'amber' | 'gray', { dot: string; text: string; chip: string }> = {
-  red: { dot: 'bg-red-500', text: 'text-red-600', chip: 'bg-red-100 text-red-700' },
-  amber: { dot: 'bg-amber-500', text: 'text-amber-600', chip: 'bg-amber-100 text-amber-700' },
-  gray: { dot: 'bg-gray-400', text: 'text-gray-500', chip: 'bg-gray-100 text-gray-600' },
-};
+/* ============================= Expiring View ============================== */
 
 function ExpiringView({
   batches,
@@ -452,9 +504,9 @@ function ExpiringView({
   items: InventoryItem[];
   onLog: (p: Prefill) => void;
 }) {
-  const itemMap = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
+  const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
 
-  const dated = useMemo(
+  const rows = useMemo(
     () =>
       orderBatchesFifo(
         batches.filter((b) => b.qtyRemaining > 0 && b.expiryDate && daysUntil(b.expiryDate) <= 14),
@@ -462,89 +514,102 @@ function ExpiringView({
     [batches],
   );
 
-  const grouped = useMemo(
-    () =>
-      BUCKETS.map((bucket) => ({
-        ...bucket,
-        rows: dated.filter((b) => bucket.test(daysUntil(b.expiryDate as string))),
-      })).filter((g) => g.rows.length > 0),
-    [dated],
-  );
-
-  if (grouped.length === 0) {
-    return (
-      <Card>
-        <EmptyPanel icon={CalendarClock} title="Nothing expiring in the next 14 days" tone="emerald" />
-      </Card>
-    );
-  }
-
   return (
-    <div className="flex flex-col gap-4">
-      {grouped.map((group) => {
-        const tone = TONE_STYLES[group.tone];
-        const groupValue = group.rows.reduce((s, b) => s + b.qtyRemaining * b.unitCost, 0);
-        return (
-          <Card key={group.key} className="overflow-hidden">
-            <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
-              <div className="flex items-center gap-2">
-                <span className={`h-2 w-2 rounded-full ${tone.dot}`} />
-                <h3 className="text-[13px] font-normal text-gray-900">{group.label}</h3>
-                <Badge className={tone.chip}>{group.rows.length}</Badge>
-              </div>
-              <span className="text-[13px] text-gray-400">At-risk value: <span className={`font-normal ${tone.text}`}>{money(groupValue)}</span></span>
-            </div>
-            <div className="inv-no-scrollbar overflow-x-auto">
-              <table className="w-full min-w-[760px] border-collapse text-[12px]">
-                <thead>
-                  <tr className="border-b border-gray-100 bg-gray-50 text-left text-[12px] text-gray-500">
-                    {['Item', 'Batch', 'Expiry', 'Days Left', 'Qty Remaining', 'At-Risk Value', ''].map((h) => (
-                      <th key={h} className="text-[12px] whitespace-nowrap px-3 py-2 font-normal">{h}</th>
-                    ))}
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+      <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+        <table
+          data-erp-table="true"
+          className={`w-full border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`}
+          style={{ tableLayout: 'fixed', minWidth: EXP_TABLE_MIN_W }}
+        >
+          <ExpColGroup />
+          <thead className="sticky top-0 z-10">
+            <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-center text-[12px] text-white/90 shadow-sm">
+              <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Item</th>
+              <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Batch</th>
+              <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Expiry</th>
+              <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Urgency</th>
+              <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Days Left</th>
+              <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Qty Remaining</th>
+              <th className="whitespace-nowrap px-3 py-3 text-center font-normal">At-Risk Value</th>
+              <th className="whitespace-nowrap px-3 py-3 text-center font-normal">Action</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {rows.length === 0 ? (
+              <tr>
+                <td colSpan={EXP_COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                  <EmptyPanel row title="Nothing expiring in the next 14 days" />
+                </td>
+              </tr>
+            ) : (
+              rows.map((b) => {
+                const item = itemById.get(b.itemId);
+                const d = daysUntil(b.expiryDate as string);
+                const urg = expiryUrgency(d);
+                return (
+                  <tr key={b.id} className="text-center transition-colors hover:bg-gray-50">
+                    <td className="px-3 py-2 text-left align-middle">
+                      <p className="truncate font-semibold text-gray-900">{item?.name ?? `Item #${b.itemId}`}</p>
+                      <p className="truncate text-[11px] leading-tight text-gray-400">
+                        {item ? `${item.sku} · ${item.category}` : 'Catalog item removed'}
+                      </p>
+                    </td>
+                    <td className="px-3 py-2 text-left align-middle font-mono text-[12px] text-gray-700">
+                      {b.batchNo}
+                    </td>
+                    <td className="px-3 py-2 align-middle tabular-nums text-gray-700">
+                      {fmtDate(b.expiryDate)}
+                    </td>
+                    <td className="px-3 py-2 align-middle">
+                      <span
+                        className={`inline-flex w-[86px] items-center justify-center rounded-sm px-2 py-1 text-[11px] font-medium ${urg.tone}`}
+                      >
+                        {urg.label}
+                      </span>
+                    </td>
+                    <td className={`px-3 py-2 align-middle tabular-nums ${urg.dayTone}`}>
+                      {d < 0 ? `${Math.abs(d)}d ago` : `${d}d`}
+                    </td>
+                    <td className="px-3 py-2 align-middle tabular-nums whitespace-nowrap text-gray-900">
+                      {b.qtyRemaining}
+                      <span className="ml-1 text-[11px] text-gray-400">{item?.unit ?? ''}</span>
+                    </td>
+                    <td className="px-3 py-2 align-middle tabular-nums font-medium text-gray-900">
+                      {money(b.qtyRemaining * b.unitCost)}
+                    </td>
+                    <td className="px-2 py-2 align-middle">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onLog({
+                            itemId: b.itemId,
+                            batchId: b.id,
+                            reason: d < 0 ? 'Expired' : undefined,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-800 transition-colors hover:border-black hover:bg-black hover:text-white"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Waste
+                      </button>
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {group.rows.map((b) => {
-                    const item = itemMap.get(b.itemId);
-                    const d = daysUntil(b.expiryDate as string);
-                    return (
-                      <tr key={b.id} className="group border-b border-gray-100 last:border-0 hover:bg-gray-50/60">
-                        <td className="text-[12px] font-normal px-3 py-2 text-gray-900">{item?.name ?? `#${b.itemId}`}</td>
-                        <td className="text-[12px] font-normal px-3 py-2 font-mono text-gray-500">{b.batchNo}</td>
-                        <td className="text-[12px] font-normal px-3 py-2 text-gray-500">{b.expiryDate}</td>
-                        <td className={`text-[12px] font-normal px-3 py-2 tabular-nums ${tone.text}`}>{d < 0 ? `${Math.abs(d)}d ago` : `${d}d`}</td>
-                        <td className="text-[12px] font-normal px-3 py-2 tabular-nums text-gray-900">{b.qtyRemaining} <span className="text-gray-400">{item?.unit}</span></td>
-                        <td className="text-[12px] font-normal px-3 py-2 tabular-nums text-gray-900">{money(b.qtyRemaining * b.unitCost)}</td>
-                        <td className="text-[12px] font-normal px-3 py-2">
-                          <div className="flex justify-end opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-                            <Button
-                              variant="secondary"
-                              className="px-2 py-1"
-                              onClick={() => onLog({ itemId: b.itemId, batchId: b.id, reason: d < 0 ? 'Expired' : undefined })}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                              Waste
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </Card>
-        );
-      })}
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
 
-/* =============================== report view ============================== */
+/* =============================== Report View ============================== */
 
 function ReportView({ logs }: { logs: WastageLog[] }) {
-  const [from, setFrom] = useState(() => shift(-30));
-  const [to, setTo] = useState(() => shift(0));
+  const [from, setFrom] = useState(() => shiftDate(-30));
+  const [to, setTo] = useState(() => shiftDate(0));
 
   const inRange = useMemo(
     () => logs.filter((w) => (!from || w.date >= from) && (!to || w.date <= to)),
@@ -570,90 +635,118 @@ function ReportView({ logs }: { logs: WastageLog[] }) {
   const itemMax = Math.max(1, ...report.byItem.map(([, v]) => v));
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
-        <span className="text-[11px] font-semibold uppercase tracking-widest text-gray-500">Date Range</span>
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto inv-no-scrollbar">
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Date Range</span>
         <div className="flex items-center gap-1.5">
-          <DateField value={from} onChange={setFrom} placeholder="From" ariaLabel="Report from" />
+          <DateField value={from} onChange={setFrom} placeholder="From" ariaLabel="Report from" className="h-[38px] w-40 border-gray-300 text-[13px]" />
           <span className="text-xs text-gray-400">to</span>
-          <DateField value={to} onChange={setTo} placeholder="To" ariaLabel="Report to" />
+          <DateField value={to} onChange={setTo} placeholder="To" ariaLabel="Report to" className="h-[38px] w-40 border-gray-300 text-[13px]" />
         </div>
-        <div className="ml-auto flex items-center gap-4 text-sm">
-          <span className="text-gray-500">Wastage cost: <span className="font-bold text-red-600">{moneyExact(report.wastageTotal)}</span></span>
-          <span className="text-gray-500">Staff meal / comp: <span className="font-bold text-cyan-600">{moneyExact(report.compTotal)}</span></span>
+        <div className="ml-auto flex flex-wrap items-center gap-4 text-[13px]">
+          <span className="text-gray-500">
+            Wastage: <span className="font-semibold tabular-nums text-red-600">{moneyExact(report.wastageTotal)}</span>
+          </span>
+          <span className="text-gray-500">
+            Staff Meal / Comp: <span className="font-semibold tabular-nums text-gray-900">{moneyExact(report.compTotal)}</span>
+          </span>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Breakdown title="Wastage Cost by Reason" icon={Layers} rows={report.byReason} max={reasonMax} total={report.wastageTotal} />
-        <Breakdown title="Wastage Cost by Item" icon={AlertTriangle} rows={report.byItem} max={itemMax} total={report.wastageTotal} />
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-2">
+        <BreakdownCard
+          title="Wastage Cost by Reason"
+          subtitle="Excludes Staff Meal / Comp entries"
+          icon={Layers}
+          rows={report.byReason}
+          max={reasonMax}
+          total={report.wastageTotal}
+        />
+        <BreakdownCard
+          title="Wastage Cost by Item"
+          subtitle="Highest cost-impact items in selected range"
+          icon={AlertTriangle}
+          rows={report.byItem}
+          max={itemMax}
+          total={report.wastageTotal}
+        />
       </div>
-      <p className="text-xs text-gray-400">
-        Totals exclude “{COMP_REASON}” entries, which are reported separately above.
-      </p>
     </div>
   );
 }
 
-function Breakdown({
+function BreakdownCard({
   title,
+  subtitle,
   icon: Icon,
   rows,
   max,
   total,
 }: {
   title: string;
+  subtitle: string;
   icon: React.ComponentType<{ className?: string }>;
   rows: [string, number][];
   max: number;
   total: number;
 }) {
   return (
-    <Card className="flex flex-col overflow-hidden">
-      <div className="flex items-center gap-2 border-b border-gray-100 px-4 py-3">
-        <Icon className="h-4 w-4 text-gray-400" />
-        <h3 className="text-sm font-bold text-gray-900">{title}</h3>
+    <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+      <div className="border-b border-gray-200 px-4 py-3">
+        <h3 className="text-[14px] font-medium text-gray-900">{title}</h3>
+        <p className="text-[11px] font-light text-gray-500">{subtitle}</p>
       </div>
       {rows.length === 0 ? (
-        <EmptyPanel icon={Icon} title="No wastage in this range" />
+        <div className="flex flex-1 items-center justify-center py-10">
+          <EmptyPanel icon={Icon} title="No wastage in this range" />
+        </div>
       ) : (
-        <div className="flex flex-col gap-3 p-4">
-          {rows.map(([label, value]) => (
-            <div key={label} className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-sm">
-                <span className="font-semibold text-gray-700">{label}</span>
-                <span className="tabular-nums text-gray-900">
-                  {money(value)} <span className="text-xs text-gray-400">({total ? Math.round((value / total) * 100) : 0}%)</span>
-                </span>
+        <div className="inv-no-scrollbar flex-1 space-y-3 overflow-y-auto p-4">
+          {rows.map(([label, value]) => {
+            const pct = total > 0 ? Math.round((value / total) * 100) : 0;
+            return (
+              <div key={label} className="space-y-1">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="truncate font-medium text-gray-900">{label}</span>
+                  <span className="shrink-0 tabular-nums text-gray-900">
+                    {money(value)} <span className="text-[11px] text-gray-400">({pct}%)</span>
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+                  <div
+                    className="h-full rounded-full bg-black transition-all"
+                    style={{ width: `${Math.max(2, Math.round((value / max) * 100))}%` }}
+                  />
+                </div>
               </div>
-              <MiniBar value={value} max={max} />
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
-    </Card>
+    </div>
   );
 }
 
-/* =============================== log modal ================================ */
+/* =============================== Log Modal ================================ */
 
 function WastageModal({ prefill, onClose }: { prefill?: Prefill; onClose: () => void }) {
   const items = useInventoryItems();
   const batches = useBatches();
   const suppliers = useSuppliers();
-  const toast = useToast();
+  const expenses = useExpenses();
+  const payments = useSupplierPayments();
+  const { push } = useToast();
 
   const [itemId, setItemId] = useState<number>(prefill?.itemId ?? items[0]?.id ?? 0);
-  const [batchId, setBatchId] = useState<number>(prefill?.batchId ?? 0); // 0 = auto FIFO
+  const [itemOpen, setItemOpen] = useState(false);
+  const [batchId, setBatchId] = useState<number>(prefill?.batchId ?? 0);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [qty, setQty] = useState<number>(1);
   const [reason, setReason] = useState<WastageReason>(prefill?.reason ?? 'Expired');
+  const [reasonOpen, setReasonOpen] = useState(false);
   const [reportedBy, setReportedBy] = useState(actorName());
   const [notes, setNotes] = useState('');
-  const [batchOpen, setBatchOpen] = useState(false);
-  const [modalReasonOpen, setModalReasonOpen] = useState(false);
   const [claimFromSupplier, setClaimFromSupplier] = useState(false);
-  // Idempotency key for this modal-open: a double-click on Save can only
-  // produce one wastage entry (the store dedupes on this ref).
   const [clientRef] = useState(() => `wst-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
   const item = items.find((i) => i.id === itemId);
@@ -661,8 +754,6 @@ function WastageModal({ prefill, onClose }: { prefill?: Prefill; onClose: () => 
     () => orderBatchesFifo(batches.filter((b) => b.itemId === itemId && b.qtyRemaining > 0)),
     [batches, itemId],
   );
-  // Match the inventory item's on-hand quantity when opening stock has not yet
-  // been materialized into a batch; the store will create that batch on save.
   const available = Math.max(
     openBatches.reduce((s, b) => s + b.qtyRemaining, 0),
     item?.currentStock ?? 0,
@@ -671,37 +762,37 @@ function WastageModal({ prefill, onClose }: { prefill?: Prefill; onClose: () => 
   const overStock = preview.shortBy > 0;
   const comped = reason === COMP_REASON;
 
-  // A supplier claim only makes sense when the loss is attributable to the
-  // supplier (damaged or short-dated goods) and the item has a preferred
-  // supplier to charge it back to. The credit is capped at what is still owed.
   const claimSupplier = item?.preferredSupplierId
     ? suppliers.find((s) => s.id === item.preferredSupplierId)
     : undefined;
   const claimEligible = !comped && (reason === 'Damaged' || reason === 'Expired') && !!claimSupplier;
-  const claimCap = claimSupplier ? Math.max(0, claimSupplier.outstanding) : 0;
+  const claimCap = claimSupplier
+    ? computeSupplierBalance(suppliers, expenses, payments, claimSupplier.id).outstanding
+    : 0;
   const willClaim = claimEligible && claimFromSupplier;
   const claimAmount = willClaim ? Math.min(preview.costImpact, claimCap) : 0;
 
   const batchLabel = (b: ItemBatch) =>
     `${b.batchNo} · exp ${b.expiryDate ?? '—'} · ${b.qtyRemaining} ${item?.unit ?? ''} @ ${moneyExact(b.unitCost)}`;
 
-  const save = () => {
+  const handleSave = () => {
     logWastage({
       itemId,
       batchId: batchId || undefined,
       qtyWasted: qty,
       reason,
-      reportedBy,
-      notes,
+      reportedBy: reportedBy.trim() || actorName(),
+      notes: notes.trim(),
       claimSupplierId: willClaim ? claimSupplier!.id : undefined,
       clientRef,
     });
-    toast.push(
+    push(
       willClaim && claimAmount > 0
         ? `Wastage logged — ${moneyExact(claimAmount)} claimed from ${claimSupplier!.name}`
         : comped
           ? `Comp recorded — ${item?.name}`
           : `Wastage logged — ${item?.name}`,
+      'success',
     );
     onClose();
   };
@@ -711,39 +802,82 @@ function WastageModal({ prefill, onClose }: { prefill?: Prefill; onClose: () => 
       open
       onClose={onClose}
       title="Log Wastage / Expiry"
-      maxWidth="max-w-md"
+      subtitle="Deducts stock via FIFO and records cost impact"
+      maxWidth="max-w-lg"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button onClick={save} disabled={!item || qty <= 0 || available <= 0 || overStock}>Save Entry</Button>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={handleSave} disabled={!item || qty <= 0 || available <= 0 || overStock}>
+            Save Entry
+          </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-4">
-        <div className="-mt-2 grid grid-cols-2 gap-3">
+      <div className="space-y-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {/* Stock Item */}
           <div>
             <FieldLabel>Stock Item</FieldLabel>
-            <Select
-              value={itemId}
-              onChange={(e) => {
-                setItemId(Number(e.target.value));
-                setBatchId(0);
-              }}
-            >
-              {items.map((i) => (
-                <option key={i.id} value={i.id}>{i.name} ({i.currentStock} {i.unit})</option>
-              ))}
-            </Select>
+            <Popover open={itemOpen} onOpenChange={setItemOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Select stock item"
+                  className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
+                >
+                  <span className="truncate">
+                    {item ? `${item.name} (${item.currentStock} ${item.unit})` : 'Select item'}
+                  </span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="inv-no-scrollbar z-[160] max-h-60 w-[var(--radix-popover-trigger-width)] overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
+                {items.map((i) => (
+                  <button
+                    key={i.id}
+                    type="button"
+                    onClick={() => {
+                      setItemId(i.id);
+                      setBatchId(0);
+                      setItemOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                      itemId === i.id ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
+                  >
+                    <span className="truncate">{i.name}</span>
+                    <span className="shrink-0 tabular-nums text-gray-400">
+                      {i.currentStock} {i.unit}
+                    </span>
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
           </div>
 
+          {/* Qty Wasted */}
           <div>
-            <FieldLabel>Qty Wasted {item ? `(max ${+available.toFixed(2)} ${item.unit})` : ''}</FieldLabel>
+            <FieldLabel>
+              Qty Wasted {item ? `(max ${+available.toFixed(2)} ${item.unit})` : ''}
+            </FieldLabel>
             <NumberStepper value={qty} onChange={setQty} min={0} max={available} step={0.5} />
-            {overStock && <p className="mt-1 text-xs font-semibold text-red-500">Cannot exceed available stock.</p>}
-            {available <= 0 && <p className="mt-1 text-xs font-semibold text-red-500">No open stock for this item.</p>}
+            {overStock && (
+              <p className="mt-1 text-[11px] font-medium text-red-600">Cannot exceed available stock.</p>
+            )}
+            {available <= 0 && (
+              <p className="mt-1 text-[11px] font-medium text-red-600">No open stock for this item.</p>
+            )}
           </div>
         </div>
 
+        {/* Batch Selector (when multiple batches exist) */}
         {openBatches.length > 1 && (
           <div>
             <FieldLabel>Batch</FieldLabel>
@@ -752,20 +886,31 @@ function WastageModal({ prefill, onClose }: { prefill?: Prefill; onClose: () => 
                 <button
                   type="button"
                   aria-label="Select batch"
-                  className="relative w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-[12px] font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+                  className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
                 >
-                  <span className="block truncate">{batchId === 0 ? 'Auto — FIFO (oldest first)' : batchLabel(openBatches.find((b) => b.id === batchId) ?? openBatches[0])}</span>
-                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+                  <span className="truncate">
+                    {batchId === 0
+                      ? 'Auto — FIFO (oldest first)'
+                      : batchLabel(openBatches.find((b) => b.id === batchId) ?? openBatches[0])}
+                  </span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
                 </button>
               </PopoverTrigger>
-              <PopoverContent className="z-[120] w-[var(--radix-popover-trigger-width)] min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg" align="start" side="bottom" sideOffset={4}>
+              <PopoverContent
+                className="inv-no-scrollbar z-[160] max-h-56 w-[var(--radix-popover-trigger-width)] overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
                 <button
                   type="button"
                   onClick={() => {
                     setBatchId(0);
                     setBatchOpen(false);
                   }}
-                  className={`flex w-full items-center rounded-md px-3 py-2 text-left text-[12px] transition-colors hover:bg-gray-100 ${batchId === 0 ? 'font-semibold text-gray-900' : 'text-gray-700'}`}
+                  className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                    batchId === 0 ? 'font-semibold text-gray-900' : 'text-gray-700'
+                  }`}
                 >
                   Auto — FIFO (oldest first)
                 </button>
@@ -777,43 +922,50 @@ function WastageModal({ prefill, onClose }: { prefill?: Prefill; onClose: () => 
                       setBatchId(b.id);
                       setBatchOpen(false);
                     }}
-                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-[12px] transition-colors hover:bg-gray-100 ${batchId === b.id ? 'font-semibold text-gray-900' : 'text-gray-700'}`}
+                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                      batchId === b.id ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
                   >
                     {batchLabel(b)}
                   </button>
                 ))}
               </PopoverContent>
             </Popover>
-            <p className="mt-1 text-xs text-gray-400">
-              {openBatches.length} open batches. Stock is drawn down oldest-first unless you pick one.
-            </p>
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {/* Reason */}
           <div>
             <FieldLabel>Reason</FieldLabel>
-            <Popover open={modalReasonOpen} onOpenChange={setModalReasonOpen}>
+            <Popover open={reasonOpen} onOpenChange={setReasonOpen}>
               <PopoverTrigger asChild>
                 <button
                   type="button"
                   aria-label="Select reason"
-                  className="relative w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-3 pr-9 text-left text-[12px] font-semibold text-gray-900 outline-none transition-colors focus:border-gray-400"
+                  className="relative flex h-10 w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-left text-[12px] text-gray-900 outline-none transition-colors hover:border-gray-300 focus:border-gray-400"
                 >
-                  <span className="block truncate">{reason}</span>
-                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+                  <span>{reason}</span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
                 </button>
               </PopoverTrigger>
-              <PopoverContent className="z-[120] w-[var(--radix-popover-trigger-width)] min-w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg" align="start" side="bottom" sideOffset={4}>
+              <PopoverContent
+                className="inv-no-scrollbar z-[160] w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+                align="start"
+                side="bottom"
+                sideOffset={4}
+              >
                 {WASTAGE_REASONS.map((r) => (
                   <button
                     key={r}
                     type="button"
                     onClick={() => {
                       setReason(r);
-                      setModalReasonOpen(false);
+                      setReasonOpen(false);
                     }}
-                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-[12px] transition-colors hover:bg-gray-100 ${reason === r ? 'font-semibold text-gray-900' : 'text-gray-700'}`}
+                    className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                      reason === r ? 'font-semibold text-gray-900' : 'text-gray-700'
+                    }`}
                   >
                     {r}
                   </button>
@@ -821,53 +973,58 @@ function WastageModal({ prefill, onClose }: { prefill?: Prefill; onClose: () => 
               </PopoverContent>
             </Popover>
           </div>
-          <div><FieldLabel>Reported By</FieldLabel><Input value={reportedBy} onChange={(e) => setReportedBy(e.target.value)} /></div>
-        </div>
-        {comped && <p className="-mt-2 text-xs font-semibold text-cyan-600">Excluded from the wastage cost total (tracked separately).</p>}
 
+          {/* Reported By */}
+          <div>
+            <FieldLabel>Reported By</FieldLabel>
+            <Input value={reportedBy} onChange={(e) => setReportedBy(e.target.value)} />
+          </div>
+        </div>
+
+        {/* Cost Preview Strip */}
+        <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-[12px]">
+          <span className="text-gray-600">
+            {comped ? 'Estimated Comp Value (excluded from wastage)' : 'Estimated FIFO Cost Impact'}
+          </span>
+          <span className="font-semibold tabular-nums text-gray-900">
+            {moneyExact(preview.costImpact)}
+          </span>
+        </div>
+
+        {/* Supplier Claim Option */}
         {claimEligible && (
-          <label className="-mt-1 flex cursor-pointer items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+          <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
             <input
               type="checkbox"
               checked={claimFromSupplier}
               onChange={(e) => setClaimFromSupplier(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 accent-amber-600"
+              className="mt-0.5 h-4 w-4 shrink-0 accent-black"
             />
             <span className="flex flex-col gap-0.5">
-              <span className="text-[12px] font-semibold text-amber-900">Claim cost back from {claimSupplier!.name}</span>
-              <span className="text-xs text-amber-700">
+              <span className="text-[12px] font-semibold text-amber-900">
+                Claim cost back from {claimSupplier!.name}
+              </span>
+              <span className="text-[11px] text-amber-800">
                 {claimCap <= 0
-                  ? `Nothing currently owed to this supplier — no credit can be applied.`
+                  ? 'Nothing currently owed to this supplier — no credit can be applied.'
                   : willClaim
-                    ? `Credits ${moneyExact(claimAmount)} against their outstanding payable${claimAmount < preview.costImpact ? ` (capped at ${moneyExact(claimCap)} owed)` : ''}.`
-                    : `Reduces their outstanding payable by the wastage cost (up to ${moneyExact(claimCap)} owed).`}
+                    ? `Credits ${moneyExact(claimAmount)} against payable${claimAmount < preview.costImpact ? ` (capped at ${moneyExact(claimCap)} owed)` : ''}.`
+                    : `Reduces supplier payable by the wastage cost (up to ${moneyExact(claimCap)} owed).`}
               </span>
             </span>
           </label>
         )}
 
-        <div><FieldLabel>Note</FieldLabel><Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional..." /></div>
-
-        {item && qty > 0 && !overStock && preview.consumed.length > 0 && (
-          <div className={`rounded-xl p-3 ${comped ? 'bg-cyan-50' : 'bg-red-50'}`}>
-            <FieldLabel>FIFO Draw-down</FieldLabel>
-            <ul className="mb-2 flex flex-col gap-1">
-              {preview.consumed.map((c) => {
-                const b = openBatches.find((x) => x.id === c.batchId);
-                return (
-                  <li key={c.batchId} className="flex items-center justify-between text-xs text-gray-600">
-                    <span className="font-mono">{b?.batchNo ?? `#${c.batchId}`}</span>
-                    <span className="tabular-nums">{c.qty} {item.unit} × {moneyExact(c.unitCost)} = <span className="font-semibold">{moneyExact(c.qty * c.unitCost)}</span></span>
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="flex items-center justify-between border-t border-gray-200/70 pt-2">
-              <span className="text-[11px] font-semibold uppercase tracking-widest text-gray-500">Cost Impact</span>
-              <span className={`text-lg font-bold ${comped ? 'text-cyan-600' : 'text-red-600'}`}>{moneyExact(preview.costImpact)}</span>
-            </div>
-          </div>
-        )}
+        {/* Notes */}
+        <div>
+          <FieldLabel>Notes</FieldLabel>
+          <Textarea
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Optional context (e.g. chiller door left open, dropped tray)..."
+            rows={2}
+          />
+        </div>
       </div>
     </Modal>
   );

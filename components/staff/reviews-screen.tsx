@@ -1,540 +1,622 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { AlertTriangle, FileText, Send, Star, UserCheck, Users } from 'lucide-react';
+// Staff ▸ Reviews — Performance Appraisals, Role Benchmarks, Staleness Alerts & Print Sheet.
+
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
-  BTN_GHOST,
-  BTN_PRIMARY,
-  EmptyState,
-  FIELD,
-  Metric,
-  Panel,
-  Rail,
-  Scroll,
-  StatusChip,
-} from '@/components/shared/module-ui';
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Plus,
+  Printer,
+  Search,
+  Send,
+  Star,
+} from 'lucide-react';
+import { StatCard } from '@/components/reports/report-ui';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
-  DEFAULT_CYCLE_DAYS,
+  Button,
+  EmptyPanel,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  Textarea,
+  useToast,
+} from '@/components/inventory/inventory-ui';
+import {
   acknowledgeReview,
+  avgRatingForRole,
   countOverdueReviews,
   createReview,
   issueReview,
   reviewStaleness,
   updateReview,
   useReviews,
-  type ReviewBand,
-  type ReviewInput,
+  type ReviewStatus,
   type StaffReview,
-  type StalenessRow,
 } from '@/lib/review-store';
-import { attendanceStatsFor, useAttendance, useStaff } from '@/lib/staff-store';
-import { ROLE_META, STANDARD_DAY_HOURS, fullName, todayISO } from '@/components/staff/staff-data';
-import { useSession } from '@/lib/session-store';
-import { cn } from '@/lib/utils';
+import { useCurrentUserId, useStaff } from '@/lib/staff-store';
+import { fullName, todayISO } from '@/components/staff/staff-data';
+import { registerExportProvider } from '@/lib/csv-export';
 
-/** Band word + tone per staleness band — same ≤7 / ≤30 vocabulary as the licence register. */
-const BAND_META: Record<ReviewBand, { label: string; tone: 'good' | 'warn' | 'bad' | 'idle' }> = {
-  never: { label: 'Never reviewed', tone: 'bad' },
-  overdue: { label: 'Overdue', tone: 'bad' },
-  due: { label: 'Due ≤7 days', tone: 'warn' },
-  soon: { label: 'Due ≤30 days', tone: 'idle' },
-  current: { label: 'Up to date', tone: 'good' },
+/* -------------------------------- Constants ------------------------------- */
+
+const STATUS_OPTIONS: { key: 'all' | ReviewStatus; label: string }[] = [
+  { key: 'all', label: 'All Statuses' },
+  { key: 'draft', label: 'Draft' },
+  { key: 'issued', label: 'Issued' },
+  { key: 'acknowledged', label: 'Acknowledged' },
+];
+
+const STATUS_TONE: Record<ReviewStatus, string> = {
+  draft: 'bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/15',
+  issued: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20',
+  acknowledged: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
 };
 
-const STATUS_META: Record<StaffReview['status'], { label: string; tone: 'good' | 'warn' | 'bad' | 'idle' }> = {
-  draft: { label: 'Draft', tone: 'idle' },
-  issued: { label: 'Issued', tone: 'warn' },
-  acknowledged: { label: 'Acknowledged', tone: 'good' },
+const STATUS_LABEL: Record<ReviewStatus, string> = {
+  draft: 'Draft',
+  issued: 'Issued',
+  acknowledged: 'Acknowledged',
 };
 
-/** Rating is icon + number + word, never colour alone. */
-const RATING_WORDS: Record<number, string> = {
-  1: 'Poor',
-  2: 'Needs work',
-  3: 'Meets expectations',
-  4: 'Strong',
-  5: 'Outstanding',
-};
+const COL_WIDTHS = [215, 130, 105, 105, 125, 115, 160];
+const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
 
-const CYCLES = [90, 180, 365];
-const DAY_MS = 86_400_000;
-
-/** Local-midnight ISO from a Date — toISOString() would call "today" yesterday
- *  for anyone past midnight UTC+ (house rule: date maths on local midnights). */
-function localIso(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-/** periodEnd + cycle days, on the same local-midnight convention as lib/batch-expiry. */
-function isoFrom(periodEnd: string, addDays: number): string {
-  const d = new Date(`${periodEnd}T00:00:00`);
-  d.setDate(d.getDate() + addDays);
-  return localIso(d);
-}
-
-const fmtDate = (iso: string | null) =>
-  iso ? new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
-
-/** Full timestamp for a row's `title` — the visible text is only ever a date. */
-const fullStamp = (r: StaffReview): string | undefined =>
-  r.status === 'acknowledged'
-    ? `Acknowledged ${r.acknowledgedAt === null ? '—' : new Date(r.acknowledgedAt).toLocaleString()}`
-    : r.status === 'issued'
-      ? `Issued ${r.issuedAt === null ? '—' : new Date(r.issuedAt).toLocaleString()}`
-      : `Drafted ${new Date(r.createdAt).toLocaleString()} · updated ${new Date(r.updatedAt).toLocaleString()}`;
-
-function daysText(row: StalenessRow): string {
-  if (row.band === 'never') return 'no signed review';
-  const d = row.daysUntilDue ?? 0;
-  if (d < 0) return `${-d}d overdue`;
-  if (d === 0) return 'due today';
-  return `${d}d left`;
-}
-
-const Label = ({ htmlFor, children }: { htmlFor: string; children: React.ReactNode }) => (
-  <label htmlFor={htmlFor} className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-    {children}
-  </label>
-);
-
-const TEXTAREA =
-  'min-h-[58px] w-full resize-y rounded-lg border border-border bg-background px-2.5 py-2 text-[12px] leading-relaxed text-foreground transition-shadow placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 motion-reduce:transition-none';
-
-function RatingView({ rating }: { rating: number | null }) {
-  if (rating === null) return <span className="text-[11px] italic text-muted-foreground">not rated</span>;
+function ColGroup({ widths }: { widths: number[] }) {
   return (
-    <span className="inline-flex items-center gap-0.5" title={`${rating} of 5 — ${RATING_WORDS[rating]}`}>
+    <colgroup>
+      {widths.map((w, i) => (
+        <col key={i} style={{ width: `${w}px` }} />
+      ))}
+    </colgroup>
+  );
+}
+
+function StarRow({ rating }: { rating: number | null }) {
+  if (rating === null) return <span className="text-gray-400">Unscored</span>;
+  return (
+    <span className="inline-flex items-center gap-0.5" title={`${rating} out of 5`}>
       {[1, 2, 3, 4, 5].map((n) => (
         <Star
           key={n}
-          className={cn('h-3.5 w-3.5 shrink-0', n <= rating ? 'fill-gray-900 text-gray-900 dark:fill-gray-100 dark:text-gray-100' : 'text-gray-300 dark:text-gray-600')}
-          aria-hidden="true"
+          className={`h-3.5 w-3.5 ${n <= rating ? 'fill-amber-400 text-amber-400' : 'text-gray-200'}`}
         />
       ))}
-      <span className="ml-1.5 text-[11px] font-semibold tabular-nums text-foreground">{rating}/5 · {RATING_WORDS[rating]}</span>
     </span>
   );
 }
 
-interface FormShape {
-  staffId: string;
-  reviewerId: string;
-  periodLabel: string;
-  periodEnd: string;
-  rating: string;
-  strengths: string;
-  improvements: string;
-  goals: string;
+function printAppraisalSheet(r: StaffReview, subjectName: string, reviewerName: string, role: string) {
+  const win = window.open('', '_blank', 'width=760,height=680');
+  if (!win) return;
+  const html = `<!doctype html><html><head><title>Appraisal ${subjectName} — ${r.periodLabel}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; padding: 36px; color: #111; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .sub { color: #666; font-size: 12px; margin-bottom: 24px; }
+    .meta { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; background: #f9fafb; padding: 14px; border-radius: 8px; font-size: 12.5px; margin-bottom: 20px; }
+    .box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+    .box h3 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #555; }
+    .box p { margin: 0; font-size: 13px; line-height: 1.5; }
+    .sig { margin-top: 40px; display: flex; justify-content: space-between; gap: 40px; }
+    .sig div { flex: 1; border-top: 1px solid #111; padding-top: 8px; font-size: 12px; color: #555; }
+  </style></head><body>
+    <h1>Performance Appraisal — ${r.periodLabel}</h1>
+    <div class="sub">Restaurant POS ERP HR · Status: ${STATUS_LABEL[r.status]}</div>
+    <div class="meta">
+      <div><strong>Employee:</strong> ${subjectName} (${role})</div>
+      <div><strong>Reviewer:</strong> ${reviewerName}</div>
+      <div><strong>Period Ending:</strong> ${r.periodEnd}</div>
+      <div><strong>Overall Rating:</strong> ${r.rating !== null ? `${r.rating} / 5` : 'Unscored'}</div>
+    </div>
+    <div class="box"><h3>Key Strengths</h3><p>${r.strengths || '—'}</p></div>
+    <div class="box"><h3>Areas to Improve</h3><p>${r.improvements || '—'}</p></div>
+    <div class="box"><h3>Goals for Next Period</h3><p>${r.goals || '—'}</p></div>
+    <div class="sig">
+      <div>Employee Acknowledgement &amp; Date</div>
+      <div>Reviewer Signature &amp; Date</div>
+    </div>
+    <script>window.print();</script>
+  </body></html>`;
+  win.document.write(html);
+  win.document.close();
 }
 
+/* ---------------------------------- Root ---------------------------------- */
+
 export default function ReviewsScreen() {
-  const roster = useStaff();
   const reviews = useReviews();
-  const attendance = useAttendance();
-  const session = useSession();
-  const [cycleDays, setCycleDays] = useState<number>(DEFAULT_CYCLE_DAYS);
-  const [now, setNow] = useState(() => Date.now());
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editingStatus, setEditingStatus] = useState<StaffReview['status'] | null>(null);
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
-  const [form, setForm] = useState<FormShape>({
-    staffId: '',
-    reviewerId: session?.staffId ?? '',
-    periodLabel: '',
-    periodEnd: '',
-    rating: '',
-    strengths: '',
-    improvements: '',
-    goals: '',
-  });
+  const staff = useStaff();
+  const actorId = useCurrentUserId();
+  const { push } = useToast();
 
-  const touch = () => setNow(Date.now());
-  const set = (patch: Partial<FormShape>) => setForm((f) => ({ ...f, ...patch }));
-  const locked = editingStatus === 'acknowledged';
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | ReviewStatus>('all');
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const memberOf = (id: string) => roster.find((s) => s.id === id);
+  // Create / Edit Modal
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<StaffReview | null>(null);
+  const [staffId, setStaffId] = useState('');
+  const [reviewerId, setReviewerId] = useState('');
+  const [periodLabel, setPeriodLabel] = useState('');
+  const [periodEnd, setPeriodEnd] = useState(todayISO());
+  const [rating, setRating] = useState('4');
+  const [strengths, setStrengths] = useState('');
+  const [improvements, setImprovements] = useState('');
+  const [goals, setGoals] = useState('');
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  const staffById = useMemo(() => new Map(staff.map((s) => [s.id, s])), [staff]);
   const nameOf = (id: string) => {
-    const m = memberOf(id);
+    const m = staffById.get(id);
     return m ? fullName(m) : id;
   };
-  const editing = editingId ? reviews.find((r) => r.id === editingId) ?? null : null;
 
-  // The ranked board — this is what the screen opens on, not a name-sorted list.
-  const board = useMemo(
-    () => reviewStaleness(roster, reviews, cycleDays, new Date(now)),
-    [roster, reviews, cycleDays, now],
+  const staleness = useMemo(() => reviewStaleness(staff, reviews), [staff, reviews]);
+  const dueOrNever = useMemo(
+    () => staleness.filter((s) => s.band === 'never' || s.band === 'overdue' || s.band === 'due'),
+    [staleness],
   );
 
-  const history = useMemo(
-    () => [...reviews].sort((a, b) => b.periodEnd.localeCompare(a.periodEnd) || b.updatedAt - a.updatedAt),
-    [reviews],
-  );
-
-  const draftsWaiting = reviews.filter((r) => r.status === 'draft').length;
-  const awaitingAck = reviews.filter((r) => r.status === 'issued').length;
-  const issuedThisCycle = reviews.filter((r) => r.issuedAt !== null && r.issuedAt >= now - cycleDays * DAY_MS).length;
-  const stale12 = countOverdueReviews(roster, reviews, 365, new Date(now));
-
-  // Real attendance evidence for the subject, recomputed on every read of the
-  // attendance store. Nothing here is copied into the review record — a frozen
-  // attendance number becomes a lie the next time the sheet is corrected.
-  const subject = form.staffId ? memberOf(form.staffId) : undefined;
-  const evidence = useMemo(() => {
-    if (!subject) return null;
-    const stats = attendanceStatsFor(subject.id, attendance);
-    const overtimeHours = attendance.reduce(
-      (sum, a) => (a.staffId === subject.id && a.totalHours > STANDARD_DAY_HOURS ? sum + (a.totalHours - STANDARD_DAY_HOURS) : sum),
-      0,
-    );
-    return { ...stats, overtimeHours };
-  }, [subject, attendance]);
-
-  function resetForm() {
-    setEditingId(null);
-    setEditingStatus(null);
-    setForm({ staffId: '', reviewerId: session?.staffId ?? '', periodLabel: '', periodEnd: '', rating: '', strengths: '', improvements: '', goals: '' });
-  }
-
-  function startNew(staffId: string) {
-    resetForm();
-    set({ staffId });
-    setFeedback(null);
-  }
-
-  function startEdit(r: StaffReview) {
-    setEditingId(r.id);
-    setEditingStatus(r.status);
-    setForm({
-      staffId: r.staffId,
-      reviewerId: r.reviewerId,
-      periodLabel: r.periodLabel,
-      periodEnd: r.periodEnd,
-      rating: r.rating === null ? '' : String(r.rating),
-      strengths: r.strengths,
-      improvements: r.improvements,
-      goals: r.goals,
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return reviews.filter((r) => {
+      if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+      if (!q) return true;
+      return [nameOf(r.staffId), nameOf(r.reviewerId), r.periodLabel, r.strengths, r.goals].some((v) =>
+        v.toLowerCase().includes(q),
+      );
     });
-    setFeedback(null);
-  }
+  }, [reviews, statusFilter, search, staffById]);
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    if (locked) return;
-    const input: ReviewInput = {
-      staffId: form.staffId,
-      reviewerId: form.reviewerId,
-      periodLabel: form.periodLabel,
-      periodEnd: form.periodEnd,
-      rating: form.rating === '' ? null : Number.parseInt(form.rating, 10),
-      strengths: form.strengths,
-      improvements: form.improvements,
-      goals: form.goals,
+  const draftCount = reviews.filter((r) => r.status === 'draft').length;
+  const overdueCount = countOverdueReviews(staff, reviews);
+  const rated = reviews.filter((r) => r.rating !== null);
+  const avgRating =
+    rated.length > 0 ? (rated.reduce((s, r) => s + (r.rating ?? 0), 0) / rated.length).toFixed(1) : '—';
+
+  const ratingDist = useMemo(() => {
+    const counts = [5, 4, 3, 2, 1].map((n) => ({
+      stars: n,
+      count: rated.filter((r) => r.rating === n).length,
+    }));
+    return counts;
+  }, [rated]);
+
+  useEffect(() => {
+    return registerExportProvider('reviews', () => ({
+      filename: 'staff-reviews',
+      headers: ['Staff', 'Role', 'Reviewer', 'Period', 'Period End', 'Rating', 'Status', 'Strengths', 'Improvements', 'Goals'],
+      rows: filtered.map((r) => [
+        nameOf(r.staffId),
+        staffById.get(r.staffId)?.role ?? 'staff',
+        nameOf(r.reviewerId),
+        r.periodLabel,
+        r.periodEnd,
+        r.rating ?? '',
+        STATUS_LABEL[r.status],
+        r.strengths,
+        r.improvements,
+        r.goals,
+      ]),
+    }));
+  }, [filtered]);
+
+  const openNew = (preselectStaffId?: string) => {
+    const q = Math.ceil((new Date().getMonth() + 1) / 3);
+    const defaultSubject = preselectStaffId ?? staff.find((s) => s.id !== actorId)?.id ?? staff[0]?.id ?? '';
+    const defaultReviewer =
+      actorId && actorId !== defaultSubject
+        ? actorId
+        : staff.find((s) => s.id !== defaultSubject)?.id ?? staff[0]?.id ?? '';
+    setEditing(null);
+    setStaffId(defaultSubject);
+    setReviewerId(defaultReviewer);
+    setPeriodLabel(`${new Date().getFullYear()}-Q${q}`);
+    setPeriodEnd(todayISO());
+    setRating('4');
+    setStrengths('');
+    setImprovements('');
+    setGoals('');
+    setFormErr(null);
+    setModalOpen(true);
+  };
+
+  const openEdit = (r: StaffReview) => {
+    setEditing(r);
+    setStaffId(r.staffId);
+    setReviewerId(r.reviewerId);
+    setPeriodLabel(r.periodLabel);
+    setPeriodEnd(r.periodEnd);
+    setRating(r.rating !== null ? String(r.rating) : '');
+    setStrengths(r.strengths);
+    setImprovements(r.improvements);
+    setGoals(r.goals);
+    setFormErr(null);
+    setModalOpen(true);
+  };
+
+  const handleSave = () => {
+    setFormErr(null);
+    const payload = {
+      staffId,
+      reviewerId,
+      periodLabel: periodLabel.trim(),
+      periodEnd,
+      rating: rating ? Number.parseInt(rating, 10) : null,
+      strengths: strengths.trim(),
+      improvements: improvements.trim(),
+      goals: goals.trim(),
     };
-    const result = editingId ? updateReview(editingId, input, roster) : createReview(input, roster);
-    if (!result.ok) {
-      setFeedback({ kind: 'bad', text: result.error });
+    const out = editing ? updateReview(editing.id, payload, staff) : createReview(payload, staff);
+    if (!out.ok) {
+      setFormErr(out.error);
       return;
     }
-    setFeedback({
-      kind: 'ok',
-      text: editingId ? 'Review updated.' : `${nameOf(input.staffId)} · ${input.periodLabel.trim()} saved as a draft.`,
-    });
-    resetForm();
-    touch();
-  }
-
-  function doIssue(id: string) {
-    const r = issueReview(id);
-    setFeedback(r.ok ? { kind: 'ok', text: 'Review issued — the employee can now acknowledge it.' } : { kind: 'bad', text: r.error });
-    touch();
-  }
-
-  function doAcknowledge(id: string) {
-    const r = acknowledgeReview(id);
-    setFeedback(r.ok ? { kind: 'ok', text: 'Acknowledged — the document is signed and frozen.' } : { kind: 'bad', text: r.error });
-    touch();
-  }
+    push(editing ? `Updated review for ${nameOf(staffId)}` : `Created review for ${nameOf(staffId)}`, 'success');
+    setModalOpen(false);
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric
-          label={`Issued this ${cycleDays}d cycle`}
-          value={issuedThisCycle}
-          hint={issuedThisCycle ? 'Completed reviews handed over inside the current cycle' : 'No review has been issued in this cycle yet'}
-          icon={Send}
-          tone={issuedThisCycle ? 'good' : 'neutral'}
-        />
-        <Metric
-          label="No review in 12 months"
-          value={stale12}
-          hint={stale12 ? `of ${roster.length} on the roster — overdue or never reviewed` : 'Everyone on the roster has a signed review within the year'}
-          icon={AlertTriangle}
-          tone={stale12 ? 'bad' : 'good'}
-        />
-        <Metric
-          label="Drafts to issue"
-          value={draftsWaiting}
-          hint={draftsWaiting ? 'Not yet visible to the employee' : 'Nothing left in draft'}
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
+      {/* Row 1: 4-Card KPI Strip */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Total Appraisals"
+          value={String(reviews.length)}
+          delta=""
+          positive
+          hint={`${reviews.filter((r) => r.status === 'acknowledged').length} acknowledged by staff`}
           icon={FileText}
-          tone={draftsWaiting ? 'warn' : 'neutral'}
         />
-        <Metric
-          label="Awaiting acknowledgement"
-          value={awaitingAck}
-          hint={awaitingAck ? 'Issued, but the employee has not signed yet' : 'Every issued review is signed'}
-          icon={UserCheck}
-          tone={awaitingAck ? 'warn' : 'good'}
+        <StatCard
+          label="Drafts Pending Issue"
+          value={String(draftCount)}
+          delta=""
+          positive={draftCount === 0}
+          hint="Review & issue to staff"
+          icon={Send}
+        />
+        <StatCard
+          label="Overdue / Unreviewed"
+          value={String(dueOrNever.length)}
+          delta=""
+          positive={dueOrNever.length === 0}
+          valueClassName={dueOrNever.length > 0 ? 'text-amber-700' : 'text-gray-900'}
+          hint={`${overdueCount} past annual review cycle`}
+          icon={AlertTriangle}
+        />
+        <StatCard
+          label="Team Avg Rating"
+          value={avgRating === '—' ? '—' : `${avgRating} / 5`}
+          delta=""
+          positive
+          hint={`Across ${rated.length} scored reviews`}
+          icon={Star}
         />
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <Panel
-          title="Due for a review"
-          subtitle="Ranked by how long each person has gone without an issued review — never-reviewed first, then most overdue. A draft does not stop the clock."
-          action={
-            <div className="flex items-center gap-2">
-              <Label htmlFor="rv-cycle">Cycle</Label>
-              <select
-                id="rv-cycle"
-                value={cycleDays}
-                onChange={(e) => { setCycleDays(Number.parseInt(e.target.value, 10)); touch(); }}
-                className={FIELD}
-              >
-                {CYCLES.map((c) => (
-                  <option key={c} value={c}>{c} days</option>
+      {/* Staleness & Calibration Strip */}
+      {(dueOrNever.length > 0 || rated.length > 0) && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2 text-xs shadow-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            {dueOrNever.length > 0 && (
+              <>
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                <span className="font-semibold text-gray-900">Due for review:</span>
+                {dueOrNever.slice(0, 5).map((s) => (
+                  <button
+                    key={s.staffId}
+                    type="button"
+                    onClick={() => openNew(s.staffId)}
+                    className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-[11px] font-medium text-gray-800 hover:bg-gray-900 hover:text-white"
+                  >
+                    <Plus className="h-3 w-3" />
+                    {nameOf(s.staffId)}
+                  </button>
                 ))}
-              </select>
+              </>
+            )}
+          </div>
+          {rated.length > 0 && (
+            <div className="flex items-center gap-2 text-[11px] text-gray-500">
+              <span className="font-semibold text-gray-700">Distribution:</span>
+              {ratingDist
+                .filter((d) => d.count > 0)
+                .map((d) => (
+                  <span key={d.stars} className="rounded bg-gray-100 px-1.5 py-0.5 font-medium tabular-nums text-gray-800">
+                    {d.stars}★: {d.count}
+                  </span>
+                ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Row 2: Filter Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search staff member, reviewer, period, or goals..."
+            className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
+          />
+        </div>
+
+        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-9 shrink-0 items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300"
+            >
+              <span>{STATUS_OPTIONS.find((s) => s.key === statusFilter)?.label}</span>
+              <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform ${statusOpen ? 'rotate-180' : ''}`} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" sideOffset={6} className="z-[120] w-auto min-w-[var(--radix-popover-trigger-width)] rounded-lg border border-gray-200 bg-white p-1 shadow-xl">
+            {STATUS_OPTIONS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(s.key);
+                  setStatusOpen(false);
+                }}
+                className={`flex w-full items-center whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition-colors hover:bg-gray-100 ${
+                  statusFilter === s.key ? 'bg-gray-100 font-semibold text-gray-900' : 'text-gray-700'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+
+        <Button onClick={() => openNew()} className="h-9 shrink-0">
+          <Plus className="h-3.5 w-3.5" /> New Review
+        </Button>
+      </div>
+
+      {/* Row 3: ERP Table with Expandable Appraisal Sheet */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table
+            data-erp-table="true"
+            className={`w-full border-collapse text-[12px]${filtered.length === 0 ? ' h-full' : ''}`}
+            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_W }}
+          >
+            <ColGroup widths={COL_WIDTHS} />
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Staff Member</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Reviewer</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Period</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Period End</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Rating</th>
+                <th className="whitespace-nowrap px-3 py-3 text-left font-normal">Status</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right font-normal">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={COL_WIDTHS.length} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title={reviews.length === 0 ? 'No performance reviews yet' : 'No reviews match your filter'} />
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((r) => {
+                  const open = expandedId === r.id;
+                  const role = staffById.get(r.staffId)?.role ?? 'staff';
+                  const roleAvg = avgRatingForRole(role, reviews, staff);
+                  return (
+                    <Fragment key={r.id}>
+                      <tr className="transition-colors hover:bg-gray-50">
+                        <td className="px-3 py-2.5 align-middle">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(open ? null : r.id)}
+                            className="flex w-full items-center gap-2 text-left"
+                          >
+                            {open ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                            )}
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-gray-900">{nameOf(r.staffId)}</p>
+                              <p className="truncate text-[10px] capitalize text-gray-400">{role}</p>
+                            </div>
+                          </button>
+                        </td>
+                        <td className="px-3 py-2.5 align-middle text-gray-700">{nameOf(r.reviewerId)}</td>
+                        <td className="px-3 py-2.5 align-middle font-medium text-gray-900">{r.periodLabel}</td>
+                        <td className="px-3 py-2.5 align-middle text-[11px] tabular-nums text-gray-600">{r.periodEnd}</td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <StarRow rating={r.rating} />
+                          {roleAvg !== null && r.rating !== null && (
+                            <p className="mt-0.5 text-[10px] text-gray-400">
+                              Role avg {roleAvg.toFixed(1)}
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 align-middle">
+                          <span className={`inline-flex items-center rounded-sm px-2.5 py-1 text-[11px] font-medium ${STATUS_TONE[r.status]}`}>
+                            {STATUS_LABEL[r.status]}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-middle">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {r.status === 'draft' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEdit(r)}
+                                  title="Edit draft"
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100"
+                                >
+                                  <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                                </button>
+                                <Button
+                                  onClick={() => {
+                                    const out = issueReview(r.id);
+                                    push(out.ok ? `Issued review for ${nameOf(r.staffId)}` : out.error, out.ok ? 'success' : 'error');
+                                  }}
+                                  className="h-7 px-2.5 text-[11px]"
+                                >
+                                  Issue
+                                </Button>
+                              </>
+                            )}
+                            {r.status === 'issued' && (
+                              <Button
+                                variant="secondary"
+                                onClick={() => {
+                                  const out = acknowledgeReview(r.id);
+                                  push(out.ok ? `Marked ${nameOf(r.staffId)}'s review acknowledged` : out.error, out.ok ? 'success' : 'error');
+                                }}
+                                className="h-7 px-2.5 text-[11px]"
+                              >
+                                <CheckCircle2 className="h-3 w-3 text-emerald-700" /> Ack
+                              </Button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => printAppraisalSheet(r, nameOf(r.staffId), nameOf(r.reviewerId), role)}
+                              title="Print appraisal sheet"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100"
+                            >
+                              <Printer className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {open && (
+                        <tr className="bg-gray-50/80">
+                          <td colSpan={COL_WIDTHS.length} className="px-6 py-3.5">
+                            <div className="grid gap-3 text-xs sm:grid-cols-3">
+                              <div className="rounded-lg border border-gray-200 bg-white p-3">
+                                <p className="font-semibold text-gray-900">Key Strengths</p>
+                                <p className="mt-1 text-gray-600">{r.strengths || '—'}</p>
+                              </div>
+                              <div className="rounded-lg border border-gray-200 bg-white p-3">
+                                <p className="font-semibold text-gray-900">Areas to Improve</p>
+                                <p className="mt-1 text-gray-600">{r.improvements || '—'}</p>
+                              </div>
+                              <div className="rounded-lg border border-gray-200 bg-white p-3">
+                                <p className="font-semibold text-gray-900">Next Period Goals</p>
+                                <p className="mt-1 text-gray-600">{r.goals || '—'}</p>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {filtered.length > 0 && (
+          <div className="shrink-0 border-t border-gray-200 bg-gray-50 px-4 py-2.5 text-xs font-semibold text-gray-700">
+            Showing {filtered.length} of {reviews.length} reviews · Team avg: {avgRating} · {dueOrNever.length} staff due/unreviewed
+          </div>
+        )}
+      </div>
+
+      {/* Create / Edit Review Modal */}
+      {modalOpen && (
+        <Modal
+          open={modalOpen}
+          onClose={() => setModalOpen(false)}
+          title={editing ? `Edit Review — ${editing.periodLabel}` : 'New Performance Review'}
+          subtitle="Reviewer must be a different staff member than the subject."
+          footer={
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="secondary" onClick={() => setModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSave}>{editing ? 'Save Draft' : 'Create Review'}</Button>
             </div>
           }
-          className="min-h-0"
         >
-          {roster.length === 0 ? (
-            <EmptyState
-              icon={Users}
-              title="No staff on the roster"
-              description="Reviews are documents about real people. Add the team on the Staff screen first — nothing here is invented."
-            />
-          ) : (
-            <Scroll className="h-full">
-              {board.map((row) => {
-                const member = memberOf(row.staffId);
-                if (!member) return null;
-                const meta = BAND_META[row.band];
-                return (
-                  <div key={row.staffId} className="group grid grid-cols-[3px_minmax(0,1fr)_auto_auto] items-center gap-x-4 border-b border-gray-100 px-4 py-2.5 transition-colors last:border-b-0 hover:bg-gray-50 dark:border-border dark:hover:bg-muted/50 motion-reduce:transition-none">
-                    <Rail tone={meta.tone} className="self-stretch" />
-                    <div className="min-w-0">
-                      <p className="truncate text-[12.5px] font-semibold text-foreground">{fullName(member)}</p>
-                      <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
-                        <span>{ROLE_META[member.role]?.label ?? member.role}</span>
-                        <span aria-hidden="true">·</span>
-                        {row.lastReview ? (
-                          <span className="tabular-nums" title={`Period ${row.lastReview.periodLabel} ended ${row.lastReview.periodEnd} · issued ${row.lastReview.issuedAt === null ? '—' : new Date(row.lastReview.issuedAt).toLocaleString()}`}>
-                            last covered to {fmtDate(row.lastReview.periodEnd)}
-                          </span>
-                        ) : (
-                          <span className="italic">no signed review on record</span>
-                        )}
-                      </p>
-                    </div>
-                    <StatusChip tone={meta.tone} label={meta.label} className="justify-self-end" />
-                    <div className="flex items-center gap-3 justify-self-end">
-                      <p
-                        className={cn('text-[13px] font-bold tabular-nums', row.band === 'never' || row.band === 'overdue' ? 'text-red-700 dark:text-red-300' : row.band === 'due' ? 'text-amber-700 dark:text-amber-300' : 'text-foreground')}
-                        title={row.lastReview ? `Next review due ${fmtDate(isoFrom(row.lastReview.periodEnd, cycleDays))}` : 'No issued review to date a next one from'}
-                      >
-                        {daysText(row)}
-                      </p>
-                      <button type="button" onClick={() => startNew(row.staffId)} className={cn(BTN_GHOST, 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100')}>
-                        Review
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </Scroll>
-          )}
-        </Panel>
-
-        <div className="flex min-h-0 flex-col gap-3">
-          <Panel
-            title={editingId ? (locked ? `Signed review — ${nameOf(form.staffId)}` : `Edit review — ${nameOf(form.staffId) || 'draft'}`) : 'New review'}
-            subtitle={locked ? 'The employee signed this one. Changes need a new period, not an overwrite.' : 'Everything comes from the real roster and the real attendance sheet.'}
-            className="shrink-0"
-          >
-            <form onSubmit={submit} className="flex flex-col gap-3 p-4">
-              <div>
-                <Label htmlFor="rv-staff">Subject (employee)</Label>
-                <select id="rv-staff" value={form.staffId} disabled={locked} onChange={(e) => set({ staffId: e.target.value })} className={cn(FIELD, 'w-full')}>
-                  <option value="">Choose from the roster…</option>
-                  {roster.map((m) => (
-                    <option key={m.id} value={m.id}>{fullName(m)} — {ROLE_META[m.role]?.label ?? m.role}</option>
-                  ))}
-                </select>
+          <div className="space-y-3.5">
+            {formErr && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {formErr}
               </div>
-              <div>
-                <Label htmlFor="rv-reviewer">Reviewer</Label>
-                <select id="rv-reviewer" value={form.reviewerId} disabled={locked} onChange={(e) => set({ reviewerId: e.target.value })} className={cn(FIELD, 'w-full')}>
-                  <option value="">Choose from the roster…</option>
-                  {roster.filter((m) => m.id !== form.staffId).map((m) => (
-                    <option key={m.id} value={m.id}>{fullName(m)} — {ROLE_META[m.role]?.label ?? m.role}</option>
-                  ))}
-                </select>
-              </div>
-
-              {subject && (
-                <div className="rounded-lg border border-border bg-muted/40 p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Attendance evidence · {fullName(subject)}</p>
-                  <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">
-                    Computed live from the attendance store on every read — none of it is stored in this review.
-                  </p>
-                  {!evidence || evidence.recorded === 0 ? (
-                    <p className="mt-2 text-[11px] italic text-muted-foreground">No attendance recorded for this person yet.</p>
-                  ) : (
-                    <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] tabular-nums">
-                      <dt className="text-muted-foreground">Days worked</dt>
-                      <dd className="text-right font-semibold text-foreground">{evidence.present}</dd>
-                      <dt className="text-muted-foreground">Late days</dt>
-                      <dd className="text-right font-semibold text-foreground">{evidence.late} · {evidence.lateMinutes} min</dd>
-                      <dt className="text-muted-foreground">Absent days</dt>
-                      <dd className="text-right font-semibold text-foreground">{evidence.absent}</dd>
-                      <dt className="text-muted-foreground">Hours logged</dt>
-                      <dd className="text-right font-semibold text-foreground">{evidence.hours.toFixed(1)}</dd>
-                      <dt className="text-muted-foreground">Overtime hours</dt>
-                      <dd className="text-right font-semibold text-foreground">{evidence.overtimeHours.toFixed(1)}</dd>
-                    </dl>
-                  )}
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <Label htmlFor="rv-period">Period label</Label>
-                  <input id="rv-period" value={form.periodLabel} disabled={locked} onChange={(e) => set({ periodLabel: e.target.value })} placeholder="2026-Q3" className={cn(FIELD, 'w-full')} autoComplete="off" />
-                </div>
-                <div>
-                  <Label htmlFor="rv-period-end">Period ends</Label>
-                  <input id="rv-period-end" type="date" value={form.periodEnd} disabled={locked} max={todayISO()} onChange={(e) => set({ periodEnd: e.target.value })} className={cn(FIELD, 'w-full tabular-nums')} />
-                </div>
-              </div>
-
-              <fieldset disabled={locked}>
-                <legend className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Overall rating</legend>
-                <div className="flex items-center gap-1" role="group" aria-label="Overall rating from 1 to 5 stars">
-                  {[1, 2, 3, 4, 5].map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      aria-pressed={form.rating === String(n)}
-                      title={`${n} of 5 — ${RATING_WORDS[n]}`}
-                      onClick={() => set({ rating: form.rating === String(n) ? '' : String(n) })}
-                      className={cn(
-                        'rounded-md p-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 motion-reduce:transition-none',
-                        Number(form.rating) >= n ? 'text-gray-900 dark:text-gray-100' : 'text-gray-300 dark:text-gray-600',
-                      )}
-                    >
-                      <Star className={cn('h-4 w-4', Number(form.rating) >= n && 'fill-current')} aria-hidden="true" />
-                      <span className="sr-only">{n} of 5 — {RATING_WORDS[n]}</span>
-                    </button>
-                  ))}
-                </div>
-                <p className="mt-1.5 text-[11px] tabular-nums text-muted-foreground" aria-live="polite">
-                  {form.rating ? `${form.rating} of 5 — ${RATING_WORDS[Number(form.rating)]}` : 'No rating yet — one is required before issuing.'}
-                </p>
-              </fieldset>
-
-              <div>
-                <Label htmlFor="rv-strengths">Strengths</Label>
-                <textarea id="rv-strengths" value={form.strengths} disabled={locked} onChange={(e) => set({ strengths: e.target.value })} placeholder="What this person does well…" className={TEXTAREA} />
-              </div>
-              <div>
-                <Label htmlFor="rv-improvements">What to work on</Label>
-                <textarea id="rv-improvements" value={form.improvements} disabled={locked} onChange={(e) => set({ improvements: e.target.value })} placeholder="Where the next period should improve…" className={TEXTAREA} />
-              </div>
-              <div>
-                <Label htmlFor="rv-goals">Agreed goals for next period</Label>
-                <textarea id="rv-goals" value={form.goals} disabled={locked} onChange={(e) => set({ goals: e.target.value })} placeholder="Specific, checkable at the next review…" className={TEXTAREA} />
-              </div>
-
-              {locked ? (
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  {editing?.acknowledgedAt !== null && editing?.acknowledgedAt !== undefined
-                    ? `Signed ${new Date(editing.acknowledgedAt).toLocaleString()} — read-only.`
-                    : 'Signed — read-only.'}
-                  <button type="button" onClick={resetForm} className={cn(BTN_GHOST, 'ml-2 h-7 text-[11px]')}>Close</button>
-                </p>
-              ) : (
-                <div className="flex gap-2">
-                  <button type="submit" className={cn(BTN_PRIMARY, 'flex-1 justify-center')}>{editingId ? 'Save changes' : 'Save draft'}</button>
-                  {editingId && (
-                    <button type="button" onClick={resetForm} className={BTN_GHOST}>Cancel</button>
-                  )}
-                </div>
-              )}
-              <p role="status" aria-live="polite" className="min-h-[16px] text-[11px] leading-relaxed">
-                {feedback && (
-                  <span className={feedback.kind === 'ok' ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}>
-                    {feedback.text}
-                  </span>
-                )}
-              </p>
-            </form>
-          </Panel>
-
-          <Panel
-            title="Review history"
-            subtitle="Every review on file, most recent period first. Drafts are only ever visible to the reviewer."
-            className="min-h-0 flex-1"
-          >
-            {history.length === 0 ? (
-              <EmptyState
-                icon={FileText}
-                title="No reviews yet"
-                description="This register follows the real roster — the board opposite already lists everyone who needs one. A review is stored only when a named reviewer writes it; nothing is seeded."
-              />
-            ) : (
-              <Scroll className="h-full">
-                {history.map((r) => (
-                  <div key={r.id} className={cn('group border-b border-gray-100 px-4 py-2.5 transition-colors last:border-b-0 hover:bg-gray-50 dark:border-border dark:hover:bg-muted/50 motion-reduce:transition-none', r.status === 'draft' && 'opacity-90')}>
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="min-w-0 truncate text-[12.5px] font-semibold text-foreground">
-                        {nameOf(r.staffId)}
-                        <span className="ml-2 text-[11px] font-normal tabular-nums text-muted-foreground">{r.periodLabel} · to {fmtDate(r.periodEnd)}</span>
-                      </p>
-                      <span title={fullStamp(r)}>
-                        <StatusChip tone={STATUS_META[r.status].tone} label={STATUS_META[r.status].label} className="shrink-0" />
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                      <RatingView rating={r.rating} />
-                      <div className="flex items-center gap-1.5">
-                        {(r.status === 'draft' || r.status === 'issued') && (
-                          <button type="button" onClick={() => startEdit(r)} className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')}>Edit</button>
-                        )}
-                        {r.status === 'draft' && (
-                          <button type="button" onClick={() => doIssue(r.id)} className={cn(BTN_PRIMARY, 'h-7 px-2 text-[11px]')}>Issue</button>
-                        )}
-                        {r.status === 'issued' && (
-                          <button type="button" onClick={() => doAcknowledge(r.id)} className={cn(BTN_PRIMARY, 'h-7 px-2 text-[11px]')}>Acknowledge</button>
-                        )}
-                        {r.status === 'acknowledged' && (
-                          <button type="button" onClick={() => startEdit(r)} className={cn(BTN_GHOST, 'h-7 px-2 text-[11px]')} title="Signed records are read-only">View</button>
-                        )}
-                      </div>
-                    </div>
-                    <p className="mt-1 text-[10.5px] text-muted-foreground">
-                      by {nameOf(r.reviewerId)}
-                      {r.issuedAt !== null && <span className="tabular-nums"> · issued {fmtDate(localIso(new Date(r.issuedAt)))}</span>}
-                      {r.acknowledgedAt !== null && <span className="tabular-nums"> · signed {fmtDate(localIso(new Date(r.acknowledgedAt)))}</span>}
-                    </p>
-                  </div>
-                ))}
-              </Scroll>
             )}
-          </Panel>
-        </div>
-      </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Staff Member</FieldLabel>
+                <Select value={staffId} onChange={(e) => setStaffId(e.target.value)}>
+                  {staff.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {fullName(s)} ({s.role})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Reviewer</FieldLabel>
+                <Select value={reviewerId} onChange={(e) => setReviewerId(e.target.value)}>
+                  {staff.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {fullName(s)} ({s.role})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <FieldLabel>Period Label</FieldLabel>
+                <Input value={periodLabel} onChange={(e) => setPeriodLabel(e.target.value)} placeholder="2026-Q4" />
+              </div>
+              <div>
+                <FieldLabel>Period End</FieldLabel>
+                <Input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} />
+              </div>
+              <div>
+                <FieldLabel>Rating (1–5)</FieldLabel>
+                <Select value={rating} onChange={(e) => setRating(e.target.value)}>
+                  <option value="">Unscored</option>
+                  <option value="5">5 — Exceptional</option>
+                  <option value="4">4 — Exceeds</option>
+                  <option value="3">3 — Meets</option>
+                  <option value="2">2 — Developing</option>
+                  <option value="1">1 — Needs Action</option>
+                </Select>
+              </div>
+            </div>
+            <div>
+              <FieldLabel>Strengths</FieldLabel>
+              <Textarea value={strengths} onChange={(e) => setStrengths(e.target.value)} rows={2} placeholder="Key strengths observed..." />
+            </div>
+            <div>
+              <FieldLabel>Areas to Improve</FieldLabel>
+              <Textarea value={improvements} onChange={(e) => setImprovements(e.target.value)} rows={2} placeholder="Focus areas..." />
+            </div>
+            <div>
+              <FieldLabel>Goals for Next Period</FieldLabel>
+              <Textarea value={goals} onChange={(e) => setGoals(e.target.value)} rows={2} placeholder="Measurable targets..." />
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
