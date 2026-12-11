@@ -217,8 +217,9 @@ function getSnapshot(): RegisterShift[] {
   return shifts;
 }
 
+const EMPTY_SHIFT_SNAPSHOT: RegisterShift[] = [];
 function getServerSnapshot(): RegisterShift[] {
-  return [];
+  return EMPTY_SHIFT_SNAPSHOT;
 }
 
 /* -------------------------------------------------------------- helpers --- */

@@ -23,16 +23,15 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { RegisterDialog } from '@/components/cashier/register-dialog';
+import s from '@/components/cashier/register-dialog.module.css';
 import {
   openShift as openShiftRecord,
   useRegisterShifts,
   distinctWindowCountForCashierToday,
-  salesForShift,
-  expectedCashOf,
-  movementTotals,
   DAY,
 } from '@/lib/shift-store';
-import { usePosOrders } from '@/lib/pos-store';
+import { getCurrency } from '@/lib/pos-store';
 import {
   useShiftWindows,
   windowLabel,
@@ -63,7 +62,6 @@ import {
   type StaffMember,
 } from '@/components/staff/staff-data';
 import {
-  AlertTriangle,
   CheckCircle2,
   Clock,
   Lock,
@@ -71,9 +69,9 @@ import {
   ShieldCheck,
   Wallet,
 } from 'lucide-react';
-import { formatRs as rs } from '@/components/operations/register-shifts';
+
 import { OtpPinField } from '@/components/ui/otp-pin-field';
-import { StatCard } from '@/components/reports/report-ui';
+
 
 /* ------------------------------------------------------------- helpers --- */
 
@@ -88,9 +86,6 @@ const nowHhmm = () => {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 };
 
-const inputCls =
-  'w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-black';
-const labelCls = 'mb-1 block text-xs font-semibold text-gray-700';
 
 /**
  * Opening a drawer is also the cashier's clock-in — that linkage is what makes
@@ -163,7 +158,7 @@ export function ShiftClosedPanel({ onOpen }: { onOpen: () => void }) {
 
 /* ===================================================== gate dialog === */
 
-export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
+export function ShiftGateDialog({ onClose, onOpened }: { onClose: () => void; onOpened?: () => void }) {
   const staff = useStaff();
   const shifts = useShifts();
   const leave = useLeave();
@@ -171,9 +166,9 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
   const session = useSession();
   const managers = useManagers();
   const allShifts = useRegisterShifts();
-  const orders = usePosOrders();
 
-  const cashWindows = useMemo(() => allWindows.filter((w) => w.cashBearing), [allWindows]);
+
+  const cashWindows = useMemo(() => allWindows.filter((w) => w.cashBearing && w.enabled !== false), [allWindows]);
 
   // Lane is auto-detected from the current time — the till always opens against
   // the shift window the clock is currently in. No dropdown at the terminal: the
@@ -208,7 +203,7 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
   }, [shifts, window_, today]);
 
   const eligible = staff.filter((s) => s.status !== 'inactive');
-  const approvers = staff.filter((s) => canApprove(s.role) && s.status !== 'inactive');
+
 
   // No employee picker at the terminal either: the drawer goes to the employee
   // assigned to this lane on the Employees screen — the signed-in one first,
@@ -245,15 +240,16 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
   // mode) or the first eligible global manager.
   const sessionIsManager = !!session && (canApprove(session.role) || session.accessLevel === 'admin');
   const autoManager = useMemo(() => {
+    // Shift's dedicated manager wins — only fall back to session auto-detect
+    // when the lane has no specific manager assigned.
+    if (mode === 'dedicated' && dedicatedManager) return dedicatedManager;
     if (sessionIsManager && session) {
-      // Prefer an owner for admin sessions, any manager otherwise.
       const preferredRole = session.accessLevel === 'admin' || session.role === 'owner' ? 'owner' : 'manager';
       const owner = managers.find((m) => m.role === 'owner' && m.active);
       const manager = managers.find((m) => m.role === 'manager' && m.active);
       const pick = preferredRole === 'owner' ? (owner ?? manager) : (manager ?? owner);
       if (pick) return pick;
     }
-    if (mode === 'dedicated' && dedicatedManager) return dedicatedManager;
     return eligibleForWindow[0];
   }, [sessionIsManager, session, managers, mode, dedicatedManager, eligibleForWindow]);
   const approverId = autoManager?.id ?? '';
@@ -288,12 +284,13 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
     return validateManagerAuth(mode, window_?.managerId, approverId, pin);
   }, [needsApproval, approverId, pin, mode, window_]);
 
-  const floatNum = Number.parseFloat(float) || 0;
+  const floatNum = Number(float);
+  const validFloat = float.trim() !== '' && Number.isFinite(floatNum) && floatNum >= 0;
 
   const canSubmit =
     !!cashier &&
     !!window_ &&
-    floatNum >= 0 &&
+    validFloat &&
     !wouldExceedCap &&
     (!needsApproval || (!!approverId && auth?.ok === true));
 
@@ -332,226 +329,46 @@ export function ShiftGateDialog({ onClose }: { onClose: () => void }) {
       approvedByName: approver?.name,
     });
     attendanceClockIn(cashier, window_);
-    onClose();
+    (onOpened ?? onClose)();
   };
 
-  // Live "what would the drawer read if I open it now" preview
-  const previewSales = useMemo(
-    () => (window_ ? salesForShift(orders, {
-      id: '__preview__',
-      number: '__preview__',
-      period: window_.name,
-      cashier: cashier ? fullName(cashier) : '',
-      cashierId: cashier?.id,
-      openedAt: Date.now(),
-      openingFloat: floatNum,
-      movements: [],
-      status: 'OPEN',
-      windowId: window_.id,
-      periodStartMin: window_.startMin,
-      periodEndMin: window_.endMin,
-    }) : null),
-    [orders, window_, cashier, floatNum],
-  );
-  const previewExpected = previewSales ? expectedCashOf(floatNum, previewSales.cash, []) : 0;
+  const previewExpected = validFloat ? floatNum : 0;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4">
-      <div className="flex h-[min(770px,88vh)] w-full max-w-xl flex-col overflow-hidden rounded-xl bg-white shadow-xl">
-        <div className="border-b border-gray-200 px-5 py-3.5">
-          <h2 className="text-sm font-bold text-gray-900">Open register shift</h2>
-          <p className="mt-0.5 text-xs text-gray-500">
-            Selling is blocked until a drawer is open. Your cart is kept as-is.
-          </p>
-        </div>
-
-        <div className="flex max-h-[70vh] flex-col gap-3.5 overflow-y-auto px-5 py-4">
-          <div>
-            <label className={labelCls}>Lane (auto-detected from current time)</label>
-            <div className="flex items-center gap-2.5 rounded-lg border border-gray-300 bg-white px-3 py-2.5">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-black text-white">
-                <Clock className="h-4 w-4" />
-              </span>
-              <span className="mr-auto min-w-0">
-                <span className="block text-sm font-bold text-gray-900">{window_?.name ?? 'No active shift window'}</span>
-              <span className="block text-[11px] text-gray-500 tabular-nums">
-                  {window_ ? `${windowLabel(window_)}` : 'No cash-bearing window defined for this time.'}
-              </span>
-              </span>
-              {window_ && (() => {
-                const wMode = window_.managerMode ?? 'global';
-                return wMode === 'dedicated' ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-amber-200">
-                    <ShieldCheck className="h-3 w-3" />
-                    Dedicated mgr
-                  </span>
-                ) : window_.managerId ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-amber-200">
-                    <ShieldCheck className="h-3 w-3" />
-                    Mgr approval
-                  </span>
-                ) : null;
-              })()}
-            </div>
+    <RegisterDialog onClose={onClose} label="Open register shift">
+      <header className={s.header}>
+        <div className={s.inline}><Wallet size={23} /><div><h2>Open register shift</h2><p>Confirm your cashier, opening balance and approval.</p></div></div>
+        <div className={s.inline}><span className={s.badge}><Lock size={12} /> Register closed</span><button className={s.iconButton} onClick={onClose} aria-label="Close opening dialog">×</button></div>
+      </header>
+      <div className={s.tabs}><span className={s.notice} style={{ flex: 1 }}>01  Register setup</span><span className={s.notice} style={{ flex: 1 }}>02  Start trading</span></div>
+      <div className={s.body}>
+        <div className={s.columns}>
+          <div className={s.stack}>
+            <div className={s.card}><p className={s.eyebrow}>Current shift window</p><div className={s.row}><strong>{window_?.name ?? 'No shift configured'}</strong><Clock size={16} /></div><p className={s.muted}>{window_ ? windowLabel(window_) : 'Configure a cash-bearing shift window in Settings.'}</p></div>
+            <div className={s.card}><p className={s.eyebrow}>Cashier on this register</p><strong>{cashier ? fullName(cashier) : 'No cashier assigned'}</strong><p className={s.muted}>{cashier ? `${rosteredIds.has(cashier.id) ? 'On today’s roster' : 'Roster override requires approval'}${cap > 0 ? ` · ${todaysWindowCount}/${cap} daily windows used` : ''}` : 'Assign an employee to this shift on the Employees screen.'}</p></div>
+            <label className={s.field}>Opening float ({getCurrency().symbol})<input className={s.input} type="number" min="0" step="0.01" value={float} onChange={e => setFloat(e.target.value)} /></label>
+            <label className={s.field}>Opening note (optional)<input className={s.input} value={note} maxLength={200} onChange={e => setNote(e.target.value)} placeholder="Cash count or handover reference" /></label>
+            {!validFloat && <p className={s.error} role="alert">Enter a valid opening balance, including zero.</p>}
+            {wouldExceedCap && <div className={s.warning}>Daily shift limit reached: {todaysWindowCount} of {cap} windows used.</div>}
           </div>
-
-          <div>
-            <label className={labelCls}>Cashier on this drawer</label>
-            {cashier ? (
-              <div className="flex items-center gap-2.5 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
-                <span className="mr-auto">
-                  <span className="block text-sm font-bold text-gray-900">{fullName(cashier)}</span>
-                  <span className="block text-[11px] text-gray-500">
-                    {staffInShift(cashier, window_?.id ?? '') ? 'Assigned to' : 'Rostered on'} {window_?.name}
-                    {rosteredIds.has(cashier.id) ? ' · on today’s roster' : ''}
-                    {cap > 0 ? ` · max ${cap} shift${cap === 1 ? '' : 's'}/day (${todaysWindowCount} used)` : ''}
-                  </span>
-                </span>
-                <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 ring-1 ring-gray-200">
-                  Auto
-                </span>
-              </div>
-            ) : (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-medium text-amber-800">
-                No employee is assigned to {window_?.name}. Ask a manager to assign one on the Employees screen.
-              </p>
-            )}
+          <div className={s.stack}>
+            {needsApproval ? <div className={s.card}>
+              <div className={s.inline}><ShieldCheck size={17} /><strong>Manager approval</strong></div>
+              <p className={s.muted}>{mode === 'dedicated' ? 'The dedicated manager must approve this register.' : onLeave ? 'Cashier is on leave. Approval is required.' : offRoster || outsideShift ? 'Cashier is outside the assigned roster.' : 'Approval is required for this shift.'}</p>
+              {autoManager ? <>
+                <div className={`${s.row} ${s.divider}`}><strong>{autoManager.name}</strong><span className={s.muted}>{autoManager.role === 'owner' ? 'Admin' : 'Manager'}</span></div>
+                <p className={s.eyebrow} style={{ marginTop: 16 }}>Enter 6-digit manager PIN</p>
+                <OtpPinField inputClassName={s.pin} value={pin} onChange={setPin} hasError={!!(auth && !auth.ok && pin.length === 6)} autoFocus />
+                <p className={s.error} role="alert" style={{ marginTop: 10 }}>{pinError || (auth && !auth.ok && pin.length === 6 ? auth.reason : '')}</p>
+                {auth?.ok && <p className={`${s.inline} ${s.positive}`}><CheckCircle2 size={14} />Authorised by {auth.managerName}</p>}
+              </> : <div className={s.warning} style={{ marginTop: 12 }}>No eligible manager found. Assign an active manager to this shift.</div>}
+            </div> : <div className={s.card}><div className={s.inline}><ShieldCheck size={18} /><strong>Ready for opening</strong></div><p className={s.muted}>No additional manager approval required by this shift’s rules.</p></div>}
+            <div className={s.hero}><p className={s.eyebrow}>Opening drawer balance</p><div className={s.amount}>{getCurrency().symbol} {(Number.isFinite(previewExpected) ? previewExpected : 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}</div><p className={s.muted}>Cash float available when this register opens</p></div>
+            <div className={s.notice}>Opening this register clocks in the assigned cashier. Cash sales and movements will be tracked against the new shift.</div>
           </div>
-
-          {/* Max-shifts-per-day warning */}
-          {wouldExceedCap && cashier && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5">
-              <p className="flex items-center gap-1.5 text-xs font-semibold text-red-800">
-                <AlertTriangle className="h-3.5 w-3.5" />
-                {fullName(cashier)} already opened {todaysWindowCount} shift window
-                {todaysWindowCount === 1 ? '' : 's'} today. Max allowed: {cap}.
-              </p>
-            </div>
-          )}
-
-          {/* Manager approval with auto-detected manager + 6-digit OTP PIN */}
-          {needsApproval && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5">
-              <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-800">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                {mode === 'dedicated' && dedicatedManager
-                  ? `Dedicated manager: ${dedicatedManager.name}. Only their PIN will be accepted.`
-                  : window_?.managerId
-                    ? `${fullName(staff.find((s) => s.id === window_.managerId) ?? { firstName: 'Assigned', lastName: '' })} must approve opening this shift.`
-                    : onLeave
-                      ? 'This cashier is on leave — manager approval required.'
-                      : outsideShift
-                        ? 'This cashier is not assigned to this shift — manager approval required.'
-                        : 'This cashier is not rostered on this lane — manager approval required.'}
-              </p>
-              {autoManager ? (
-                <div className="mt-3 flex flex-col items-center gap-2">
-                  <div className="flex items-center gap-2.5 rounded-lg border border-gray-200 bg-white px-3 py-2 shadow-sm w-full">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-black text-white">
-                      <ShieldCheck className="h-3.5 w-3.5" />
-                    </span>
-                    <span className="mr-auto min-w-0">
-                      <span className="block text-sm font-bold text-gray-900">{autoManager.name}</span>
-                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-gray-500">
-                        {autoManager.role === 'owner' ? 'Admin' : 'Manager'} · auto-detected
-                      </span>
-                    </span>
-                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 ring-1 ring-gray-200">
-                      Auto
-                    </span>
-                  </div>
-                  <label className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-gray-500">
-                    Enter 6-digit manager PIN
-                  </label>
-                  <OtpPinField
-                    value={pin}
-                    onChange={setPin}
-                    disabled={!autoManager}
-                    hasError={!!(auth && !auth.ok && pin.length === 6)}
-                    autoFocus
-                  />
-                </div>
-              ) : (
-                <p className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
-                  No eligible manager found. Sign in as a manager or assign one to this shift.
-                </p>
-              )}
-              {auth && !auth.ok && pin.length === 6 && (
-                <p className="mt-2 text-center text-[11px] font-semibold text-red-700">{auth.reason}</p>
-              )}
-              {pinError && (
-                <p className="mt-2 text-center text-[11px] font-semibold text-red-700">{pinError}</p>
-              )}
-              {auth?.ok && (
-                <p className="mt-2 inline-flex w-full items-center justify-center gap-1 text-[11px] font-semibold text-emerald-700">
-                  <CheckCircle2 className="h-3 w-3" />
-                  Authorised by {auth.managerName}
-                </p>
-              )}
-            </div>
-          )}
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={labelCls}>Opening float (Rs)</label>
-              <input
-                className={inputCls}
-                type="number"
-                min={0}
-                value={float}
-                onChange={(e) => setFloat(e.target.value)}
-              />
-            </div>
-            <div>
-              <label className={labelCls}>Note (optional)</label>
-              <input
-                className={inputCls}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="e.g. counted with manager"
-              />
-            </div>
-          </div>
-
-          {/* Live drawer preview: what the till will read the moment this shift
-              opens. Helps the cashier / manager sanity-check the float, the
-              expected cash after sales, and the pay-in/pay-out movements all
-              before they click Open. */}
-          <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
-            <p className="mb-2 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500">
-              <Wallet className="h-3.5 w-3.5" />
-              Drawer preview
-            </p>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <StatCard compact label="Float" value={rs(floatNum)} delta="" positive />
-              <StatCard compact label="Sales now" value={rs(previewSales?.gross ?? 0)} delta="" positive hint={`${previewSales?.orderCount ?? 0} orders`} />
-              <StatCard compact label="Cash in" value={rs(previewSales?.cash ?? 0)} delta="" positive />
-              <StatCard compact label="Expected" value={rs(previewExpected)} delta="" positive hint="Float + cash sales" />
-            </div>
-          </div>
-        </div>
-
-        <div className="flex justify-end gap-2 border-t border-gray-200 bg-gray-50 px-5 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-100"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={submit}
-            disabled={!canSubmit}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold text-white ${
-              canSubmit ? 'bg-black hover:bg-gray-900' : 'cursor-not-allowed bg-gray-300'
-            }`}
-          >
-            <Play className="h-4 w-4" />
-            Open shift
-          </button>
         </div>
       </div>
-    </div>
+      <footer className={s.footer}><span className={s.muted}>Count and verify your opening float before trading.</span><div className={s.inline}><button className={s.button} onClick={onClose}>Cancel</button><button className={s.primary} onClick={submit} disabled={!canSubmit}><Play size={14} />Open register shift</button></div></footer>
+    </RegisterDialog>
   );
 }
