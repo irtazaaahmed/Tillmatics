@@ -75,7 +75,6 @@ export default function InventoryPage() {
     { label: 'Menu' },
     { label: 'Staff' },
     { label: 'Inventory', active: true },
-    { label: 'Reports' },
     { label: 'Settings' },
   ];
 

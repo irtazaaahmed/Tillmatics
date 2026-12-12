@@ -417,7 +417,6 @@ export const PERMISSIONS = [
   'Void/Refund Orders',
   'Edit Menu',
   'Manage Staff',
-  'View Reports',
   'Manage Inventory',
   'Open/Close Register',
   'Approve Discounts',
@@ -439,8 +438,8 @@ function perms(list: Permission[]): Record<Permission, boolean> {
 
 export const INITIAL_PERMISSIONS: PermissionMatrix = {
   owner: perms([...PERMISSIONS]),
-  manager: perms(['Access POS', 'Process Payments', 'Void/Refund Orders', 'Edit Menu', 'Manage Staff', 'View Reports', 'Manage Inventory', 'Open/Close Register', 'Approve Discounts', 'Process Payroll', 'Manage Schedule']),
-  'head-chef': perms(['Edit Menu', 'View Reports', 'Manage Inventory', 'Manage Schedule']),
+  manager: perms(['Access POS', 'Process Payments', 'Void/Refund Orders', 'Edit Menu', 'Manage Staff', 'Manage Inventory', 'Open/Close Register', 'Approve Discounts', 'Process Payroll', 'Manage Schedule']),
+  'head-chef': perms(['Edit Menu', 'Manage Inventory', 'Manage Schedule']),
   'sous-chef': perms(['Edit Menu', 'Manage Inventory']),
   'line-cook': perms(['Manage Inventory']),
   waiter: perms(['Access POS', 'Process Payments']),
@@ -451,7 +450,7 @@ export const INITIAL_PERMISSIONS: PermissionMatrix = {
   driver: perms(['Access POS']),
   rider: perms(['Access POS']),
   dishwasher: perms([]),
-  'stock-manager': perms(['Manage Inventory', 'View Reports']),
+  'stock-manager': perms(['Manage Inventory']),
 };
 
 // ---- Schedule (weekly shifts) ----

@@ -37,7 +37,6 @@ const NAV = [
   { icon: BookOpen, label: 'Menu' },
   { icon: Users, label: 'Staff', active: true },
   { icon: Package, label: 'Inventory' },
-  { icon: BarChart3, label: 'Reports' },
   { icon: Settings, label: 'Settings' },
 ];
 

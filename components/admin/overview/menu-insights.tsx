@@ -42,7 +42,7 @@ export function TopSellingDishesCard({
   }, [orders, inWindow, products]);
   return (
     <CardFrame
-      title={<OverviewTabLink tab="rpt-items">Top Selling Dishes</OverviewTabLink>}
+      title={<OverviewTabLink tab="products">Top Selling Dishes</OverviewTabLink>}
       sub={`By tickets · ${rangeLabel}`}
       right={<CardLink tab="menu-engineering">Menu engineering</CardLink>}
       className={className}
@@ -133,7 +133,6 @@ export function BusinessInsightsCard({
     <CardFrame
       title={<OverviewTabLink tab="analytics">Business Insights</OverviewTabLink>}
       sub={`Tickets · ${rangeLabel}`}
-      right={<CardLink tab="rpt-items">Item report</CardLink>}
       className={className}
       bodyClassName={!hasWindowOrders ? "grid flex-1 place-items-center px-4 py-3" : "flex min-h-0 flex-1 flex-col px-4 py-3"}
     >

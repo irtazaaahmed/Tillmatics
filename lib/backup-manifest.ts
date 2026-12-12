@@ -241,21 +241,6 @@ export const MODULES: ModuleGroup[] = [
     ],
   },
   {
-    id: 'reports',
-    label: 'Reports',
-    children: [
-      { id: 'rpt-summary', label: 'BSR', derived: 'Every report tab reads stores owned elsewhere — backing those up backs reports up.' },
-      { id: 'rpt-sales', label: 'Sales', derived: 'Computed from orders.' },
-      { id: 'rpt-items', label: 'Items', derived: 'Computed from orders and the catalog.' },
-      { id: 'rpt-inventory', label: 'Inventory', derived: 'Computed from the inventory store.' },
-      { id: 'rpt-financial', label: 'Financial', derived: 'Computed from orders, payments and expenses.' },
-      { id: 'rpt-tax', label: 'Tax', derived: 'Computed from stamped order totals.' },
-      { id: 'rpt-staff', label: 'Staff', derived: 'Computed from attendance and payroll.' },
-      { id: 'rpt-customer', label: 'Customers', derived: 'Computed from the CRM store.' },
-      { id: 'rpt-discounts', label: 'Discounts', derived: 'Computed from refunds and discounts.' },
-    ],
-  },
-  {
     id: 'pos',
     label: 'POS',
     children: [

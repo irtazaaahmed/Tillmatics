@@ -199,21 +199,6 @@ const AnalyticsDashboard = dynamic(() => import('@/components/admin/analytics-da
 const NotificationsScreen = dynamic(() => import('@/components/admin/notifications-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const LoyaltyScreen = dynamic(() => import('@/components/marketing/loyalty-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const GiftCardsScreen = dynamic(() => import('@/components/marketing/gift-cards-screen'), { ssr: false, loading: () => <TableSkeleton /> });
-const FinancialReport = dynamic(() => import('@/components/reports/financial-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const SummaryReport = dynamic(() => import('@/components/reports/summary-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const SalesReport = dynamic(() => import('@/components/reports/sales-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const ItemsReport = dynamic(() => import('@/components/reports/items-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const InventoryReport = dynamic(() => import('@/components/reports/inventory-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const TaxReport = dynamic(() => import('@/components/reports/tax-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const StaffReport = dynamic(() => import('@/components/reports/staff-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const CustomersReport = dynamic(() => import('@/components/reports/customers-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const DiscountsReport = dynamic(() => import('@/components/reports/discounts-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const FoodCostReport = dynamic(() => import('@/components/reports/foodcost-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const LedgerReport = dynamic(() => import('@/components/reports/ledger-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const LabourReport = dynamic(() => import('@/components/reports/labour-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const WasteReport = dynamic(() => import('@/components/reports/waste-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const VendorReport = dynamic(() => import('@/components/reports/vendor-report'), { ssr: false, loading: () => <TableSkeleton /> });
-const ExecutivePack = dynamic(() => import('@/components/reports/executive-pack'), { ssr: false, loading: () => <TableSkeleton /> });
 const CouponsScreen = dynamic(() => import('@/components/crm/coupons-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const FeedbackScreen = dynamic(() => import('@/components/crm/feedback-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const OutletsScreen = dynamic(() => import('@/components/admin/outlets-screen'), { ssr: false, loading: () => <TableSkeleton /> });
@@ -287,28 +272,6 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'analytics', label: 'Analytics', icon: TrendingUp },
       { id: 'notifications', label: 'Notifications', icon: Bell },
       { id: 'actions', label: 'Actions', icon: ClipboardList },
-    ],
-  },
-  {
-    id: 'reports',
-    label: 'Reports',
-    icon: FileBarChart,
-    children: [
-      { id: 'rpt-summary', label: 'BSR', icon: Gauge },
-      { id: 'rpt-sales', label: 'Sales', icon: TrendingUp },
-      { id: 'rpt-items', label: 'Items', icon: ShoppingBag },
-      { id: 'rpt-inventory', label: 'Inventory', icon: Boxes },
-      { id: 'rpt-financial', label: 'Financial', icon: Banknote },
-      { id: 'rpt-tax', label: 'Tax', icon: Percent },
-      { id: 'rpt-staff', label: 'Staff', icon: Users },
-      { id: 'rpt-customer', label: 'Customers', icon: Contact },
-      { id: 'rpt-discounts', label: 'Discounts', icon: Undo2 },
-      { id: 'rpt-foodcost', label: 'Food Cost', icon: Calculator },
-      { id: 'rpt-ledger', label: 'Ledger', icon: BookOpen },
-      { id: 'rpt-labour', label: 'Labour', icon: Users },
-      { id: 'rpt-waste', label: 'Waste', icon: Trash2 },
-      { id: 'rpt-vendor', label: 'Vendors', icon: Truck },
-      { id: 'rpt-pack', label: 'Executive', icon: Download },
     ],
   },
   {
@@ -490,22 +453,12 @@ const NAV_ITEMS: AdminNavItem[] = [
  *  the previous single generic sentence described none of the screens it sat on. */
 /**
  * Tabs whose data is a time window, so the header day filter is shown for them.
- * Overview + Analytics read `range`; every report tab read `reportPeriod`, which
- * went with their screens.
+ * Overview and Analytics use the selected range.
  * The list tabs below filter their real records with `getCumulativeWindow()`.
  */
 const RANGE_TABS = [
   'overview',
   'analytics',
-  'rpt-summary',
-  'rpt-sales',
-  'rpt-items',
-  'rpt-inventory',
-  'rpt-financial',
-  'rpt-tax',
-  'rpt-staff',
-  'rpt-customer',
-  'rpt-discounts',
   'notifications',
   'held-orders',
   'order-history',
@@ -543,9 +496,7 @@ const RANGE_TABS = [
  * by the screen itself (see lib/csv-export.ts), which means it always contains the
  * rows the Period filter left on screen, not the whole store.
  * Deliberately absent: Kitchen Display and Held-order boards are operational views,
- * not records to hand on; Settings/Integrations have no row set; and the report tabs
- * are left out because none of them publishes a row set to lib/csv-export.ts yet —
- * the banner button only appears for a screen that registers one.
+ * not records to hand on; Settings/Integrations have no row set; the banner button only appears for a screen that registers one.
  */
 const EXPORT_TABS = [
   'order-history',
@@ -684,7 +635,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   const { collapsed, toggleCollapsed } = useAdminSidebarPreference();
   const [overviewMenuOpen, setOverviewMenuOpen] = useState(false);
 
-  // The header day filter drives Overview + Analytics and every report tab. The
+  // The header day filter drives Overview + Analytics. The
   // ladder is built from the age of the real data, so '7d' only exists once the
   // oldest order is a week old; until then the default is the widest window
   // actually on offer.
@@ -1483,36 +1434,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <LoyaltyScreen />
           ) : activeTab === 'gift-cards' ? (
             <GiftCardsScreen />
-          ) : activeTab === 'rpt-financial' ? (
-            <FinancialReport period={range} />
-          ) : activeTab === 'rpt-summary' ? (
-            <SummaryReport period={range} />
-          ) : activeTab === 'rpt-sales' ? (
-            <SalesReport period={range} />
-          ) : activeTab === 'rpt-items' ? (
-            <ItemsReport period={range} />
-          ) : activeTab === 'rpt-inventory' ? (
-            <InventoryReport period={range} />
-          ) : activeTab === 'rpt-tax' ? (
-            <TaxReport period={range} />
-          ) : activeTab === 'rpt-staff' ? (
-            <StaffReport period={range} />
-          ) : activeTab === 'rpt-customer' ? (
-            <CustomersReport period={range} />
-          ) : activeTab === 'rpt-discounts' ? (
-            <DiscountsReport period={range} />
-          ) : activeTab === 'rpt-foodcost' ? (
-            <FoodCostReport period={range} />
-          ) : activeTab === 'rpt-ledger' ? (
-            <LedgerReport period={range} />
-          ) : activeTab === 'rpt-labour' ? (
-            <LabourReport period={range} />
-          ) : activeTab === 'rpt-waste' ? (
-            <WasteReport period={range} />
-          ) : activeTab === 'rpt-vendor' ? (
-            <VendorReport period={range} />
-          ) : activeTab === 'rpt-pack' ? (
-            <ExecutivePack period={range} />
           ) : activeTab === 'coupons' ? (
             <CouponsScreen />
           ) : activeTab === 'feedback' ? (

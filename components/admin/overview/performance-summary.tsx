@@ -67,7 +67,7 @@ export function PerformanceSummary({ orders, days, previousDays, totals, previou
 
   return (
     <div className="grid grid-cols-12 gap-x-2 gap-y-3">
-      <CardFrame title={<OverviewTabLink tab="rpt-financial">Net profit</OverviewTabLink>} sub="Based on recorded costs" className={cardClass} bodyClassName="px-4 py-3 [&_.overview-stat]:min-h-[112px] [&_.overview-stat]:justify-center [&_.overview-stat]:gap-3.5 [&_.overview-stat_p]:mt-0">
+      <CardFrame title={<OverviewTabLink tab="fin-revenue">Net profit</OverviewTabLink>} sub="Based on recorded costs" className={cardClass} bodyClassName="px-4 py-3 [&_.overview-stat]:min-h-[112px] [&_.overview-stat]:justify-center [&_.overview-stat]:gap-3.5 [&_.overview-stat_p]:mt-0">
         <OverviewStat
           label="Net profit"
           value={formatKpiMoney(data.profit)}
@@ -78,7 +78,7 @@ export function PerformanceSummary({ orders, days, previousDays, totals, previou
       <CardFrame title={<OverviewTabLink tab="receivables">Outstanding payments</OverviewTabLink>} sub="Selected period" className={cardClass} bodyClassName="px-4 py-3 [&_.overview-stat]:min-h-[112px] [&_.overview-stat]:justify-center [&_.overview-stat]:gap-3.5 [&_.overview-stat_p]:mt-0">
         <OverviewStat label="Still to collect" value={formatKpiMoney(data.due)} hint={`${data.dueCount} unpaid or partially paid tickets`} />
       </CardFrame>
-      <CardFrame title={<OverviewTabLink tab="rpt-customer">Customer summary</OverviewTabLink>} sub="Tickets by customer history" className={cardClass} bodyClassName="px-4 py-3 [&_.overview-stat]:min-h-[112px] [&_.overview-stat]:justify-center [&_.overview-stat]:gap-3.5 [&_.overview-stat_p]:mt-0">
+      <CardFrame title={<OverviewTabLink tab="customers">Customer summary</OverviewTabLink>} sub="Tickets by customer history" className={cardClass} bodyClassName="px-4 py-3 [&_.overview-stat]:min-h-[112px] [&_.overview-stat]:justify-center [&_.overview-stat]:gap-3.5 [&_.overview-stat_p]:mt-0">
         <div className="grid grid-cols-1 gap-2 @sm/overview-card:grid-cols-3 [&>div]:border [&>div]:border-border [&>div]:bg-card [&>div]:p-3">
           <OverviewStat label="New" value={String(data.mix.newTickets)} hint="First seen in period" />
           <OverviewStat label="Returning" value={String(data.mix.returningTickets)} hint="Seen before period" />
@@ -121,7 +121,7 @@ export function PerformanceSummary({ orders, days, previousDays, totals, previou
           </div>
         )}
       </CardFrame>
-      <CardFrame title={<OverviewTabLink tab="rpt-summary">Period comparison</OverviewTabLink>} sub="Versus previous equal period" className="col-span-12 @3xl:col-span-6 min-h-[184px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-auto" bodyClassName="flex flex-1 px-4 py-3">
+      <CardFrame title={<OverviewTabLink tab="analytics">Period comparison</OverviewTabLink>} sub="Versus previous equal period" className="col-span-12 @3xl:col-span-6 min-h-[184px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-auto" bodyClassName="flex flex-1 px-4 py-3">
         <dl className="grid flex-1 auto-rows-fr overflow-hidden rounded-lg border border-border text-xs">
           {[
             { name: 'Sales', value: totals.gross, before: previous.gross, money: true },

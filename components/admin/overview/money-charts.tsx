@@ -40,7 +40,7 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
       <CardHeader className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-4 py-3.5 [.border-b]:pb-3.5">
         <div className="grid gap-1">
           <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white">
-            <OverviewTabLink tab="rpt-financial">Financial Overview</OverviewTabLink>
+            <OverviewTabLink tab="fin-revenue">Financial Overview</OverviewTabLink>
             {rows.length > 1 && (
               <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
                 ({dayShort(rows[0].day)} - {dayShort(rows[rows.length - 1].day)})
@@ -131,7 +131,7 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
       <CardHeader className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-4 py-3.5 [.border-b]:pb-3.5">
         <div className="grid gap-1">
           <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white">
-            <OverviewTabLink tab="rpt-sales">Order Trend</OverviewTabLink>
+            <OverviewTabLink tab="analytics">Order Trend</OverviewTabLink>
             {rows.length > 1 && (
               <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
                 ({dayShort(rows[0].day)} - {dayShort(rows[rows.length - 1].day)})
@@ -255,7 +255,7 @@ export function PaymentDistributionCard({ orders, inWindow, className = '' }: { 
 
   return (
     <CardFrame
-      title={<OverviewTabLink tab="rpt-sales">Payment distribution</OverviewTabLink>}
+      title={<OverviewTabLink tab="analytics">Payment distribution</OverviewTabLink>}
       sub="Settled orders"
       className={className}
       bodyClassName="flex min-h-0 flex-1 flex-col px-4 py-3"

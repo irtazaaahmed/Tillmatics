@@ -57,13 +57,12 @@ export function CostOfSalesCard({ inWindow, days, totals, className = "col-span-
 
   return (
     <CardFrame
-      title={<OverviewTabLink tab="rpt-foodcost">Cost of sales</OverviewTabLink>}
+      title={<OverviewTabLink tab="recipes">Cost of sales</OverviewTabLink>}
       sub={
         bookedCost
           ? `Booked stock cost · ${formatMoney(bookedCost)}`
           : 'No stock draw recorded'
       }
-      right={<CardLink tab="rpt-foodcost">Food cost report</CardLink>}
       className={`min-h-[352px] ${className}`}
       bodyClassName="@container grid flex-1 grid-rows-[1fr_auto_1fr] gap-3 p-4"
     >

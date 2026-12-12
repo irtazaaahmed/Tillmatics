@@ -71,7 +71,7 @@ export function MoneyStrip({
         delta={pctChange(totals.gross, previous.gross)}
         positive={totals.gross >= previous.gross}
         hint={short}
-        tab="rpt-sales"
+        tab="analytics"
       />
       <StripTile key="Collected"
         label="Collected"
@@ -95,7 +95,7 @@ export function MoneyStrip({
         delta={pctChange(totals.net, previous.net)}
         positive={totals.net >= previous.net}
         hint="Collected less expenses"
-        tab="rpt-financial"
+        tab="fin-revenue"
       />
       <StripTile key="Tickets"
         label="Tickets"
@@ -111,7 +111,7 @@ export function MoneyStrip({
         delta={pctChange(avg, prevAvg)}
         positive={avg >= prevAvg}
         hint="Sales per ticket"
-        tab="rpt-sales"
+        tab="analytics"
       />
       <StripTile key="Discounts"
         label="Discounts"
@@ -119,7 +119,7 @@ export function MoneyStrip({
         delta={pctChange(totals.discounts, previous.discounts)}
         positive={totals.discounts <= previous.discounts}
         hint="Live tickets"
-        tab="rpt-discounts"
+        tab="order-history"
       />
       <StripTile key="On account"
         label="On account"

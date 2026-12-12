@@ -98,7 +98,6 @@ export const PERMISSIONS: { id: string; label: string }[] = [
   { id: 'void', label: 'Void/Refund Orders' },
   { id: 'menu', label: 'Edit Menu' },
   { id: 'staff', label: 'Manage Staff' },
-  { id: 'reports', label: 'View Reports' },
   { id: 'inventory', label: 'Manage Inventory' },
   { id: 'register', label: 'Open/Close Register' },
   { id: 'discounts', label: 'Approve Discounts' },
@@ -129,9 +128,9 @@ export const INITIAL_ORDERS: DeliveryOrder[] = [];
 export const INITIAL_RIDER_LOCATIONS: RiderLocation[] = [];
 
 export const INITIAL_ROLE_PERMISSIONS: RolePermission = {
-  Owner: ['pos', 'payments', 'void', 'menu', 'staff', 'reports', 'inventory', 'register', 'discounts', 'payroll', 'scheduling', 'settings'],
-  Manager: ['pos', 'payments', 'void', 'menu', 'staff', 'reports', 'inventory', 'register', 'discounts', 'payroll', 'scheduling'],
-  'Head Chef': ['menu', 'inventory', 'reports', 'scheduling'],
+  Owner: ['pos', 'payments', 'void', 'menu', 'staff', 'inventory', 'register', 'discounts', 'payroll', 'scheduling', 'settings'],
+  Manager: ['pos', 'payments', 'void', 'menu', 'staff', 'inventory', 'register', 'discounts', 'payroll', 'scheduling'],
+  'Head Chef': ['menu', 'inventory', 'scheduling'],
   'Sous Chef': ['menu', 'inventory'],
   'Line Cook': ['menu'],
   Waiter: ['pos', 'payments'],
@@ -141,7 +140,7 @@ export const INITIAL_ROLE_PERMISSIONS: RolePermission = {
   Busser: [],
   Delivery: ['pos'],
   Dishwasher: [],
-  Inventory: ['inventory', 'reports'],
+  Inventory: ['inventory'],
 };
 
 export const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
