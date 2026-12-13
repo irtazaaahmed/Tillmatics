@@ -92,14 +92,39 @@ for (const category of popupCategories) {
     if (id === 'lucide-react') return new Proxy({}, { get: () => Icon });
     return require(id);
   } });
-  const tree = exports.default({ items, activeId: category.reports[0].id, collapsed: false,
+  const props = { items, activeId: category.reports[0].id, collapsed: false,
     expandedGroups: [], onNavigate: (id) => { navigated = id; }, onLogout() {}, onToggleCollapse() {}, onToggleGroup() {},
-  });
+  };
+  const render = (expanded) => {
+    hook = 0;
+    state[2] = expanded;
+    refs.length = 0;
+    effects.length = 0;
+    return exports.default(props);
+  };
+  const closedNodes = nodesOf(render(null));
+  const closedRow = closedNodes.find((node) => node.type === 'li' && react.Children.toArray(node.props.children).some((child) => child.props?.['aria-controls'] === `nav-dropdown-${category.id}`));
+  closedRow.props.onMouseEnter();
+  assert.equal(hovered, category.id, 'Hovering a closed category opens it');
+  const closedMenu = closedNodes.find((node) => node.type === 'li' && react.Children.toArray(node.props.children).some((child) => child.props?.['data-sidebar-flyout-trigger'] === 'reports'));
+  closedMenu.props.onMouseLeave();
+  assert.equal(timers.size, 0, 'Hover-opening a report list keeps the black popup open without an extra click');
+  const tree = render(category.id);
   const nodes = nodesOf(tree);
   const row = nodes.find((node) => node.type === 'li' && react.Children.toArray(node.props.children).some((child) => child.props?.['aria-controls'] === `nav-dropdown-${category.id}`));
   assert.ok(row, `${category.label} must have an expandable popup row`);
   row.props.onMouseEnter();
   assert.equal(hovered, category.id);
+  row.props.onMouseLeave?.();
+  row.props.onBlur?.({ currentTarget: { contains: () => false }, relatedTarget: {} });
+  const otherRow = nodes.find((node) => node.type === 'li' && react.Children.toArray(node.props.children).some((child) => child.props?.['aria-controls']?.startsWith('nav-dropdown-') && child.props['aria-controls'] !== `nav-dropdown-${category.id}`));
+  otherRow.props.onMouseEnter();
+  assert.equal(hovered, category.id, 'Moving anywhere across the black popup must not collapse or switch the open list');
+  const categoryButton = nodes.find((node) => node.type === 'button' && node.props['aria-controls'] === `nav-dropdown-${category.id}`);
+  refs.at(-1).current = 'reports';
+  categoryButton.props.onClick();
+  assert.equal(hovered, null, 'The open category collapses when its arrow is clicked');
+  refs.at(-1).current = null;
   assert.ok(nodes.some((node) => node.type === 'ul' && node.props.id === `nav-dropdown-${category.id}`));
   for (const report of category.reports) {
     const button = nodes.find((node) => node.type === 'button' && node.props.children === report.label);
@@ -114,8 +139,9 @@ for (const category of popupCategories) {
   const menuRow = nodes.find((node) => node.type === 'li' && react.Children.toArray(node.props.children).some((child) => child.props?.['data-sidebar-flyout-trigger'] === 'reports'));
   menuRow.props.onMouseLeave();
   assert.equal(timers.size, 0, 'A pinned popup must not schedule dismissal on mouse leave');
+  hovered = category.id;
   row.props.onMouseEnter();
-  row.props.onMouseLeave();
+  row.props.onMouseLeave?.();
   assert.equal(hovered, category.id, 'An expanded report group stays visible inside the pinned popup');
   trigger.props.onClick(triggerEvent);
   assert.equal(flyout, null, 'Clicking the pinned trigger again closes it');

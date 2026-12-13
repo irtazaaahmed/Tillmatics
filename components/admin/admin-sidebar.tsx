@@ -320,10 +320,11 @@ export default function AdminSidebar({
                       </li>
                     ) : null}
                     <li
-                      onMouseEnter={() => setExpandedChild(child.children?.length ? child.id : null)}
-                      onMouseLeave={() => { if (!pinnedFlyout.current) setExpandedChild(null); }}
-                      onBlur={(event) => {
-                        if (!event.currentTarget.contains(event.relatedTarget)) setExpandedChild(null);
+                      onMouseEnter={() => {
+                        if (child.children?.length && !expandedChild) {
+                          pinnedFlyout.current = group.id;
+                          setExpandedChild(child.id);
+                        }
                       }}
                       onKeyDown={(event) => {
                         if (event.key === 'Escape' && childOpen) {
