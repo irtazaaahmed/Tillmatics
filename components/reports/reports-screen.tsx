@@ -1143,7 +1143,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
                       setOpenReportGroup(category.id);
                     }
                   }}
-                  className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${active ? 'bg-black text-white shadow-sm' : 'border border-gray-300 bg-white text-black hover:bg-black/5'}`}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${active ? 'bg-black text-white shadow-sm' : 'border border-gray-300 bg-white text-black hover:bg-black/5'}`}
                 >
                   {category.label}
                   <ChevronDown className={`h-3.5 w-3.5 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
@@ -1162,7 +1162,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
                             setTablePage(0);
                             setOpenReportGroup(null);
                           }}
-                          className={`block w-full rounded-md px-3 py-2 text-left text-sm font-semibold transition-colors ${rid === effectiveId ? 'bg-black text-white' : 'text-black hover:bg-black/5 focus-visible:bg-black/5'}`}
+                          className={`block w-full rounded-md px-3 py-2 text-left text-xs font-semibold transition-colors ${rid === effectiveId ? 'bg-black text-white' : 'text-black hover:bg-black/5 focus-visible:bg-black/5'}`}
                         >
                           {META[rid]?.title ?? rid}
                         </button>

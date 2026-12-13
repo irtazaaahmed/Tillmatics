@@ -322,7 +322,7 @@ export default function AdminSidebar({
                         setFlyoutFor(null);
                       }}
                       aria-current={childActive ? 'page' : undefined}
-                      className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70 ${
+                      className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 ${group.id === 'reports' ? 'text-xs' : 'text-sm'} font-semibold outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70 ${
                         childActive
                           ? 'bg-white/20 text-white backdrop-blur-md'
                           : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
@@ -335,7 +335,6 @@ export default function AdminSidebar({
                       <span className="flex-1 text-left">{child.label}</span>
                       <BadgeIndicator item={child} />
                       {child.children?.length ? <>
-                        <span className="text-[10px] text-white/40">{child.children.length}</span>
                         <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform motion-reduce:transition-none ${childOpen ? 'rotate-180' : ''}`} />
                       </> : null}
                     </button>
@@ -351,7 +350,7 @@ export default function AdminSidebar({
                                 setExpandedChild(null);
                                 setFlyoutFor(null);
                               }}
-                              className={`w-full rounded-lg px-2.5 py-2 text-left text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${report.id === activeId ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/[0.05] hover:text-white'}`}
+                              className={`w-full rounded-lg px-2.5 py-2 text-left text-[11px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${report.id === activeId ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/[0.05] hover:text-white'}`}
                             >
                               {report.label}
                             </button>
