@@ -38,6 +38,7 @@ export interface DesktopPrintResult {
 
 /** What `electron/preload.cjs` publishes through `contextBridge`. */
 export interface PosDesktopBridge {
+  openDisplay?(kind: 'customer' | 'collection'): Promise<{ ok: boolean; error?: string }>;
   printers(): Promise<DesktopPrinter[]>;
   print(request: DesktopPrintRequest): Promise<DesktopPrintResult>;
   /**

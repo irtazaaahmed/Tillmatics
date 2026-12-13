@@ -15,7 +15,7 @@
  * `localStorage`, which is keyed by ORIGIN — a `file://` origin would open an empty till.
  */
 
-const { app, BrowserWindow, ipcMain, session, dialog, safeStorage, shell, utilityProcess, crashReporter } = module.require('electron');
+const { app, BrowserWindow, ipcMain, session, dialog, safeStorage, shell, utilityProcess, crashReporter, screen } = module.require('electron');
 const { createServer } = module.require('node:http');
 const {
   createReadStream, existsSync, unlinkSync, writeFileSync, readFileSync, renameSync, mkdirSync, appendFileSync, copyFileSync, promises: fsp,
@@ -908,6 +908,7 @@ async function createMainWindow() {
 app.whenReady().then(async () => {
   if (!hasInstanceLock) return;
   desktopRecovery = installRecovery({ app, BrowserWindow, ipcMain, shell, dialog });
+  module.require('./public-displays.cjs').installPublicDisplays({ BrowserWindow, ipcMain, screen, getMainWindow: () => mainWindow });
   try {
     const crashDirectory = join(app.getPath('userData'), 'crash-reports');
     mkdirSync(crashDirectory, { recursive: true });

@@ -99,7 +99,7 @@ await broken.check.loadDesktopStorage();
 assert.equal(broken.check.ready, true);
 assert.equal(broken.localStorage.getItem('pos:orders'), 'recovered');
 
-const layout = readFileSync(new URL('../app/layout.tsx', import.meta.url), 'utf8');
+const layout = readFileSync(new URL('../components/internal-bootstrap.tsx', import.meta.url), 'utf8');
 assert.ok(layout.indexOf('<DesktopStorageSync>') < layout.indexOf('<DemoPurgeGate />'));
 assert.ok(layout.indexOf('</DesktopStorageSync>') > layout.indexOf('{children}'));
 assert.ok(calls >= 4);

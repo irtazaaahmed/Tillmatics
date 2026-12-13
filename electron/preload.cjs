@@ -6,6 +6,7 @@ const { contextBridge, ipcRenderer } = module.require('electron');
  * the browser path, which is the opposite of a useful failure.
  */
 contextBridge.exposeInMainWorld('posDesktop', {
+  openDisplay: (kind) => ipcRenderer.invoke('pos:open-display', kind),
   printers: () => ipcRenderer.invoke('pos:printers'),
   print: (request) => ipcRenderer.invoke('pos:print', request),
   printRaw: (request) => ipcRenderer.invoke('pos:raw', request),

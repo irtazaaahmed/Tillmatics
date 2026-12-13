@@ -4,6 +4,8 @@ import ThemeToggle from '@/components/admin/theme-toggle';
 import { checkOrderAllergens } from '@/lib/allergen-check';
 import { useCustomers } from '@/lib/crm-store';
 import { useThemeChoice } from '@/hooks/useThemeChoice';
+import { useCustomerDisplay } from '@/components/cashier/use-customer-display';
+import { additionalDisplayCharges } from '@/lib/customer-display';
 
 import React, { useState, useRef, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -1536,6 +1538,23 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   // takes priority, otherwise the just-completed order (so its receipt stays
   // visible after payment), otherwise the live order being built.
   const displayOrder = selectedHistoryOrder ?? lastCompletedOrder ?? null;
+  // The customer sees this checkout only, never a receipt selected from history.
+  const customerCart = unifiedOrder.orderItems.length > 0;
+  const savedCustomerReceipt = lastCompletedOrder ? completedOrders.find(order => order.orderNumber === lastCompletedOrder.orderNumber && order.timestamp === lastCompletedOrder.timestamp) : null;
+  const customerReceipt = savedCustomerReceipt && ['PAID', 'PARTIAL', 'UNPAID'].includes(savedCustomerReceipt.status) ? savedCustomerReceipt : null;
+  useCustomerDisplay({
+    items: customerCart ? unifiedOrder.orderItems : customerReceipt?.items ?? [],
+    subtotal: customerCart ? subtotal : customerReceipt?.subtotal ?? 0,
+    discount: customerCart ? discountAmount : customerReceipt?.discount?.amount ?? 0,
+    tax: customerCart ? orderTax.amount : customerReceipt?.tax?.amount ?? 0,
+    service: customerCart ? additionalDisplayCharges(subtotal, discountAmount, orderTax.amount, total) : customerReceipt ? additionalDisplayCharges(customerReceipt.subtotal, customerReceipt.discount?.amount ?? 0, customerReceipt.tax?.amount ?? 0, customerReceipt.total) : 0,
+    total: customerCart ? total : customerReceipt?.total ?? 0,
+    currency: getCurrency().code,
+    view: customerCart ? 'cart' : customerReceipt ? 'receipt' : 'idle',
+    status: customerCart ? 'UNPAID' : customerReceipt?.status === 'PAID' ? 'PAID' : customerReceipt?.status === 'PARTIAL' ? 'PARTIAL' : 'UNPAID',
+    orderNumber: customerCart ? undefined : customerReceipt?.orderNumber,
+    tokenNumber: customerCart ? undefined : customerReceipt?.tokenNumber,
+  });
   const isBuildingOrder = !displayOrder;
   // An empty ticket has nothing to print: no invoice number, no token, no
   // "awaiting payment" — the panel says so instead of showing a blank slip.
@@ -2482,6 +2501,15 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                 {menuDropdownOpen && (
                   <div className="absolute right-2 mt-3 w-48 bg-white border border-gray-200 rounded-lg shadow-xl z-50 origin-top-right animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200">
                     <div className="p-2">
+                      {(['customer', 'collection'] as const).map(kind => <button key={kind} type="button"
+                        className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-100"
+                        onClick={async () => {
+                          setMenuDropdownOpen(false);
+                          try {
+                            const result = await window.posDesktop?.openDisplay?.(kind);
+                            if (!result?.ok) sileo.error({ title: 'Display unavailable', description: result?.error || 'Restart the Tillmatics desktop app to enable display controls.' });
+                          } catch { sileo.error({ title: 'Display unavailable', description: 'Check the desktop connection and retry.' }); }
+                        }}><Eye className="h-4 w-4 shrink-0" />{kind === 'customer' ? 'Customer display' : 'Collection screen'}</button>)}
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <button

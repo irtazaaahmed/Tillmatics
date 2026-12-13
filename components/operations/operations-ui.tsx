@@ -112,11 +112,7 @@ export const KITCHEN_STAGE_MAP: Record<KitchenStatus, KitchenStageConfig> =
  * unsettled tickets are spread deterministically across the active stages so
  * the board reads like a live floor rather than one big "New" pile.
  */
-export function effectiveKitchenStatus(order: PosOrder): KitchenStatus {
-  if (order.kitchenStatus) return order.kitchenStatus;
-  if (order.status === 'CANCELLED') return 'closed';
-  return 'new';
-}
+export { effectiveKitchenStatus } from '@/lib/order-status';
 
 /** Elapsed-time urgency: green < 10 min, amber 10–20 min, red > 20 min. */
 export function elapsedTone(createdAt: number): 'success' | 'warning' | 'danger' {

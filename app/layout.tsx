@@ -1,12 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import React from 'react';
-import { Analytics } from '@vercel/analytics/next';
-import { TooltipProvider } from '@/components/ui/tooltip';
-import { StandaloneThemeToggle } from '@/components/admin/theme-toggle';
-import { ThemeSync } from '@/hooks/useThemeChoice';
-import { ErpTableTagWidthSync } from '@/components/erp-table-tag-width-sync';
-import { DemoPurgeGate } from '@/components/demo-purge-gate';
-import { DesktopStorageSync } from '@/lib/desktop-storage-sync';
+import { DisplayRouteBoundary } from '@/components/displays/display-route-boundary';
 import './globals.css';
 
 const siteUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
@@ -156,16 +150,7 @@ export default function RootLayout({
         />
       </head>
       <body className="font-sans antialiased bg-background text-foreground">
-        <DesktopStorageSync>
-          <ThemeSync />
-          {process.env.NODE_ENV !== 'production' && <DemoPurgeGate />}
-          <ErpTableTagWidthSync />
-          <StandaloneThemeToggle />
-          <TooltipProvider>
-            {children}
-            {process.env.NODE_ENV === 'production' && process.env.VERCEL === '1' && <Analytics />}
-          </TooltipProvider>
-        </DesktopStorageSync>
+        <DisplayRouteBoundary>{children}</DisplayRouteBoundary>
       </body>
     </html>
   );
