@@ -116,16 +116,43 @@ const META: Record<string, { title: string; blurb: string; snapshot?: boolean }>
   'rpt-audit': { title: 'Audit, Reprints & Activity', blurb: 'Who did what — every recorded action, plus receipt/token reprints.' },
 };
 
+/* --------------------------- umbrella groups ------------------------------ */
+// One sidebar sub-tab per main tab ("Staff Report", "CRM Report", …); inside
+// the page, that area's reports show as tabs at the top. Individual rpt-*
+// ids still resolve to their group, so deep links keep working.
+const GROUPS: { id: string; reports: string[] }[] = [
+  { id: 'rptgrp-orders', reports: ['rpt-sales', 'rpt-items', 'rpt-channels', 'rpt-leakage', 'rpt-payments'] },
+  { id: 'rptgrp-inventory', reports: ['rpt-foodcost', 'rpt-stock', 'rpt-wastage', 'rpt-purchases'] },
+  { id: 'rptgrp-finance', reports: ['rpt-settlement', 'rpt-ageing', 'rpt-tax', 'rpt-petty'] },
+  { id: 'rptgrp-accounting', reports: ['rpt-pnl', 'rpt-balance', 'rpt-ledger'] },
+  { id: 'rptgrp-staff', reports: ['rpt-attendance', 'rpt-payroll', 'rpt-labour'] },
+  { id: 'rptgrp-crm', reports: ['rpt-customers', 'rpt-loyalty', 'rpt-feedback'] },
+  { id: 'rptgrp-marketing', reports: ['rpt-campaigns'] },
+  { id: 'rptgrp-foh', reports: ['rpt-reservations'] },
+  { id: 'rptgrp-fleet', reports: ['rpt-delivery'] },
+  { id: 'rptgrp-compliance', reports: ['rpt-compliance'] },
+  { id: 'rptgrp-admin', reports: ['rpt-audit'] },
+];
+
+const initialFor = (id: string) => {
+  const g = GROUPS.find((x) => x.id === id);
+  return g ? (g.reports[0] ?? id) : id;
+};
+
 /* --------------------------------- screen --------------------------------- */
 
 export default function ReportsScreen({ reportId }: { reportId: string }) {
   const [periodId, setPeriodId] = useState('30d');
   const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState(() => initialFor(reportId));
   const [prevReportId, setPrevReportId] = useState(reportId);
   if (prevReportId !== reportId) {
     setPrevReportId(reportId);
     setQuery('');
+    setSelected(initialFor(reportId));
   }
+  const group = GROUPS.find((g) => g.id === reportId || g.reports.includes(reportId));
+  const effectiveId = group ? selected : reportId;
   const age = Math.max(1, Math.floor(getOldestOrderAge()));
   const periods: PeriodOption[] = useMemo(
     () => [
@@ -1017,8 +1044,8 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
     },
   };
 
-  const meta = META[reportId] ?? META['rpt-sales'];
-  const build = builders[reportId] ?? builders['rpt-sales'];
+  const meta = META[effectiveId] ?? META['rpt-sales'];
+  const build = builders[effectiveId] ?? builders['rpt-sales'];
   const result = build();
 
   // Finance-style presentation, derived from the tab's own rows: search
@@ -1063,6 +1090,20 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
 
   return (
     <div className="flex flex-col gap-4">
+      {group && group.reports.length > 1 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {group.reports.map((rid) => (
+            <button
+              key={rid}
+              type="button"
+              onClick={() => setSelected(rid)}
+              className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${rid === effectiveId ? 'bg-black text-white shadow-sm' : 'border border-gray-300 bg-white text-black hover:bg-black/5'}`}
+            >
+              {META[rid]?.title ?? rid}
+            </button>
+          ))}
+        </div>
+      ) : null}
       <ReportControls description={meta.blurb} period={periodId} onPeriodChange={setPeriodId} periods={periods} />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {result.stats.map((s) => (
