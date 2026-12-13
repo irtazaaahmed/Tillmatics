@@ -27,6 +27,25 @@ export interface OrderActionResult<T extends ActionableOrder = ActionableOrder> 
   updatedOrder?: T;
 }
 
+/** Amount tendered toward the bill — change money excluded, never returnable. */
+function cappedReturnAmount(amountReceived: number, total: number, priorReturned: number): number {
+  return Math.max(0, Math.min(amountReceived, total || 0) - priorReturned);
+}
+
+function amountReceivedOf(order: ActionableOrder): number {
+  return order.amountReceived ?? (order.cash ?? 0) + (order.online ?? 0) + (order.card ?? 0);
+}
+
+/** FULL refund still to pay for this order (preview for confirm dialogs). */
+export function previewRefundableAmount(order: ActionableOrder): number {
+  return cappedReturnAmount(amountReceivedOf(order), order.total, order.refundAmount ?? 0);
+}
+
+/** FULL reversal still to return for this order (preview for confirm dialogs). */
+export function previewReversibleAmount(order: ActionableOrder): number {
+  return cappedReturnAmount(amountReceivedOf(order), order.total, order.reversalAmount ?? 0);
+}
+
 /**
  * Reverse an order - only allowed if status is UNPAID, PARTIAL, or PAID
  * For PARTIAL orders: can do partial or full reversal
@@ -60,8 +79,8 @@ export function reverseOrder<T extends ActionableOrder>(
   // Change money is never reversible: only the amount tendered toward the
   // bill (capped at the bill total), net of anything already reversed.
   // Mirrors refund-service's cap pattern.
-  const paidTowardBill = Math.min(amountReceived, order.total || 0);
   const priorReversed = order.reversalAmount ?? 0;
+  const cappedReturn = cappedReturnAmount(amountReceived, order.total || 0, priorReversed);
 
   // Calculate reversed amount based on reversal type
   let reversalAmount = 0;
@@ -73,12 +92,12 @@ export function reverseOrder<T extends ActionableOrder>(
     // (PARTIAL/PAID before it was cancelled), so reverse whatever was received.
     reversalAmount =
       order.status === 'PARTIAL' || order.status === 'PAID' || order.status === 'CANCELLED'
-        ? priorReversed + Math.max(0, paidTowardBill - priorReversed)
+        ? priorReversed + cappedReturn
         : 0;
     newStatus = 'REVERSED';
   } else if (reversalType === 'PARTIAL' && partialAmount !== undefined) {
     // Partial reversal: reverse specified amount only
-    reversalAmount = Math.max(0, Math.min(partialAmount, paidTowardBill - priorReversed));
+    reversalAmount = Math.max(0, Math.min(partialAmount, cappedReturn));
     // Keep status as PARTIAL for partial reversals
     newStatus = order.status;
   }
@@ -137,8 +156,8 @@ export function refundOrder<T extends ActionableOrder>(
   // Change money is never refundable: only the amount tendered toward the
   // bill (capped at the bill total), net of anything already refunded.
   // Mirrors refund-service's cap pattern.
-  const paidTowardBill = Math.min(amountReceived, order.total || 0);
   const priorRefunded = order.refundAmount ?? 0;
+  const cappedReturn = cappedReturnAmount(amountReceived, order.total || 0, priorRefunded);
 
   // Calculate refund amount based on refund type
   let refundAmount = 0;
@@ -148,12 +167,12 @@ export function refundOrder<T extends ActionableOrder>(
     // Full refund: refund all paid amount
     refundAmount =
       order.status === 'PARTIAL' || order.status === 'PAID' || order.status === 'CANCELLED'
-        ? priorRefunded + Math.max(0, paidTowardBill - priorRefunded)
+        ? priorRefunded + cappedReturn
         : 0;
     newStatus = 'REFUNDED';
   } else if (refundType === 'PARTIAL' && partialAmount !== undefined) {
     // Partial refund: refund specified amount only
-    refundAmount = Math.max(0, Math.min(partialAmount, paidTowardBill - priorRefunded));
+    refundAmount = Math.max(0, Math.min(partialAmount, cappedReturn));
     // Keep status as PARTIAL for partial refunds
     newStatus = order.status;
   }

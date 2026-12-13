@@ -39,12 +39,15 @@ export function wrap<T>(data: T): string {
 }
 
 /** Read a stored value, migrating any older schema on the way out. */
-export function unwrap<T>(raw: string | null | undefined): { v: number; data: T | null } {
+export function unwrap<T>(raw: string | null | undefined, key?: string): { v: number; data: T | null } {
   if (!raw) return { v: SCHEMA_V, data: null };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
+    // Non-empty but unparseable: warn with the key name so a corrupt roster
+    // (which then reads as empty) is visible in logs instead of silent.
+    console.warn(`[staff-storage] Stored value for key "${key ?? 'unknown'}" is not valid JSON — treating as empty.`);
     return { v: 0, data: null };
   }
   const isEnvelope =
@@ -61,7 +64,7 @@ export function unwrap<T>(raw: string | null | undefined): { v: number; data: T 
 }
 
 /** Convenience for callers that only want the value. */
-export function readStored<T>(raw: string | null | undefined, fallback: T): T {
-  const { data } = unwrap<T>(raw);
+export function readStored<T>(raw: string | null | undefined, fallback: T, key?: string): T {
+  const { data } = unwrap<T>(raw, key);
   return data ?? fallback;
 }

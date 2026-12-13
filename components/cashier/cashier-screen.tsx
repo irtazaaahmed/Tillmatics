@@ -16,7 +16,7 @@ import Image from 'next/image';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { reverseOrder, refundOrder, canReverseOrder, canRefundOrder } from '@/services/orderActions';
+import { reverseOrder, refundOrder, canReverseOrder, canRefundOrder, previewRefundableAmount, previewReversibleAmount } from '@/services/orderActions';
 import { addReservation, closeReservationsOnBill, deleteReservation, findTableConflict, holdIsLive, isHoldClosed, SEAT_EVENT, seatAndHandOff, setReservationStatus, tablesBookedInWindow, takePendingSeat, updateReservation, validateReservation, todayKey, useReservations, type Reservation } from '@/lib/reservation-store';
 import { reverseSaleDeduction, recordRefundWastage, previewSaleDeduction, applySaleDeduction, useInventoryState, type SaleOrder } from '@/lib/inventory-store';
 import {
@@ -304,6 +304,16 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   const [showDiscountModal, setShowDiscountModal] = useState(false);
   // A rule pending manager PIN approval before it can be applied.
   const [pinRule, setPinRule] = useState<PosDiscount | null>(null);
+  // ponytail: free-discount limit is a named const until BusinessSettings grows
+  // a field + settings UI; move it there then.
+  const FREE_DISCOUNT_PCT = 10;
+  // `${type}:${value}` of the discount a manager PIN approved; any discount
+  // change (input edit / clear / clear-cart) resets it.
+  const [discountApprovedKey, setDiscountApprovedKey] = useState<string | null>(null);
+  // Promise-based ManagerPinDialog gate shared by discount/reverse/refund.
+  const [pinGate, setPinGate] = useState<{ title: string; subtitle?: string; resolve: (ok: boolean) => void } | null>(null);
+  const requestManagerPin = (title: string, subtitle?: string) =>
+    new Promise<boolean>((resolve) => setPinGate({ title, subtitle, resolve }));
   const [showHeldOrdersModal, setShowHeldOrdersModal] = useState(false);
   // Backed by the shared POS store so the admin "Held Orders" page mirrors these
   // live. Cast to the cashier's existing loose shape to keep local usage intact.
@@ -3097,15 +3107,20 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               </button>
               <button 
                 onClick={() => setShowDiscountModal(true)}
-                className="p-1.5 hover:p-2 hover:bg-gray-100 active:bg-gray-200 rounded-lg transition-all duration-200 ease-in-out h-8 w-8 flex items-center justify-center">
+                className="p-1.5 hover:p-2 hover:bg-gray-100 active:bg-gray-200 rounded-lg transition-all duration-200 ease-in-out h-8 flex items-center justify-center gap-1">
                 <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/discount-tUACjIrq9OaTSF7tDHt5gs76iAO6bo.png" alt="Discount" className="w-3 h-3" />
+                <span className="text-[10px] font-semibold">رعایت Discount</span>
               </button>
 <button
   ref={clearCartBtnRef}
   onClick={() => {
+    if (!window.confirm('Clear the cart? Items and discount will be removed. / ٹوکری صاف کریں؟ کوئی رعایت بھی ختم ہو جائے گی۔')) return;
     const clearedCount = unifiedOrder.orderItems.length;
-    // Clear items but PRESERVE discount and delivery fee - they're sticky properties
-    updateOrder({ orderItems: [] });
+    // Clear items AND discount (a stale discount must not leak into the next
+    // customer's bill); delivery fee stays as before.
+    updateOrder({ orderItems: [], discount: null });
+    setDiscountApprovedKey(null);
+    setDiscountInput('');
     // Wiping a cart that had been held also wipes its kitchen mirror, so the
     // pass is never left cooking a ticket the cashier voided.
     if (liveDraftRef.current) {
@@ -4209,6 +4224,16 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                   return;
                 }
 
+                // Stored discount cap (defense in depth): above the free limit
+                // needs a manager approval for THIS exact discount.
+                if (subtotal > 0 && discountAmount > (subtotal * FREE_DISCOUNT_PCT) / 100) {
+                  const key = unifiedOrder.discount ? `${unifiedOrder.discount.type}:${unifiedOrder.discount.value}` : '';
+                  if (discountApprovedKey !== key) {
+                    alert(`Discount exceeds the free ${FREE_DISCOUNT_PCT}% limit and was not manager-approved.\nReduce the discount, or apply it again and enter a manager PIN.`);
+                    return;
+                  }
+                }
+
                 // The credit ledger tracks dues per customer, so a credit sale
                 // without a phone would vanish from the ledger — block it.
                 const activePhone =
@@ -4653,6 +4678,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
             type="number"
             value={discountInput}
             onChange={(e) => {
+              setDiscountApprovedKey(null);
               const value = e.target.value;
               if (discountType === 'percentage') {
                 // Cap percentage discount at 100%
@@ -4723,7 +4749,12 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                   50%
                 </button>
                 <button
-                  onClick={() => setDiscountInput('100')}
+                  onClick={async () => {
+                    const ok = await requestManagerPin('Manager Approval Required', 'Enter manager PIN to use a 100% discount.');
+                    if (!ok) return;
+                    setDiscountApprovedKey('percentage:100');
+                    setDiscountInput('100');
+                  }}
                   className="py-2.5 border border-gray-300 rounded-lg font-semibold text-xs hover:bg-gray-50 transition-colors"
                 >
                   100%
@@ -4750,6 +4781,7 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               onClick={() => {
                 const hadDiscount = !!unifiedOrder.discount;
                 setDiscountInput('');
+                setDiscountApprovedKey(null);
                 updateOrder({ discount: null });
                 setShowDiscountModal(false);
                 if (hadDiscount) {
@@ -4761,12 +4793,20 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
               Clear
             </button>
             <button
-              onClick={() => {
+              onClick={async () => {
                 if (discountInput) {
+                  const value = parseFloat(discountInput);
+                  const amount = discountType === 'percentage' ? (subtotal * value) / 100 : value;
+                  const key = `${discountType}:${value}`;
+                  if (subtotal > 0 && amount > (subtotal * FREE_DISCOUNT_PCT) / 100 && discountApprovedKey !== key) {
+                    const ok = await requestManagerPin('Manager Approval Required', `Discount above ${FREE_DISCOUNT_PCT}% needs a manager PIN.`);
+                    if (!ok) return;
+                    setDiscountApprovedKey(key);
+                  }
                   updateOrder({
                     discount: {
                       type: discountType,
-                      value: parseFloat(discountInput)
+                      value
                     }
                   });
                   addNotification('discount', 'Discount Applied', `${discountType === 'percentage' ? `${discountInput}%` : `${getCurrency().symbol} ${discountInput}`} discount applied to the current order.`);
@@ -5262,6 +5302,10 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                                 // onClick and opens the receipt detail view, which
                                 // hid the fact that the reversal below had failed.
                                 e.stopPropagation();
+                                const previewAmt = previewReversibleAmount(order);
+                                if (!window.confirm(`Reverse this order?\n${getCurrency().symbol} ${previewAmt.toFixed(2)} will be returned.\nStock will come back. / اسٹاک واپس آ جائے گا`)) return;
+                                const pinOk = await requestManagerPin('Manager Approval Required', `Enter manager PIN to reverse ${getCurrency().symbol} ${previewAmt.toFixed(2)}.`);
+                                if (!pinOk) return;
                                 const result = reverseOrder(order, operatorName);
                                 if (!result.success) {
                                   alert(result.message);
@@ -5357,8 +5401,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                                   }
                                 }
                               }}
-                              className="px-1.5 py-1.5 rounded-lg border border-gray-300 text-orange-600 hover:bg-orange-50 transition-all duration-150 cursor-pointer">
+                              className="px-1.5 py-1.5 flex items-center gap-1 rounded-lg border border-gray-300 text-orange-600 hover:bg-orange-50 transition-all duration-150 cursor-pointer">
                               <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/reverse-blrLGrCSLfi9kHQ8MLmPG8Mt7iqjXE.png" alt="Reverse" className="w-4 h-4 brightness-0 saturate-200" style={{ filter: 'invert(42%) sepia(89%) saturate(1474%) hue-rotate(2deg) brightness(104%) contrast(104%)' }} />
+                              <span className="text-[10px] font-semibold">منسوخ کریں Reverse</span>
                             </button>
                           </TooltipTrigger>
                           <TooltipContent>
@@ -5374,13 +5419,18 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                             <button 
                               onClick={async (e) => {
                                 e.stopPropagation();
+                                const previewAmt = previewRefundableAmount(order);
+                                if (!window.confirm(`Refund this order?\n${getCurrency().symbol} ${previewAmt.toFixed(2)} will be returned.\nStock will NOT come back. / اسٹاک واپس نہیں آئے گا`)) return;
+                                const pinOk = await requestManagerPin('Manager Approval Required', `Enter manager PIN to refund ${getCurrency().symbol} ${previewAmt.toFixed(2)}.`);
+                                if (!pinOk) return;
                                 const result = refundOrder(order, operatorName);
                                 if (!result.success) {
                                   alert(result.message);
                                   return;
                                 }
                                 if (result.updatedOrder && order.id != null) {
-                                  const paidAmount = order.amountReceived ?? ((order.cash ?? 0) + (order.online ?? 0) + (order.card ?? 0));
+                                  const tendered = order.amountReceived ?? ((order.cash ?? 0) + (order.online ?? 0) + (order.card ?? 0));
+                                  const paidAmount = Math.min(tendered, order.total || 0);
                                   const refundRatio = paidAmount > 0
                                     ? (result.updatedOrder.refundAmount ?? 0) / paidAmount
                                     : 1;
@@ -5447,8 +5497,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                                   }
                                 }
                               }}
-                              className="px-1.5 py-1.5 rounded-lg border border-gray-300 text-red-600 hover:bg-red-50 transition-all duration-150 cursor-pointer">
+                              className="px-1.5 py-1.5 flex items-center gap-1 rounded-lg border border-gray-300 text-red-600 hover:bg-red-50 transition-all duration-150 cursor-pointer">
                               <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                              <span className="text-[10px] font-semibold">واپس Refund</span>
                             </button>
                           </TooltipTrigger>
                           <TooltipContent>
@@ -5882,10 +5933,26 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
       onApprove={() => {
         if (pinRule) {
           applyDiscountRule(pinRule);
+          setDiscountApprovedKey(`${pinRule.type}:${pinRule.value}`);
           setPinRule(null);
         }
       }}
       onCancel={() => setPinRule(null)}
+    />
+
+    {/* Promise-based Manager PIN gate (discount >10%, reverse, refund) */}
+    <ManagerPinDialog
+      open={!!pinGate}
+      title={pinGate?.title}
+      subtitle={pinGate?.subtitle}
+      onApprove={() => {
+        pinGate?.resolve(true);
+        setPinGate(null);
+      }}
+      onCancel={() => {
+        pinGate?.resolve(false);
+        setPinGate(null);
+      }}
     />
 
     {/* Cashier Keyboard Shortcuts Modal */}

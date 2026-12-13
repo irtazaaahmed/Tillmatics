@@ -2,7 +2,8 @@
 //   node --experimental-strip-types __tests__/tax-rollup.check.mjs
 // This guards the till's money path, so it is strict about three things: a 0% rate
 // must change nothing at all, tax must be charged on the DISCOUNTED base (not the
-// gross), and the day rollup must not count a sale that was cancelled or reversed.
+// gross), and the day rollup must not count a sale that was cancelled, reversed,
+// or refunded (tax must never be collected on money returned to the customer).
 import assert from 'node:assert/strict';
 
 const {
@@ -69,6 +70,7 @@ const rows = taxRowsByDay(
     order(3, 400, 0, 'PAID'), // taxed at 0%
     order(4, 999, 49.95, 'CANCELLED'), // must not count
     order(5, 888, 44.4, 'REVERSED', Date.UTC(2026, 9, 4)), // must not count
+    order(7, 777, 38.85, 'REFUNDED'), // must not count — GST on refunded money is not collected
     order(6, 200, 10, 'PAID', Date.UTC(2026, 9, 4)),
   ],
   (o) => day(o.createdAt),
@@ -76,7 +78,7 @@ const rows = taxRowsByDay(
 
 assert.equal(rows.length, 2, 'one row per business date');
 assert.equal(rows[0].date, '2026-10-05', 'newest day first');
-assert.equal(rows[0].orders, 3, 'cancelled and reversed sales are excluded');
+assert.equal(rows[0].orders, 3, 'cancelled, reversed and refunded sales are excluded');
 assert.equal(rows[0].taxableBase, 2000);
 assert.equal(rows[0].taxCollected, 80);
 assert.equal(rows[0].untaxedOrders, 1, 'the 0% sale is counted as untaxed, not hidden');

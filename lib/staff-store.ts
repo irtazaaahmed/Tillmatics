@@ -220,7 +220,7 @@ function hydrate() {
     }
     // Every read goes through the versioned envelope: a value saved before
     // versioning existed arrives un-wrapped and is migrated rather than dropped.
-    const loadedStaff = readStored(window.localStorage.getItem(STAFF_KEY), staff);
+    const loadedStaff = readStored(window.localStorage.getItem(STAFF_KEY), staff, STAFF_KEY);
     // No seed staff is ever merged in: the stored roster is the whole roster.
     // (Fresh install = empty array = nobody can sign in yet.)
     const normalized = normalizeStaffPins(loadedStaff);
@@ -254,7 +254,7 @@ function hydrate() {
   // Live-sync across browser tabs.
   window.addEventListener('storage', (e) => {
     try {
-      if (e.key === STAFF_KEY && e.newValue) staff = normalizeStaffPins(readStored(e.newValue, staff)).list;
+      if (e.key === STAFF_KEY && e.newValue) staff = normalizeStaffPins(readStored(e.newValue, staff, STAFF_KEY)).list;
       else if (e.key === PERMS_KEY && e.newValue) permissions = readStored(e.newValue, permissions);
       else if (e.key === SHIFTS_KEY && e.newValue) shifts = readStored(e.newValue, shifts);
       else if (e.key === ATT_KEY && e.newValue) attendance = readStored(e.newValue, attendance);

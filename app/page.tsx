@@ -15,6 +15,7 @@ import { getStaffSnapshot, createFirstOwner, changeStaffPin } from '@/lib/staff-
 import { signIn, signOut } from '@/lib/session-store';
 import { clearTillDraft } from '@/types/unifiedOrderState';
 import { verifyPin } from '@/lib/pin-security';
+import { logActivity } from '@/lib/audit-store';
 
 type TerminalRole = 'cashier' | 'manager' | 'admin';
 
@@ -37,6 +38,36 @@ function findStaffFor(role: TerminalRole, pin: string): StaffMember | undefined 
   return getStaffSnapshot().find(
     (s) => s.role === wanted && s.status !== 'inactive' && verifyPin(pin, s.pin),
   );
+}
+
+/* Login lockout persisted across reload/restart (was useState-only, so a
+ * refresh reset the 3-strikes/30s lock). Residual: localStorage is editable
+ * by anyone with console access to the till — this stops casual reset-by-
+ * refresh, it is not a server lockout. */
+const LOCKOUT_KEY = 'pos:login-lockout';
+const LOCKOUT_MS = 30_000;
+const MAX_LOGIN_ATTEMPTS = 3;
+
+interface LoginLockout { attempts: number; lockedUntil: number }
+
+function readLockout(): LoginLockout {
+  if (typeof window === 'undefined') return { attempts: 0, lockedUntil: 0 };
+  try {
+    const raw = window.localStorage.getItem(LOCKOUT_KEY);
+    if (!raw) return { attempts: 0, lockedUntil: 0 };
+    const p = JSON.parse(raw) as Partial<LoginLockout>;
+    return { attempts: Number(p.attempts) || 0, lockedUntil: Number(p.lockedUntil) || 0 };
+  } catch {
+    return { attempts: 0, lockedUntil: 0 };
+  }
+}
+
+function writeLockout(v: LoginLockout) {
+  try { window.localStorage.setItem(LOCKOUT_KEY, JSON.stringify(v)); } catch { /* storage unavailable */ }
+}
+
+function clearLockout() {
+  try { window.localStorage.removeItem(LOCKOUT_KEY); } catch { /* storage unavailable */ }
 }
 
 export default function POSLogin() {
@@ -67,6 +98,22 @@ export default function POSLogin() {
   // reliable empty-roster check (no first-run flash on existing tills).
   useEffect(() => {
     setRosterEmpty(getStaffSnapshot().length === 0);
+    // Restore a persisted lockout: honour remaining lock time across
+    // reload/restart; an expired lock (or stale count) resets clean.
+    const saved = readLockout();
+    const now = Date.now();
+    if (saved.lockedUntil > now) {
+      setLoginAttempts(saved.attempts);
+      setIsLocked(true);
+      setLockoutTime(Math.ceil((saved.lockedUntil - now) / 1000));
+      setError('Too many failed attempts. Account locked.');
+      setErrorType('too_many_attempts');
+    } else if (saved.lockedUntil > 0) {
+      clearLockout();
+      setLoginAttempts(0);
+    } else if (saved.attempts > 0) {
+      setLoginAttempts(saved.attempts);
+    }
   }, []);
 
   // Network status monitoring
@@ -102,6 +149,7 @@ export default function POSLogin() {
         if (nextLockoutTime === 0) {
           setIsLocked(false);
           setLoginAttempts(0);
+          clearLockout();
           setError('');
           setErrorType(null);
         }
@@ -191,18 +239,23 @@ export default function POSLogin() {
       setError('');
       setErrorType(null);
       setLoginAttempts(0);
+      clearLockout();
       setPin('');
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'UNKNOWN_ERROR';
       if (errorMessage === 'INVALID_PIN') {
         const nextAttempts = loginAttempts + 1;
         setLoginAttempts(nextAttempts);
-        if (nextAttempts >= 3) {
+        if (nextAttempts >= MAX_LOGIN_ATTEMPTS) {
+          writeLockout({ attempts: nextAttempts, lockedUntil: Date.now() + LOCKOUT_MS });
+          logActivity('login_locked', `Login locked on the ${selectedRole} terminal after ${nextAttempts} failed PIN attempts`, { module: 'security', severity: 'critical' });
           setIsLocked(true);
           setLockoutTime(30);
           setError('Too many failed attempts. Account locked for 30s.');
           setErrorType('too_many_attempts');
         } else {
+          writeLockout({ attempts: nextAttempts, lockedUntil: 0 });
+          logActivity('login_failed', `Invalid PIN on the ${selectedRole} terminal (attempt ${nextAttempts})`, { module: 'security', severity: 'warning' });
           setError('You entered invalid credentials');
           setErrorType('invalid_pin');
         }
@@ -252,6 +305,7 @@ export default function POSLogin() {
     try {
       const created = createFirstOwner({ name: ownerName.trim(), pin: ownerPin });
       signIn(created);
+      clearLockout();
       setRosterEmpty(false);
       setOwnerName('');
       setOwnerPin('');
@@ -281,6 +335,8 @@ export default function POSLogin() {
     try {
       const updated = changeStaffPin(pinChangeStaff.id, newPin);
       signIn(updated);
+      clearLockout();
+      setLoginAttempts(0);
       setPinChangeStaff(null);
       setNewPin('');
       setNewPinConfirm('');

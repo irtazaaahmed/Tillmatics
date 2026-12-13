@@ -62,6 +62,14 @@ function applyInventoryActor(s: PosSession) {
   setCurrentActor({ user: s.name, role: inventoryRoleFor(s.role) });
 }
 
+/** No valid PIN-verified session: the staff identity + inventory actor must
+ *  not survive on the strength of `rms:staff-session` alone — this store is
+ *  the authority, so a dropped/absent session clears both. */
+function clearStaffIdentity() {
+  setCurrentUserId('');
+  clearCurrentActor();
+}
+
 let session: PosSession | null = null;
 
 const listeners = new Set<() => void>();
@@ -81,7 +89,7 @@ function hydrate() {
       const member = parsed?.staffId
         ? getStaffSnapshot().find((m) => m.id === parsed.staffId)
         : undefined;
-      if (member && member.status !== 'inactive') {
+      if (member && member.status !== 'inactive' && !member.pinChangeRequired) {
         session = {
           staffId: member.id,
           name: fullName(member),
@@ -92,13 +100,20 @@ function hydrate() {
         applyInventoryActor(session);
         setCurrentUserId(member.id);
       } else {
+        // Unknown/inactive staff, or a legacy default PIN still awaiting its
+        // forced change: a restored session must never bypass PIN-change.
         session = null;
-        window.localStorage.removeItem(SESSION_KEY);
+        persist();
+        clearStaffIdentity();
+        emit();
       }
+    } else {
+      clearStaffIdentity();
     }
   } catch {
     /* ignore corrupt session */
     session = null;
+    clearStaffIdentity();
   }
 }
 

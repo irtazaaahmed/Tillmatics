@@ -32,12 +32,14 @@ export default function ManagerPinDialog({
 }: ManagerPinDialogProps) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState(false);
+  const [attempts, setAttempts] = useState(0);
 
   // Reset entry each time the dialog is (re)opened.
   useEffect(() => {
     if (open) {
       setPin('');
       setError(false);
+      setAttempts(0);
     }
   }, [open]);
 
@@ -46,7 +48,11 @@ export default function ManagerPinDialog({
   const submit = (value: string) => {
     if (verifyApproverPin(value)) {
       onApprove();
+    } else if (attempts + 1 >= 3) {
+      // Max 3 tries: close and block the gated action.
+      onCancel();
     } else {
+      setAttempts(attempts + 1);
       setError(true);
       setPin('');
     }
@@ -129,7 +135,7 @@ export default function ManagerPinDialog({
             }`}
             role="alert"
           >
-            Incorrect PIN. Try again.
+            {attempts >= 2 ? 'Incorrect PIN. Last attempt.' : 'Incorrect PIN. Try again.'}
           </p>
 
           {/* Keypad */}

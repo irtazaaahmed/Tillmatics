@@ -251,8 +251,10 @@ export default function OfflineSyncScreen() {
     if (!entries || recencyCheckedRef.current) return;
     recencyCheckedRef.current = true;
     const reading = readBackupRecency(entries, Date.now());
-    const lastAt = reading.lastVerifiedAt;
-    if (!reading.verdictKnown || lastAt === null || reading.status === 'protected') return;
+    // ponytail: never-backed-up (lastAt 0) counts as overdue too — skipping it
+    // meant a till could run for weeks with no recovery point and no warning.
+    const lastAt = reading.lastVerifiedAt ?? 0;
+    if (reading.status === 'protected' && lastAt > 0) return;
     void (async () => {
       let snapshotSaved = false;
       try {
@@ -358,7 +360,13 @@ export default function OfflineSyncScreen() {
       {staleBackup && (
         <div role="alert" className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <p>
-            <strong>Backup is overdue.</strong> Last verified backup: {fmtTs(staleBackup.lastAt)} ({staleBackup.lostMinutes} min of work behind it).{' '}
+            <strong>Backup is overdue.</strong>{' '}
+            {staleBackup.lastAt > 0 ? (
+              <>Last verified backup: {fmtTs(staleBackup.lastAt)} ({staleBackup.lostMinutes} min of work behind it). </>
+            ) : (
+              <>No verified backup exists on this device yet. </>
+            )}
+            {' '}
             {staleBackup.snapshotSaved
               ? 'An internal browser snapshot was saved automatically just now — download a full backup or save one to a folder as well.'
               : 'The automatic internal snapshot failed — please save a backup now.'}{' '}
