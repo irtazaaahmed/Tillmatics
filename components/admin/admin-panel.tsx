@@ -1479,7 +1479,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <WaiterConsole />
           ) : activeTab === 'rider-console' ? (
             <RiderConsole />
-          ) : activeTab.startsWith('rpt-') ? (
+          ) : /^(rpt|rptg|rptgrp)-/.test(activeTab) ? (
             <ReportsScreen reportId={activeTab} />
           ) : activeItem ? (
             <TabSlot label={activeItem.label} />
