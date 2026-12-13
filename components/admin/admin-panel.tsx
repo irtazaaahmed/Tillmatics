@@ -397,7 +397,7 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'waitlist', label: 'Waitlist', icon: ClipboardList },
       { id: 'floor-plan', label: 'Floor Plan', icon: LayoutGrid },
       { id: 'catering', label: 'Catering', icon: ChefHat },
-      { id: 'rptgrp-foh', label: 'Front of House Report', icon: FileBarChart },
+      { id: 'rptgrp-foh', label: 'FOH Report', icon: FileBarChart },
     ],
   },
   {
@@ -433,7 +433,7 @@ const NAV_ITEMS: AdminNavItem[] = [
   },
   {
     id: 'compliance',
-    label: 'Compliance & Quality',
+    label: 'Compliance',
     icon: ShieldCheck,
     children: [
       { id: 'haccp', label: 'HACCP', icon: Thermometer },
