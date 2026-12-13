@@ -12,9 +12,9 @@ export interface AdminNavItem {
   id: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  /** Numeric badge shown as a red pill (same language as the notification bell). */
+  /** Unread/alert count — shown as a small red dot (count kept for aria). */
   badge?: number;
-  /** Small red dot indicator (e.g. low-stock / unread). Ignored if `badge` set. */
+  /** Small red dot indicator (e.g. low-stock / unread). */
   dot?: boolean;
   /** Child items — presence turns this entry into an expandable group. */
   children?: AdminNavItem[];
@@ -66,21 +66,11 @@ function groupContainsActive(group: AdminNavItem, activeId: string): boolean {
 }
 
 function BadgeIndicator({ item, className = '' }: { item: AdminNavItem; className?: string }) {
-  if (item.badge && item.badge > 0) {
+  if ((item.badge && item.badge > 0) || item.dot) {
     return (
       <span
-        className={`flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-bold leading-none text-white ${className}`}
-        aria-label={`${item.badge} notifications`}
-      >
-        {item.badge > 99 ? '99+' : item.badge}
-      </span>
-    );
-  }
-  if (item.dot) {
-    return (
-      <span
-        className={`h-2 w-2 rounded-full bg-red-500 ${className}`}
-        aria-label="Has updates"
+        className={`h-2 w-2 shrink-0 rounded-full bg-red-500 ${className}`}
+        aria-label={item.badge ? `${item.badge} notifications` : 'Has updates'}
       />
     );
   }
@@ -298,7 +288,7 @@ export default function AdminSidebar({
           <div
             ref={flyoutRef}
             style={{ top: flyoutPos.top, left: flyoutPos.left, maxHeight: flyoutPos.maxHeight }}
-            className={`scrollbar-hide fixed z-50 ${group.id === 'reports' ? 'w-80 max-w-[calc(100vw-6rem)]' : 'w-64'} overflow-y-auto rounded-xl border border-white/10 bg-black py-2 shadow-xl`}
+            className={`scrollbar-hide fixed z-50 ${group.id === 'reports' ? 'w-80 max-w-[calc(100vw-6rem)]' : 'w-60'} overflow-y-auto rounded-xl border border-white/10 bg-black py-2 shadow-xl`}
             onMouseEnter={() => openFlyout(group.id)}
             onMouseLeave={closeFlyoutDelayed}
           >
