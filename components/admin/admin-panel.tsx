@@ -295,10 +295,9 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'live-orders', label: 'Live', icon: ScrollText },
       { id: 'held-orders', label: 'Held', icon: PauseCircle },
       { id: 'order-history', label: 'History', icon: History },
-      { id: 'waiter-console', label: 'Waiter', icon: UtensilsCrossed },
-      { id: 'rider-console', label: 'Rider', icon: Truck },
+      { id: 'whatsapp-orders', label: 'WhatsApp Orders', icon: MessageCircle },
+      { id: 'refunds', label: 'Refunds', icon: Undo2 },
       { id: 'reprint-log', label: 'Reprints', icon: History },
-      { id: 'rptgrp-orders', label: 'Orders Report', icon: FileBarChart },
     ],
   },
   {
@@ -310,7 +309,7 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'products', label: 'Products', icon: ShoppingBag },
       { id: 'recipes', label: 'Recipes', icon: ChefHat },
       { id: 'combos', label: 'Combos', icon: Gift },
-      { id: 'menu-engineering', label: 'Menu', icon: Gauge },
+      { id: 'menu-engineering', label: 'Menu Insights', icon: Gauge },
       { id: 'allergens', label: 'Allergens', icon: AlertTriangle },
     ],
   },
@@ -332,7 +331,6 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'par-levels', label: 'Par Levels', icon: ClipboardList },
       { id: 'suppliers', label: 'Suppliers', icon: Truck },
       { id: 'wastage', label: 'Wastage', icon: Trash2 },
-      { id: 'rptgrp-inventory', label: 'Inventory Report', icon: FileBarChart },
     ],
   },
   {
@@ -350,7 +348,7 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'register-cashup', label: 'Cash-up', icon: Calculator },
       { id: 'petty-cash', label: 'Petty Cash', icon: Wallet },
       { id: 'bank-settlement', label: 'Settlement', icon: Landmark },
-      { id: 'rptgrp-finance', label: 'Finance Report', icon: FileBarChart },
+      { id: 'reconciliation', label: 'Reconciliation', icon: Scale },
     ],
   },
   {
@@ -366,7 +364,6 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'balance-sheet', label: 'Balance', icon: Scale },
       { id: 'fixed-assets', label: 'Assets', icon: Building2 },
       { id: 'cost-centres', label: 'Cost Centres', icon: LayoutGrid },
-      { id: 'rptgrp-accounting', label: 'Accounting Report', icon: FileBarChart },
     ],
   },
   {
@@ -381,7 +378,6 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'gift-cards', label: 'Gift Cards', icon: Gift },
       { id: 'coupons', label: 'Coupons', icon: Ticket },
       { id: 'feedback', label: 'Feedback', icon: Contact },
-      { id: 'rptgrp-crm', label: 'CRM Report', icon: FileBarChart },
     ],
   },
   {
@@ -390,11 +386,10 @@ const NAV_ITEMS: AdminNavItem[] = [
     icon: Megaphone,
     children: [
       { id: 'campaigns', label: 'Campaigns', icon: Megaphone },
-      { id: 'offers', label: 'Deals', icon: Gift },
+      { id: 'discounts', label: 'Discounts', icon: Percent },
+      { id: 'offers', label: 'Deal Performance', icon: Gift },
       { id: 'channels', label: 'Channels', icon: ShoppingCart },
       { id: 'commissions', label: 'Commissions', icon: Percent },
-      { id: 'whatsapp-orders', label: 'WhatsApp Orders', icon: MessageCircle },
-      { id: 'rptgrp-marketing', label: 'Marketing Report', icon: FileBarChart },
     ],
   },
   {
@@ -405,11 +400,10 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'tables', label: 'Tables', icon: Table2 },
       { id: 'reservations', label: 'Bookings', icon: ReservationIcon },
       { id: 'kds-settings', label: 'Kitchen', icon: MonitorSmartphone },
-      { id: 'delivery', label: 'Delivery', icon: Truck },
+      { id: 'waiter-console', label: 'Waiter Console', icon: UtensilsCrossed },
       { id: 'waitlist', label: 'Waitlist', icon: ClipboardList },
       { id: 'floor-plan', label: 'Floor Plan', icon: LayoutGrid },
       { id: 'catering', label: 'Catering', icon: ChefHat },
-      { id: 'rptgrp-foh', label: 'FOH Report', icon: FileBarChart },
     ],
   },
   {
@@ -417,12 +411,13 @@ const NAV_ITEMS: AdminNavItem[] = [
     label: 'Fleet',
     icon: Truck,
     children: [
+      { id: 'delivery', label: 'Dispatch', icon: Truck },
       { id: 'riders', label: 'Riders', icon: Users },
+      { id: 'rider-console', label: 'Rider Console', icon: Truck },
       { id: 'live-map', label: 'Live Map', icon: MapPin },
       { id: 'zone-map', label: 'Zone Map', icon: Layers3 },
       { id: 'rider-payouts', label: 'Payouts', icon: Banknote },
       { id: 'zones-fees', label: 'Zones', icon: DollarSign },
-      { id: 'rptgrp-fleet', label: 'Fleet Report', icon: FileBarChart },
     ],
   },
   {
@@ -440,7 +435,6 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'expense-claims', label: 'Claims', icon: FileBarChart },
       { id: 'reviews', label: 'Reviews', icon: Star },
       { id: 'certifications', label: 'Training', icon: BadgeCheck },
-      { id: 'rptgrp-staff', label: 'Staff Report', icon: FileBarChart },
     ],
   },
   {
@@ -454,7 +448,6 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'tax-authorities', label: 'Tax Authorities', icon: Landmark },
       { id: 'equipment', label: 'Equipment', icon: Wrench },
       { id: 'documents', label: 'Licences', icon: Files },
-      { id: 'rptgrp-compliance', label: 'COM Report', icon: FileBarChart },
     ],
   },
   {
@@ -468,7 +461,6 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'outlets', label: 'Outlets', icon: Building2 },
       { id: 'offline-sync', label: 'Backend', icon: RefreshCw },
       { id: 'api', label: 'API', icon: Plug },
-      { id: 'rptgrp-admin', label: 'Admin Report', icon: FileBarChart },
     ],
   },
 ];
