@@ -7,11 +7,14 @@
 // say so, instead of pretending a filter did something.
 
 import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { ChevronDown, Download, Search } from 'lucide-react';
+import { REPORT_NAVIGATION } from '@/lib/report-navigation';
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { AXIS_TICK, ChartTooltip, TOOLTIP_CURSOR } from '@/components/reports/chart-ui';
 import { Panel, ReportControls, StatCard, type PeriodOption } from '@/components/reports/report-ui';
-import { useAccounting } from '@/lib/accounting-store';
+import { balanceSheet, useAccounting } from '@/lib/accounting-store';
+import { downloadCsv } from '@/lib/csv-export';
+import { usePosDeals } from '@/lib/pos-deals';
 import { useActivity } from '@/lib/audit-store';
 import { useCampaigns } from '@/lib/campaigns-store';
 import { useCatering } from '@/lib/catering-store';
@@ -97,7 +100,7 @@ const META: Record<string, { title: string; blurb: string; snapshot?: boolean }>
   'rpt-wastage': { title: 'Wastage, Expiry & Recalls', blurb: 'What was thrown away and why, plus stock expiring in the next 30 days.' },
   'rpt-purchases': { title: 'Purchases & Supplier Spend', blurb: 'Purchase orders by supplier, what was paid, and what is still owed.' },
   'rpt-pnl': { title: 'Profit & Loss Statement', blurb: 'Revenue and expenses from the ledger for the period, account by account.' },
-  'rpt-balance': { title: 'Balance Sheet', blurb: 'What the business owns and owes right now, from the full ledger.', snapshot: true },
+  'rpt-balance': { title: 'Balance Sheet', blurb: 'Assets, liabilities and posted trading results as of the last day in the selected period.' },
   'rpt-ledger': { title: 'Trial Balance & General Ledger', blurb: 'Every account’s debits and credits in the period — debits must equal credits.' },
   'rpt-settlement': { title: 'Bank Settlement & Reconciliation', blurb: 'Card/online volume the till expects in the bank vs settlements actually credited.' },
   'rpt-ageing': { title: 'Receivables & Payables Ageing', blurb: 'Who owes us and who we owe, bucketed by how long since last activity.' },
@@ -120,7 +123,12 @@ const META: Record<string, { title: string; blurb: string; snapshot?: boolean }>
 // One sidebar sub-tab per main tab ("Staff Report", "CRM Report", …); inside
 // the page, that area's reports show as tabs at the top. Individual rpt-*
 // ids still resolve to their group, so deep links keep working.
+const REPORT_CATEGORIES: { id: string; label: string; reports: string[] }[] = REPORT_NAVIGATION.map((category) => ({
+  ...category, reports: category.reports.map((report) => report.id),
+}));
+
 const GROUPS: { id: string; label: string; reports: string[] }[] = [
+  ...REPORT_CATEGORIES,
   { id: 'rptgrp-orders', label: 'Orders Report', reports: ['rpt-sales', 'rpt-items', 'rpt-channels', 'rpt-leakage', 'rpt-payments'] },
   { id: 'rptgrp-inventory', label: 'Inventory Report', reports: ['rpt-foodcost', 'rpt-stock', 'rpt-wastage', 'rpt-purchases'] },
   { id: 'rptgrp-finance', label: 'Finance Report', reports: ['rpt-settlement', 'rpt-ageing', 'rpt-tax', 'rpt-petty'] },
@@ -132,20 +140,17 @@ const GROUPS: { id: string; label: string; reports: string[] }[] = [
   { id: 'rptgrp-fleet', label: 'Fleet Report', reports: ['rpt-delivery'] },
   { id: 'rptgrp-compliance', label: 'COM Report', reports: ['rpt-compliance'] },
   { id: 'rptgrp-admin', label: 'Admin Report', reports: ['rpt-audit'] },
-  // Reports main tab flyout: only these group tabs show in the sidebar;
-  // the group's reports appear as pills on the page.
-  { id: 'rptg-sales', label: 'Sale Report', reports: ['rpt-sales', 'rpt-items', 'rpt-channels', 'rpt-leakage', 'rpt-payments'] },
-  { id: 'rptg-inventory', label: 'Inventory Report', reports: ['rpt-foodcost', 'rpt-stock', 'rpt-wastage', 'rpt-purchases'] },
-  { id: 'rptg-finance', label: 'Finance Report', reports: ['rpt-pnl', 'rpt-balance', 'rpt-ledger', 'rpt-settlement', 'rpt-ageing', 'rpt-tax', 'rpt-petty'] },
-  { id: 'rptg-staff', label: 'Staff Report', reports: ['rpt-attendance'] },
+  // Report dropdowns partition all 27 reports; legacy group ids above keep
+  // existing sidebar links working.
   { id: 'rptg-payroll', label: 'Payroll Report', reports: ['rpt-payroll', 'rpt-labour'] },
-  { id: 'rptg-customers', label: 'Customer Report', reports: ['rpt-customers', 'rpt-loyalty', 'rpt-feedback'] },
   { id: 'rptg-marketing', label: 'Marketing Report', reports: ['rpt-campaigns'] },
   { id: 'rptg-delivery', label: 'Delivery Report', reports: ['rpt-delivery'] },
   { id: 'rptg-foh', label: 'FOH Report', reports: ['rpt-reservations'] },
   { id: 'rptg-compliance', label: 'COM Report', reports: ['rpt-compliance'] },
   { id: 'rptg-admin', label: 'Admin Report', reports: ['rpt-audit'] },
 ];
+
+
 
 const initialFor = (id: string) => {
   const g = GROUPS.find((x) => x.id === id);
@@ -157,12 +162,16 @@ const initialFor = (id: string) => {
 export default function ReportsScreen({ reportId }: { reportId: string }) {
   const [periodId, setPeriodId] = useState('30d');
   const [query, setQuery] = useState('');
+  const [tablePage, setTablePage] = useState(0);
   const [selected, setSelected] = useState(() => initialFor(reportId));
+  const [openReportGroup, setOpenReportGroup] = useState<string | null>(null);
   const [prevReportId, setPrevReportId] = useState(reportId);
   if (prevReportId !== reportId) {
     setPrevReportId(reportId);
     setQuery('');
+    setTablePage(0);
     setSelected(initialFor(reportId));
+    setOpenReportGroup(null);
   }
   const group = GROUPS.find((g) => g.id === reportId) ?? GROUPS.find((g) => g.reports.includes(reportId));
   const effectiveId = group ? selected : reportId;
@@ -216,6 +225,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
   const coupons = useCoupons().coupons;
   const giftCards = useGiftCards();
   const commissionRules = useCommissionRules().rules;
+  const deals = usePosDeals();
   const cateringOrders = useCatering().orders;
   const reservations = useReservations();
   const waitlist = useWaitlist().parties;
@@ -268,7 +278,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
       };
     },
     'rpt-items': () => {
-      const dishes = topDishes(win, daySet, 100);
+      const dishes = topDishes(win, daySet, Infinity);
       const cats = categorySales(win, daySet);
       return {
         stats: [
@@ -328,7 +338,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
           { key: 'Given back', label: 'Given back', format: 'money', align: 'right' },
           { key: 'By', label: 'Refunded/reversed by' },
         ],
-        rows: affected.slice(0, 100).map((o) => ({
+        rows: affected.map((o) => ({
           Order: o.orderNumber,
           Type: o.orderType,
           Discount: discountOf(o),
@@ -381,7 +391,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
 
     /* ----------------------------- Inventory ------------------------------ */
     'rpt-foodcost': () => {
-      const dishes = topDishes(win, daySet, 200);
+      const dishes = topDishes(win, daySet, Infinity);
       const unitsByName = new Map(dishes.map((d) => [normLineName(d.name), d.units]));
       const rows: Row[] = recipes
         .filter((r) => r.active)
@@ -444,7 +454,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         ],
         rows: [...items]
           .sort((a, b) => (b.totalValue || 0) - (a.totalValue || 0))
-          .slice(0, 100)
+
           .map((i) => ({ Item: i.name, Category: String(i.category), 'On hand': i.currentStock, 'Unit cost': i.unitCost, Value: i.totalValue || 0, Status: i.status })),
         note: stockCounts.length ? `Latest physical count: ${stockCounts[stockCounts.length - 1].createdAt?.slice(0, 10)} — variances flow through stock movements.` : undefined,
       };
@@ -454,7 +464,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
       const expiring = batches.filter((b) => {
         if (!(b.qtyRemaining > 0) || !b.expiryDate) return false;
         const d = (parseDay(b.expiryDate) - todayMs) / DAY;
-        return d <= 30;
+        return d >= 0 && d <= 30;
       });
       return {
         stats: [
@@ -473,7 +483,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         ],
         rows: [...logs]
           .sort((a, b) => b.date.localeCompare(a.date))
-          .slice(0, 100)
+
           .map((w) => ({ Date: w.date, Item: w.itemName, Qty: `${w.qtyWasted} ${w.unit}`, Cost: w.costImpact || 0, Reason: String(w.reason), By: w.reportedBy })),
       };
     },
@@ -497,7 +507,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         ],
         rows: [...pos]
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-          .slice(0, 100)
+
           .map((p) => ({ PO: p.poNumber, Supplier: supplierName(p.supplierId), Status: String(p.status), Items: p.items.length, Total: p.totalCost || 0, Created: p.createdAt })),
       };
     },
@@ -538,7 +548,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
           { key: 'Credit', label: 'Credit', format: 'money', align: 'right' },
         ],
         rows: acc.accounts
-          .filter((a) => !a.isHeader && byAccount.has(a.code))
+          .filter((a) => !a.isHeader && (a.type === 'revenue' || a.type === 'expense') && byAccount.has(a.code))
           .map((a) => {
             const v = byAccount.get(a.code) ?? { debit: 0, credit: 0 };
             return { Code: a.code, Account: a.name, Type: a.type, Debit: v.debit / 100, Credit: v.credit / 100 };
@@ -547,23 +557,14 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
       };
     },
     'rpt-balance': () => {
-      const bal = new Map<string, number>();
-      for (const e of accounting.entries) for (const l of e.lines) bal.set(l.accountId, (bal.get(l.accountId) ?? 0) + (l.debit || 0) - (l.credit || 0));
-      const net = (a: (typeof accounting.accounts)[number]) => {
-        const d = bal.get(a.code) ?? 0;
-        return (a.type === 'asset' ? d : -d) / 100;
-      };
-      const assets = sum(accounting.accounts.filter((a) => a.type === 'asset' && !a.isHeader), net);
-      const liab = sum(accounting.accounts.filter((a) => a.type === 'liability' && !a.isHeader), net);
-      const rev = sum(accounting.accounts.filter((a) => a.type === 'revenue' && !a.isHeader), (a) => -net(a));
-      const exp = sum(accounting.accounts.filter((a) => a.type === 'expense' && !a.isHeader), net);
-      const profit = rev - exp;
+      const sheet = balanceSheet(accounting.entries, daySet);
+      const equity = (sheet.retainedForward + sheet.currentResult) / 100;
       return {
         stats: [
-          { label: 'Total assets', value: money(assets) },
-          { label: 'Total liabilities', value: money(liab) },
-          { label: 'Profit to date', value: money(profit) },
-          { label: 'Check (A − L − P)', value: money(assets - liab - profit), hint: '0 means the books balance' },
+          { label: 'Total assets', value: money(sheet.assets / 100) },
+          { label: 'Total liabilities', value: money(sheet.liabilities / 100) },
+          { label: 'Posted trading result', value: money(equity) },
+          { label: 'Balance check', value: money(sheet.difference / 100), hint: 'Assets less liabilities and posted result' },
         ],
         columns: [
           { key: 'Code', label: 'Code' },
@@ -571,9 +572,11 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
           { key: 'Type', label: 'Type' },
           { key: 'Balance', label: 'Balance', format: 'money', align: 'right' },
         ],
-        rows: accounting.accounts
-          .filter((a) => !a.isHeader && (a.type === 'asset' || a.type === 'liability'))
-          .map((a) => ({ Code: a.code, Account: a.name, Type: a.type, Balance: net(a) })),
+        rows: [...sheet.assetRows, ...sheet.liabilityRows].map((row) => ({
+          Code: row.account.code, Account: row.account.name, Type: row.account.type,
+          Balance: (row.account.type === 'asset' ? row.debit - row.credit : row.credit - row.debit) / 100,
+        })),
+        note: 'As of ' + (sheet.cutoff ?? '-') + '. Equity reflects cumulative posted trading results; the ledger has no separate capital accounts.',
       };
     },
     'rpt-ledger': () => {
@@ -675,14 +678,15 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
           { key: 'Age', label: 'Age bucket' },
           { key: 'Last activity', label: 'Last activity' },
         ],
-        rows: [...rec, ...pay].sort((a, b) => Number(b.Balance) - Number(a.Balance)).slice(0, 100),
+        rows: [...rec, ...pay].sort((a, b) => Number(b.Balance) - Number(a.Balance)),
         note: 'Age is measured from the last credit/order activity on the account.',
       };
     },
     'rpt-tax': () => {
       const trows = taxRowsByDay(win as unknown as TaxableOrder[], (o) => businessDateOf((o as unknown as PosOrder).createdAt));
       const totals = taxTotalsOf(trows);
-      const count = (st: string) => einvoice.filter((r) => r.status === st).length;
+      const orderIds = new Set(win.map((order) => order.id ?? `${order.orderNumber}-${order.createdAt}`));
+      const count = (st: string) => einvoice.filter((r) => orderIds.has(r.posOrderId) && r.status === st).length;
       return {
         stats: [
           { label: 'Tax collected', value: money(totals.taxCollected) },
@@ -724,7 +728,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         ],
         rows: [...moves]
           .sort((a, b) => b.date.localeCompare(a.date))
-          .slice(0, 100)
+
           .map((p) => ({ Date: p.date, Kind: p.kind, Description: p.description, Category: p.category || '—', By: p.by, Amount: p.kind === 'Payout' ? -(p.amount || 0) : p.amount || 0 })),
       };
     },
@@ -841,7 +845,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         ],
         rows: [...customers]
           .sort((a, b) => (b.totalSpent || 0) - (a.totalSpent || 0))
-          .slice(0, 100)
+
           .map((c) => ({ Customer: c.name, Segment: String(c.segment), Orders: c.totalOrders || 0, Spent: c.totalSpent || 0, 'Avg ticket': c.averageOrderValue || 0, 'Credit bal': c.creditBalance || 0, 'Last visit': c.lastVisitDate || c.lastOrderDate || '—' })),
       };
     },
@@ -867,13 +871,13 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         ],
         rows: [...giftCards]
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-          .slice(0, 100)
+
           .map((g) => ({ Code: g.code, Customer: g.customerName || '—', Amount: g.amount || 0, Status: g.status, Created: g.createdAt?.slice(0, 10) || '—' })),
       };
     },
     'rpt-campaigns': () => {
       const segName = (id: number) => segments.find((s) => s.id === id)?.name ?? '—';
-      const rowsComm = commissionRows(commissionRules, { orders: win, shifts: registerShifts, deals: [] });
+      const rowsComm = commissionRows(commissionRules, { orders: win, shifts: registerShifts, deals });
       const payable = sum(rowsComm, (r) => (r.payoutPaisa || 0) / 100);
       return {
         stats: [
@@ -916,7 +920,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         ],
         rows: [...fb]
           .sort((a, b) => b.date.localeCompare(a.date))
-          .slice(0, 100)
+
           .map((f) => ({ Date: f.date, Customer: f.customerName, Category: String(f.category), Rating: f.rating || 0, Sentiment: String(f.sentiment), Responded: f.response ? 'Yes' : 'No' })),
       };
     },
@@ -924,8 +928,9 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
     /* ---------------------- Delivery / FOH / Control ----------------------- */
     'rpt-delivery': () => {
       const ov = deliveryOverview(win, daySet);
-      const due = sum(riderPayouts.filter((p) => p.status !== 'paid'), (p) => (p.paisa || 0) / 100);
-      const paid = sum(riderPayouts.filter((p) => p.status === 'paid'), (p) => (p.paisa || 0) / 100);
+      const payouts = riderPayouts.filter((p) => daySet.has(businessDateOf(p.recordedAt)));
+      const due = sum(payouts.filter((p) => p.status !== 'paid'), (p) => (p.paisa || 0) / 100);
+      const paid = sum(payouts.filter((p) => p.status === 'paid'), (p) => (p.paisa || 0) / 100);
       return {
         stats: [
           { label: 'Completed deliveries', value: num(ov.completed), hint: `${num(ov.tickets)} tickets in period` },
@@ -940,9 +945,9 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
           { key: 'Status', label: 'Status' },
           { key: 'Recorded', label: 'Recorded' },
         ],
-        rows: [...riderPayouts]
+        rows: [...payouts]
           .sort((a, b) => b.recordedAt - a.recordedAt)
-          .slice(0, 100)
+
           .map((p) => ({ Rider: p.riderName, Drops: p.count || 0, Amount: (p.paisa || 0) / 100, Status: p.status, Recorded: new Date(p.recordedAt).toISOString().slice(0, 10) })),
       };
     },
@@ -950,7 +955,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
       const res = reservations.filter((r) => daySet.has(r.date));
       const seated = res.filter((r) => r.status === 'Seated' || r.status === 'Completed').length;
       const cancelled = res.filter((r) => r.status === 'Cancelled').length;
-      const seatedParties = waitlist.filter((w) => w.status === 'seated' && w.seatedAt);
+      const seatedParties = waitlist.filter((w) => w.status === 'seated' && w.seatedAt && daySet.has(businessDateOf(w.seatedAt)));
       const avgWait = seatedParties.length
         ? sum(seatedParties, (w) => ((w.seatedAt || 0) - w.queuedAt) / 60000) / seatedParties.length
         : 0;
@@ -970,7 +975,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         ],
         rows: [...res]
           .sort((a, b) => `${b.date}T${b.startTime}`.localeCompare(`${a.date}T${a.startTime}`))
-          .slice(0, 100)
+
           .map((r) => ({ Date: r.date, Guest: r.guestName, Party: r.partySize || 0, Table: r.tableNumber || '—', Status: r.status })),
       };
     },
@@ -998,7 +1003,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         if (dd <= 30) rows.push({ Type: 'Equipment service', Item: a.name, Detail: `Due ${new Date(due).toISOString().slice(0, 10)} (${dd < 0 ? 'overdue' : `${dd}d`})`, Holder: a.location || a.status });
       }
       const pointName = (id: string) => haccp.points.find((p) => p.id === id)?.name ?? id;
-      const openDev = haccp.readings.filter((r) => r.deviation && !r.correctiveAction && daySet.has(new Date(r.loggedAt).toISOString().slice(0, 10)));
+      const openDev = haccp.readings.filter((r) => r.deviation && !r.correctiveAction);
       for (const r of openDev) {
         rows.push({
           Type: 'HACCP deviation',
@@ -1012,7 +1017,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
       return {
         stats: [
           { label: 'Items needing attention', value: num(rows.length) },
-          { label: 'Open HACCP deviations', value: num(openDev.length), hint: 'In selected period' },
+          { label: 'Open HACCP deviations', value: num(openDev.length), hint: 'All unresolved readings' },
           { label: 'Open recalls', value: num(openRecalls.length) },
           { label: 'Licences expiring ≤30d', value: num(rows.filter((r) => r.Type === 'Licence').length) },
         ],
@@ -1022,11 +1027,11 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
           { key: 'Detail', label: 'Detail' },
           { key: 'Holder', label: 'Holder / status' },
         ],
-        rows: rows.slice(0, 150),
+        rows: rows,
       };
     },
     'rpt-audit': () => {
-      const dayOf = (ts: number) => new Date(ts).toISOString().slice(0, 10);
+      const dayOf = businessDateOf;
       const acts = activity.filter((a) => daySet.has(dayOf(a.ts)));
       const reps = reprints.filter((r) => daySet.has(dayOf(r.ts)));
       return {
@@ -1045,7 +1050,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         ],
         rows: [...acts]
           .sort((a, b) => b.ts - a.ts)
-          .slice(0, 100)
+
           .map((a) => ({
             When: new Date(a.ts).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }),
             Actor: staffName(a.actorId),
@@ -1066,6 +1071,9 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
   // with the second as the red line — the Revenue screen's grammar.
   const q = query.trim().toLowerCase();
   const filteredRows = q ? result.rows.filter((r) => Object.values(r).join(' ').toLowerCase().includes(q)) : result.rows;
+  const pageCount = Math.max(1, Math.ceil(filteredRows.length / 50));
+  const currentPage = Math.min(tablePage, pageCount - 1);
+  const visibleRows = filteredRows.slice(currentPage * 50, (currentPage + 1) * 50);
   const chartLabelCol = result.columns.find((c) => !c.format) ?? result.columns[0];
   const chartDaily = chartLabelCol?.key === 'Day' || chartLabelCol?.key === 'Date';
   const moneyCols = result.columns.filter((c) => c.format === 'money');
@@ -1103,24 +1111,72 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
 
   return (
     <div className="flex flex-col gap-4">
-      {group && group.reports.length > 1 ? (
-        <div className="flex flex-col gap-2">
-          <p className="text-xs font-bold uppercase tracking-wider text-gray-400">{group.label}</p>
-          <div className="flex flex-wrap gap-1.5">
-          {group.reports.map((rid) => (
-            <button
-              key={rid}
-              type="button"
-              onClick={() => setSelected(rid)}
-              className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${rid === effectiveId ? 'bg-black text-white shadow-sm' : 'border border-gray-300 bg-white text-black hover:bg-black/5'}`}
-            >
-              {META[rid]?.title ?? rid}
-            </button>
-          ))}
-          </div>
-        </div>
+      {group ? (
+        <nav aria-label="Report categories" className="relative z-20 flex flex-wrap gap-1.5">
+          {REPORT_CATEGORIES.map((category) => {
+            const open = openReportGroup === category.id;
+            const active = category.reports.includes(effectiveId);
+            return (
+              <div
+                key={category.id}
+                className="relative"
+                onMouseEnter={() => setOpenReportGroup(category.id)}
+                onMouseLeave={() => setOpenReportGroup(null)}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) setOpenReportGroup(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    setOpenReportGroup(null);
+                    event.currentTarget.querySelector('button')?.focus();
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  aria-controls={`report-dropdown-${category.id}`}
+                  onClick={() => setOpenReportGroup(open ? null : category.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'ArrowDown') {
+                      event.preventDefault();
+                      setOpenReportGroup(category.id);
+                    }
+                  }}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${active ? 'bg-black text-white shadow-sm' : 'border border-gray-300 bg-white text-black hover:bg-black/5'}`}
+                >
+                  {category.label}
+                  <ChevronDown className={`h-3.5 w-3.5 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
+                </button>
+                {open && (
+                  <div id={`report-dropdown-${category.id}`} className="absolute left-0 top-full z-30 w-72 max-w-[calc(100vw-2rem)] pt-1.5">
+                    <div className="max-h-80 overflow-y-auto rounded-lg border border-gray-300 bg-white p-1.5 shadow-lg">
+                      {category.reports.map((rid) => (
+                        <button
+                          key={rid}
+                          type="button"
+                          aria-current={rid === effectiveId ? 'page' : undefined}
+                          onClick={() => {
+                            setSelected(rid);
+                            setQuery('');
+                            setTablePage(0);
+                            setOpenReportGroup(null);
+                          }}
+                          className={`block w-full rounded-md px-3 py-2 text-left text-xs font-semibold transition-colors ${rid === effectiveId ? 'bg-black text-white' : 'text-black hover:bg-black/5 focus-visible:bg-black/5'}`}
+                        >
+                          {META[rid]?.title ?? rid}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </nav>
       ) : null}
-      <ReportControls description={meta.blurb} period={periodId} onPeriodChange={setPeriodId} periods={periods} />
+      <ReportControls description={meta.blurb} period={periodId} onPeriodChange={(id) => { setPeriodId(id); setTablePage(0); }} periods={periods} />
+      <p className="text-xs text-gray-500">Current till{meta.snapshot ? ' · Current snapshot; period does not apply to balances and open items.' : ''}</p>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {result.stats.map((s) => (
           <StatCard key={s.label} label={s.label} value={s.value} delta="" positive hint={s.hint} compact />
@@ -1154,9 +1210,14 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
         title={meta.title}
         subtitle={meta.snapshot ? 'Current snapshot — the period filter does not apply.' : result.note}
         action={
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => downloadCsv(`${effectiveId}-${periodId}`, result.columns.map((column) => column.label), filteredRows.map((row) => result.columns.map((column) => row[column.key] ?? '')))} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-semibold text-gray-900 hover:bg-gray-50">
+              <Download className="h-3.5 w-3.5" /> Export CSV
+            </button>
           <div className="relative w-56">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search…" className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors placeholder:text-gray-400 focus:border-gray-400" />
+            <input type="text" value={query} aria-label="Search report records" onChange={(e) => { setQuery(e.target.value); setTablePage(0); }} placeholder="Search…" className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors placeholder:text-gray-400 focus:border-gray-400" />
+          </div>
           </div>
         }
       >
@@ -1177,17 +1238,31 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((r, i) => (
+                {visibleRows.map((r, i) => (
                   <tr key={i} className="border-b border-gray-100 last:border-0">
                     {result.columns.map((c) => (
                       <td key={c.key} className={`px-3 py-2 tabular-nums text-gray-800 ${c.align === 'right' ? 'text-right' : ''}`}>
-                        {fmtCell(r[c.key] ?? '—', c)}
+                        {c.key === 'Code' && ['rpt-ledger', 'rpt-pnl', 'rpt-balance'].includes(effectiveId) ? (
+                          <button type="button" className="font-semibold underline underline-offset-2" onClick={() => window.dispatchEvent(new CustomEvent('pos:acc-open-ledger', { detail: { accountCode: String(r.Code) } }))}>
+                            {fmtCell(r[c.key] ?? '-', c)}
+                          </button>
+                        ) : fmtCell(r[c.key] ?? '-', c)}
                       </td>
                     ))}
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {filteredRows.length > 0 && (
+          <div className="flex items-center justify-between gap-3 border-t border-gray-200 px-3 py-2 text-xs text-gray-500">
+            <span>{currentPage * 50 + 1}–{Math.min((currentPage + 1) * 50, filteredRows.length)} of {filteredRows.length} records</span>
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={currentPage === 0} onClick={() => setTablePage(currentPage - 1)} className="rounded border border-gray-200 px-2 py-1 disabled:opacity-40">Previous</button>
+              <span>{currentPage + 1} / {pageCount}</span>
+              <button type="button" disabled={currentPage + 1 >= pageCount} onClick={() => setTablePage(currentPage + 1)} className="rounded border border-gray-200 px-2 py-1 disabled:opacity-40">Next</button>
+            </div>
           </div>
         )}
       </Panel>
