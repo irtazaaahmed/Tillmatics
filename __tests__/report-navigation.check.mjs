@@ -72,11 +72,21 @@ for (const category of popupCategories) {
   let hook = 0;
   let hovered;
   let navigated;
+  let flyout;
+  const refs = [];
+  const effects = [];
+  const timers = new Map();
+  const listeners = new Map();
+  class TestElement { closest() { return null; } }
   const state = [false, 'reports', category.id];
   const exports = {};
-  runInNewContext(compiled, { exports, require: (id) => {
-    if (id === 'react') return { ...react, useEffect() {}, useLayoutEffect() {}, useRef: () => ({ current: null }),
-      useState(initial) { const index = hook++; return [index < state.length ? state[index] : initial, (value) => { if (index === 2) hovered = value; }]; },
+  runInNewContext(compiled, { exports, Element: TestElement,
+    document: { addEventListener: (name, handler) => listeners.set(name, handler), removeEventListener: (name) => listeners.delete(name) },
+    setTimeout: (callback) => { const id = timers.size + 1; timers.set(id, callback); return id; },
+    clearTimeout: (id) => timers.delete(id),
+    require: (id) => {
+    if (id === 'react') return { ...react, useCallback: (callback) => callback, useEffect: (effect) => effects.push(effect), useLayoutEffect() {}, useRef: () => { const ref = { current: null }; refs.push(ref); return ref; },
+      useState(initial) { const index = hook++; return [index < state.length ? state[index] : initial, (value) => { if (index === 2) hovered = value; if (index === 1) flyout = value; }]; },
     };
     if (id === '@/lib/brand-store') return { useBrand: () => ({ name: 'Test' }) };
     if (id === 'lucide-react') return new Proxy({}, { get: () => Icon });
@@ -97,5 +107,28 @@ for (const category of popupCategories) {
     button.props.onClick();
     assert.equal(navigated, report.id);
   }
+  const trigger = nodes.find((node) => node.type === 'button' && node.props['data-sidebar-flyout-trigger'] === 'reports');
+  const triggerEvent = { currentTarget: { getBoundingClientRect: () => ({ top: 0, bottom: 40, right: 80 }) } };
+  trigger.props.onClick(triggerEvent);
+  assert.equal(flyout, 'reports', 'Clicking an already hovered trigger pins the menu instead of dismissing it');
+  const menuRow = nodes.find((node) => node.type === 'li' && react.Children.toArray(node.props.children).some((child) => child.props?.['data-sidebar-flyout-trigger'] === 'reports'));
+  menuRow.props.onMouseLeave();
+  assert.equal(timers.size, 0, 'A pinned popup must not schedule dismissal on mouse leave');
+  row.props.onMouseEnter();
+  row.props.onMouseLeave();
+  assert.equal(hovered, category.id, 'An expanded report group stays visible inside the pinned popup');
+  trigger.props.onClick(triggerEvent);
+  assert.equal(flyout, null, 'Clicking the pinned trigger again closes it');
+  trigger.props.onClick(triggerEvent);
+  const cleanup = effects.find((effect) => effect.toString().includes('pointerdown'))();
+  refs[0].current = { contains: (target) => target?.inside === true };
+  listeners.get('pointerdown')({ target: { inside: true } });
+  assert.equal(flyout, 'reports', 'Interacting inside the popup must keep it open');
+  listeners.get('pointerdown')({ target: new TestElement() });
+  assert.equal(flyout, null, 'Clicking outside closes the popup');
+  trigger.props.onClick(triggerEvent);
+  listeners.get('keydown')({ key: 'Escape' });
+  assert.equal(flyout, null, 'Escape closes the popup');
+  cleanup();
 }
-console.log('PASS: six groups expand on hover, all 27 report buttons navigate, and legacy report routes work.');
+console.log('PASS: six hover groups, 27 report links, legacy routes, click-to-pin, pointer movement, outside click and Escape.');

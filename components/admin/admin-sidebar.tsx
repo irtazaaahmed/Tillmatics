@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useBrand } from '@/lib/brand-store';
 import { ChevronDown, ChevronRight, LogOut, Menu, PanelLeftClose, MonitorPlay } from 'lucide-react';
 
@@ -116,6 +116,32 @@ export default function AdminSidebar({
   const [flyoutPos, setFlyoutPos] = useState<{ top: number; left: number; maxHeight?: number }>({ top: 0, left: 0 });
   const flyoutRef = useRef<HTMLDivElement | null>(null);
   const flyoutTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pinnedFlyout = useRef<string | null>(null);
+
+  const closeFlyout = useCallback(() => {
+    if (flyoutTimer.current) clearTimeout(flyoutTimer.current);
+    pinnedFlyout.current = null;
+    setFlyoutFor(null);
+    setExpandedChild(null);
+  }, []);
+
+  useEffect(() => {
+    if (!flyoutFor) return;
+    const onOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (flyoutRef.current?.contains(target) || (target instanceof Element && target.closest('[data-sidebar-flyout-trigger]'))) return;
+      closeFlyout();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeFlyout();
+    };
+    document.addEventListener('pointerdown', onOutside);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onOutside);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [flyoutFor, closeFlyout]);
 
   useEffect(() => () => {
     if (flyoutTimer.current) clearTimeout(flyoutTimer.current);
@@ -133,6 +159,7 @@ export default function AdminSidebar({
   // Anchor the fixed-position flyout to the trigger element's viewport rect.
   // Fixed positioning is required because the scrollable <nav> clips overflow-x.
   const openFlyout = (id: string, trigger?: HTMLElement | null) => {
+    if (pinnedFlyout.current && pinnedFlyout.current !== id) return;
     if (flyoutTimer.current) clearTimeout(flyoutTimer.current);
     if (id !== flyoutFor) setExpandedChild(null);
     if (trigger) {
@@ -174,10 +201,10 @@ export default function AdminSidebar({
     setFlyoutPos({ top, left: anchor.right + 8, maxHeight });
   }, [flyoutFor, anchor, expandedChild]);
   const closeFlyoutDelayed = () => {
+    if (pinnedFlyout.current) return;
     if (flyoutTimer.current) clearTimeout(flyoutTimer.current);
     flyoutTimer.current = setTimeout(() => {
-      setFlyoutFor(null);
-      setExpandedChild(null);
+      if (!pinnedFlyout.current) closeFlyout();
     }, 120);
   };
 
@@ -235,10 +262,12 @@ export default function AdminSidebar({
         onMouseLeave={closeFlyoutDelayed}
       >
         <button
+          data-sidebar-flyout-trigger={group.id}
           onClick={(e) => {
-            if (showFlyout) {
-              setFlyoutFor(null);
+            if (pinnedFlyout.current === group.id) {
+              closeFlyout();
             } else {
+              pinnedFlyout.current = group.id;
               openFlyout(group.id, e.currentTarget);
             }
           }}
@@ -292,7 +321,7 @@ export default function AdminSidebar({
                     ) : null}
                     <li
                       onMouseEnter={() => setExpandedChild(child.children?.length ? child.id : null)}
-                      onMouseLeave={() => setExpandedChild(null)}
+                      onMouseLeave={() => { if (!pinnedFlyout.current) setExpandedChild(null); }}
                       onBlur={(event) => {
                         if (!event.currentTarget.contains(event.relatedTarget)) setExpandedChild(null);
                       }}
@@ -315,11 +344,13 @@ export default function AdminSidebar({
                       }}
                       onClick={() => {
                         if (child.children?.length) {
-                          setExpandedChild(childOpen ? null : child.id);
+                          const wasPinned = pinnedFlyout.current === group.id;
+                          pinnedFlyout.current = group.id;
+                          setExpandedChild(childOpen && wasPinned ? null : child.id);
                           return;
                         }
                         onNavigate(child.id);
-                        setFlyoutFor(null);
+                        closeFlyout();
                       }}
                       aria-current={childActive ? 'page' : undefined}
                       className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 ${group.id === 'reports' ? 'text-xs' : 'text-sm'} font-semibold outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70 ${
@@ -347,8 +378,7 @@ export default function AdminSidebar({
                               aria-current={report.id === activeId ? 'page' : undefined}
                               onClick={() => {
                                 onNavigate(report.id);
-                                setExpandedChild(null);
-                                setFlyoutFor(null);
+                                closeFlyout();
                               }}
                               className={`w-full rounded-lg px-2.5 py-2 text-left text-[11px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${report.id === activeId ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/[0.05] hover:text-white'}`}
                             >
