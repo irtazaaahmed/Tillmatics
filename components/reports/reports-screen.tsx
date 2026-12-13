@@ -132,8 +132,8 @@ const GROUPS: { id: string; label: string; reports: string[] }[] = [
   { id: 'rptgrp-fleet', label: 'Fleet Report', reports: ['rpt-delivery'] },
   { id: 'rptgrp-compliance', label: 'COM Report', reports: ['rpt-compliance'] },
   { id: 'rptgrp-admin', label: 'Admin Report', reports: ['rpt-audit'] },
-  // Reports main tab flyout: only these group tabs show in the sidebar;
-  // the group's reports appear as pills on the page.
+  // Report dropdowns partition all 27 reports; legacy group ids above keep
+  // existing sidebar links working.
   { id: 'rptg-sales', label: 'Sale Report', reports: ['rpt-sales', 'rpt-items', 'rpt-channels', 'rpt-leakage', 'rpt-payments'] },
   { id: 'rptg-inventory', label: 'Inventory Report', reports: ['rpt-foodcost', 'rpt-stock', 'rpt-wastage', 'rpt-purchases'] },
   { id: 'rptg-finance', label: 'Finance Report', reports: ['rpt-pnl', 'rpt-balance', 'rpt-ledger', 'rpt-settlement', 'rpt-ageing', 'rpt-tax', 'rpt-petty'] },
@@ -146,6 +146,8 @@ const GROUPS: { id: string; label: string; reports: string[] }[] = [
   { id: 'rptg-compliance', label: 'COM Report', reports: ['rpt-compliance'] },
   { id: 'rptg-admin', label: 'Admin Report', reports: ['rpt-audit'] },
 ];
+
+const REPORT_CATEGORIES = GROUPS.filter((group) => group.id.startsWith('rptg-'));
 
 const initialFor = (id: string) => {
   const g = GROUPS.find((x) => x.id === id);
@@ -1107,7 +1109,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
     <div className="flex flex-col gap-4">
       {group ? (
         <nav aria-label="Report categories" className="relative z-20 flex flex-wrap gap-1.5">
-          {(reportId.startsWith('rptg-') ? GROUPS.filter((g) => g.id.startsWith('rptg-')) : [group]).map((category) => {
+          {REPORT_CATEGORIES.map((category) => {
             const open = openReportGroup === category.id;
             const active = category.reports.includes(effectiveId);
             return (
