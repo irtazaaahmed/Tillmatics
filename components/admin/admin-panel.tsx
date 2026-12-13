@@ -73,6 +73,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import AdminSidebar, { type AdminNavItem } from '@/components/admin/admin-sidebar';
+import { REPORT_NAVIGATION } from '@/lib/report-navigation';
 import { SettingsGearIcon } from '@/components/admin/settings-gear-icon';
 import { unreadByTab } from '@/lib/notifications';
 import { syncOutstandingAlerts } from '@/lib/notification-sync';
@@ -279,19 +280,12 @@ const NAV_ITEMS: AdminNavItem[] = [
     id: 'reports',
     label: 'Reports',
     icon: FileBarChart,
-    children: [
-      { id: 'rptg-sales', label: 'Sale Report', icon: TrendingUp },
-      { id: 'rptg-inventory', label: 'Inventory Report', icon: Boxes },
-      { id: 'rptg-finance', label: 'Finance Report', icon: Calculator },
-      { id: 'rptg-staff', label: 'Staff Report', icon: Users },
-      { id: 'rptg-payroll', label: 'Payroll Report', icon: Banknote },
-      { id: 'rptg-customers', label: 'Customer Report', icon: Contact },
-      { id: 'rptg-marketing', label: 'Marketing Report', icon: Megaphone },
-      { id: 'rptg-delivery', label: 'Delivery Report', icon: Truck },
-      { id: 'rptg-foh', label: 'FOH Report', icon: ConciergeBell },
-      { id: 'rptg-compliance', label: 'COM Report', icon: ShieldCheck },
-      { id: 'rptg-admin', label: 'Admin Report', icon: History },
-    ],
+    children: REPORT_NAVIGATION.map((category) => ({
+      id: category.id, label: category.label, icon: FileBarChart,
+      children: category.reports.map((report) => ({
+        id: report.id, label: report.label, icon: FileBarChart,
+      })),
+    })),
   },
   {
     id: 'pos',
@@ -617,10 +611,10 @@ function withUnreadBadges(
   });
 }
 
-function findNavItem(id: string): AdminNavItem | undefined {
-  for (const item of [...NAV_ITEMS, ...FOOTER_ITEMS]) {
+function findNavItem(id: string, items = [...NAV_ITEMS, ...FOOTER_ITEMS]): AdminNavItem | undefined {
+  for (const item of items) {
     if (item.id === id) return item;
-    const child = item.children?.find((c) => c.id === id);
+    const child = item.children && findNavItem(id, item.children);
     if (child) return child;
   }
   return undefined;
@@ -674,7 +668,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   );
 
   const activeItem = findNavItem(activeTab);
-  const activeParent = NAV_ITEMS.find((item) => item.children?.some((c) => c.id === activeTab));
+  const activeParent = NAV_ITEMS.find((item) => item.children && findNavItem(activeTab, item.children));
   const showsRangeFilter = RANGE_TABS.includes(activeTab);
   // A screen publishes its rows when it mounts, so the button appears with the
   // table it writes. Unconditional hook; the list test is applied to the result.
@@ -693,7 +687,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
       setActiveTab(id);
     });
     // If navigating to a child, keep its parent group expanded.
-    const parent = NAV_ITEMS.find((item) => item.children?.some((c) => c.id === id));
+    const parent = NAV_ITEMS.find((item) => item.children && findNavItem(id, item.children));
     if (parent && !expandedGroups.includes(parent.id)) {
       setExpandedGroups((prev) => [...prev, parent.id]);
     }

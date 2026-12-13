@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useBrand } from '@/lib/brand-store';
-import { ChevronRight, LogOut, Menu, PanelLeftClose, MonitorPlay } from 'lucide-react';
+import { ChevronDown, ChevronRight, LogOut, Menu, PanelLeftClose, MonitorPlay } from 'lucide-react';
 
 /**
  * A single navigation entry. May be a leaf (has an `id` that maps to a route)
@@ -61,8 +61,8 @@ function usePrefersReducedMotion() {
 }
 
 /** True if the group contains the active child id. */
-function groupContainsActive(group: AdminNavItem, activeId: string) {
-  return !!group.children?.some((c) => c.id === activeId);
+function groupContainsActive(group: AdminNavItem, activeId: string): boolean {
+  return !!group.children?.some((c) => c.id === activeId || groupContainsActive(c, activeId));
 }
 
 function BadgeIndicator({ item, className = '' }: { item: AdminNavItem; className?: string }) {
@@ -105,6 +105,7 @@ export default function AdminSidebar({
   const brand = useBrand();
   const reducedMotion = usePrefersReducedMotion();
   const [flyoutFor, setFlyoutFor] = useState<string | null>(null);
+  const [expandedChild, setExpandedChild] = useState<string | null>(null);
   // `anchor` is the trigger's viewport rect; `flyoutPos` is the final,
   // viewport-clamped position applied to the fixed popover.
   const [anchor, setAnchor] = useState<{ top: number; bottom: number; right: number }>({
@@ -115,6 +116,10 @@ export default function AdminSidebar({
   const [flyoutPos, setFlyoutPos] = useState<{ top: number; left: number; maxHeight?: number }>({ top: 0, left: 0 });
   const flyoutRef = useRef<HTMLDivElement | null>(null);
   const flyoutTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (flyoutTimer.current) clearTimeout(flyoutTimer.current);
+  }, []);
 
   // Only the aside's width animates on collapse; contents stay mounted and fade so
   // nothing pops — labels dissolve while the edge sweeps over them. The curve
@@ -129,6 +134,7 @@ export default function AdminSidebar({
   // Fixed positioning is required because the scrollable <nav> clips overflow-x.
   const openFlyout = (id: string, trigger?: HTMLElement | null) => {
     if (flyoutTimer.current) clearTimeout(flyoutTimer.current);
+    if (id !== flyoutFor) setExpandedChild(null);
     if (trigger) {
       const rect = trigger.getBoundingClientRect();
       setAnchor({ top: rect.top, bottom: rect.bottom, right: rect.right });
@@ -146,7 +152,7 @@ export default function AdminSidebar({
     if (!el) return;
     const margin = 8;
     const viewportH = window.innerHeight;
-    const height = el.offsetHeight;
+    const height = Math.max(el.offsetHeight, el.scrollHeight + 2);
     let maxHeight: number | undefined;
     let top: number;
     if (height + margin * 2 > viewportH) {
@@ -166,10 +172,13 @@ export default function AdminSidebar({
     }
     if (top < margin) top = margin;
     setFlyoutPos({ top, left: anchor.right + 8, maxHeight });
-  }, [flyoutFor, anchor]);
+  }, [flyoutFor, anchor, expandedChild]);
   const closeFlyoutDelayed = () => {
     if (flyoutTimer.current) clearTimeout(flyoutTimer.current);
-    flyoutTimer.current = setTimeout(() => setFlyoutFor(null), 120);
+    flyoutTimer.current = setTimeout(() => {
+      setFlyoutFor(null);
+      setExpandedChild(null);
+    }, 120);
   };
 
   const baseItemClasses = `flex w-full items-center gap-3 rounded-lg text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
@@ -260,7 +269,7 @@ export default function AdminSidebar({
           <div
             ref={flyoutRef}
             style={{ top: flyoutPos.top, left: flyoutPos.left, maxHeight: flyoutPos.maxHeight }}
-            className="scrollbar-hide fixed z-50 w-64 overflow-y-auto rounded-xl border border-white/10 bg-black py-2 shadow-xl"
+            className={`scrollbar-hide fixed z-50 ${group.id === 'reports' ? 'w-80 max-w-[calc(100vw-6rem)]' : 'w-64'} overflow-y-auto rounded-xl border border-white/10 bg-black py-2 shadow-xl`}
             onMouseEnter={() => openFlyout(group.id)}
             onMouseLeave={closeFlyoutDelayed}
           >
@@ -270,7 +279,8 @@ export default function AdminSidebar({
             </p>
             <ul className="flex flex-col gap-0.5 px-1.5">
               {group.children?.map((child, idx) => {
-                const childActive = child.id === activeId;
+                const childActive = child.id === activeId || groupContainsActive(child, activeId);
+                const childOpen = expandedChild === child.id;
                 const ChildIcon = child.icon;
                 const showSubgroup = !!child.subgroup && child.subgroup !== group.children?.[idx - 1]?.subgroup;
                 return (
@@ -280,9 +290,34 @@ export default function AdminSidebar({
                         {child.subgroup}
                       </li>
                     ) : null}
-                    <li>
+                    <li
+                      onMouseEnter={() => setExpandedChild(child.children?.length ? child.id : null)}
+                      onMouseLeave={() => setExpandedChild(null)}
+                      onBlur={(event) => {
+                        if (!event.currentTarget.contains(event.relatedTarget)) setExpandedChild(null);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape' && childOpen) {
+                          event.stopPropagation();
+                          setExpandedChild(null);
+                          event.currentTarget.querySelector('button')?.focus();
+                        }
+                      }}
+                    >
                     <button
+                      aria-expanded={child.children?.length ? childOpen : undefined}
+                      aria-controls={child.children?.length ? `nav-dropdown-${child.id}` : undefined}
+                      onKeyDown={(event) => {
+                        if (event.key === 'ArrowDown' && child.children?.length) {
+                          event.preventDefault();
+                          setExpandedChild(child.id);
+                        }
+                      }}
                       onClick={() => {
+                        if (child.children?.length) {
+                          setExpandedChild(childOpen ? null : child.id);
+                          return;
+                        }
                         onNavigate(child.id);
                         setFlyoutFor(null);
                       }}
@@ -299,7 +334,31 @@ export default function AdminSidebar({
                       <ChildIcon className="h-4 w-4 flex-shrink-0" />
                       <span className="flex-1 text-left">{child.label}</span>
                       <BadgeIndicator item={child} />
+                      {child.children?.length ? <>
+                        <span className="text-[10px] text-white/40">{child.children.length}</span>
+                        <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform motion-reduce:transition-none ${childOpen ? 'rotate-180' : ''}`} />
+                      </> : null}
                     </button>
+                    {child.children?.length && childOpen ? (
+                      <ul id={`nav-dropdown-${child.id}`} className="ml-4 mt-1 space-y-0.5 border-l border-white/15 pl-2 pb-1">
+                        {child.children.map((report) => (
+                          <li key={report.id}>
+                            <button
+                              type="button"
+                              aria-current={report.id === activeId ? 'page' : undefined}
+                              onClick={() => {
+                                onNavigate(report.id);
+                                setExpandedChild(null);
+                                setFlyoutFor(null);
+                              }}
+                              className={`w-full rounded-lg px-2.5 py-2 text-left text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${report.id === activeId ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/[0.05] hover:text-white'}`}
+                            >
+                              {report.label}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
                     </li>
                   </Fragment>
                 );

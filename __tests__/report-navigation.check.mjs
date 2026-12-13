@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
 
 const readSource = (path) => ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const panel = readSource('../components/admin/admin-panel.tsx');
@@ -19,12 +21,15 @@ visit(panel);
 assert.ok(condition, 'The shell must route to ReportsScreen');
 const routesToReports = Function('activeTab', `return (${condition});`);
 const declarations = {};
+const navigation = readSource('../lib/report-navigation.ts');
+const navigationDeclaration = navigation.statements.find(ts.isVariableStatement).declarationList.declarations[0];
+const popupCategories = Function(`return (${navigationDeclaration.initializer.expression.getText(navigation)});`)();
 for (const statement of reports.statements) {
   if (!ts.isVariableStatement(statement)) continue;
   for (const declaration of statement.declarationList.declarations) {
     const name = declaration.name.getText(reports);
-    if (name === 'GROUPS' || name === 'META') {
-      declarations[name] = Function(`return (${declaration.initializer.getText(reports)});`)();
+    if (['REPORT_CATEGORIES', 'GROUPS', 'META'].includes(name)) {
+      declarations[name] = Function('REPORT_NAVIGATION', 'REPORT_CATEGORIES', `return (${declaration.initializer.getText(reports)});`)(popupCategories, declarations.REPORT_CATEGORIES);
     }
   }
 }
@@ -35,10 +40,62 @@ for (const id of [...GROUPS.map((group) => group.id), ...Object.keys(META)]) {
 for (const id of ['overview', 'products', 'reports', 'team']) {
   assert.equal(routesToReports(id), false, `${id} must keep its own screen`);
 }
-const categories = GROUPS.filter((group) => group.id.startsWith('rptg-'));
+const categories = declarations.REPORT_CATEGORIES;
 const assigned = categories.flatMap((group) => group.reports);
-assert.equal(categories.length, 11);
+assert.equal(categories.length, 6);
+assert.deepEqual(categories.map((category) => category.reports.length), [5, 4, 7, 3, 4, 4]);
 assert.equal(assigned.length, 27);
 assert.equal(new Set(assigned).size, 27, 'Each report belongs to exactly one dropdown');
 assert.deepEqual([...assigned].sort(), Object.keys(META).sort());
-console.log('PASS: all 11 categories, legacy groups and 27 reports open ReportsScreen; dropdown coverage is complete.');
+assert.deepEqual(popupCategories.map((category) => ({
+  id: category.id, label: category.label, reports: category.reports.map((report) => report.id),
+})), categories, 'The Reports popup and page must expose the same categories and reports');
+for (const category of popupCategories) {
+  for (const report of category.reports) assert.equal(report.label, META[report.id].title);
+}
+// Render the actual sidebar tree with controlled hook state, then exercise its
+// hover and report click handlers without a browser or persisted business data.
+const require = createRequire(import.meta.url);
+const react = require('react');
+const sidebarSource = readFileSync(new URL('../components/admin/admin-sidebar.tsx', import.meta.url), 'utf8');
+const compiled = ts.transpileModule(sidebarSource, { compilerOptions: {
+  module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,
+} }).outputText;
+const Icon = () => null;
+const items = [{ id: 'reports', label: 'Reports', icon: Icon, children: popupCategories.map((category) => ({
+  id: category.id, label: category.label, icon: Icon,
+  children: category.reports.map((report) => ({ ...report, icon: Icon })),
+})) }];
+const nodesOf = (node) => !node || typeof node !== 'object' ? [] : Array.isArray(node)
+  ? node.flatMap(nodesOf) : [node, ...nodesOf(node.props?.children)];
+for (const category of popupCategories) {
+  let hook = 0;
+  let hovered;
+  let navigated;
+  const state = [false, 'reports', category.id];
+  const exports = {};
+  runInNewContext(compiled, { exports, require: (id) => {
+    if (id === 'react') return { ...react, useEffect() {}, useLayoutEffect() {}, useRef: () => ({ current: null }),
+      useState(initial) { const index = hook++; return [index < state.length ? state[index] : initial, (value) => { if (index === 2) hovered = value; }]; },
+    };
+    if (id === '@/lib/brand-store') return { useBrand: () => ({ name: 'Test' }) };
+    if (id === 'lucide-react') return new Proxy({}, { get: () => Icon });
+    return require(id);
+  } });
+  const tree = exports.default({ items, activeId: category.reports[0].id, collapsed: false,
+    expandedGroups: [], onNavigate: (id) => { navigated = id; }, onLogout() {}, onToggleCollapse() {}, onToggleGroup() {},
+  });
+  const nodes = nodesOf(tree);
+  const row = nodes.find((node) => node.type === 'li' && react.Children.toArray(node.props.children).some((child) => child.props?.['aria-controls'] === `nav-dropdown-${category.id}`));
+  assert.ok(row, `${category.label} must have an expandable popup row`);
+  row.props.onMouseEnter();
+  assert.equal(hovered, category.id);
+  assert.ok(nodes.some((node) => node.type === 'ul' && node.props.id === `nav-dropdown-${category.id}`));
+  for (const report of category.reports) {
+    const button = nodes.find((node) => node.type === 'button' && node.props.children === report.label);
+    assert.ok(button, `${report.label} must appear beneath its category`);
+    button.props.onClick();
+    assert.equal(navigated, report.id);
+  }
+}
+console.log('PASS: six groups expand on hover, all 27 report buttons navigate, and legacy report routes work.');
