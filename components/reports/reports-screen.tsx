@@ -134,12 +134,17 @@ const GROUPS: { id: string; label: string; reports: string[] }[] = [
   { id: 'rptgrp-admin', label: 'Admin Report', reports: ['rpt-audit'] },
   // Reports main tab flyout: only these group tabs show in the sidebar;
   // the group's reports appear as pills on the page.
-  { id: 'rptg-sales', label: 'Sales & Till', reports: ['rpt-sales', 'rpt-items', 'rpt-channels', 'rpt-leakage', 'rpt-payments'] },
-  { id: 'rptg-inventory', label: 'Inventory & Purchases', reports: ['rpt-foodcost', 'rpt-stock', 'rpt-wastage', 'rpt-purchases'] },
-  { id: 'rptg-finance', label: 'Finance & Accounting', reports: ['rpt-pnl', 'rpt-balance', 'rpt-ledger', 'rpt-settlement', 'rpt-ageing', 'rpt-tax', 'rpt-petty'] },
-  { id: 'rptg-staff', label: 'Staff & Payroll', reports: ['rpt-attendance', 'rpt-payroll', 'rpt-labour'] },
-  { id: 'rptg-customers', label: 'Customers & Marketing', reports: ['rpt-customers', 'rpt-loyalty', 'rpt-campaigns', 'rpt-feedback'] },
-  { id: 'rptg-delivery', label: 'Delivery, FOH & Control', reports: ['rpt-delivery', 'rpt-reservations', 'rpt-compliance', 'rpt-audit'] },
+  { id: 'rptg-sales', label: 'Sale Report', reports: ['rpt-sales', 'rpt-items', 'rpt-channels', 'rpt-leakage', 'rpt-payments'] },
+  { id: 'rptg-inventory', label: 'Inventory Report', reports: ['rpt-foodcost', 'rpt-stock', 'rpt-wastage', 'rpt-purchases'] },
+  { id: 'rptg-finance', label: 'Finance Report', reports: ['rpt-pnl', 'rpt-balance', 'rpt-ledger', 'rpt-settlement', 'rpt-ageing', 'rpt-tax', 'rpt-petty'] },
+  { id: 'rptg-staff', label: 'Staff Report', reports: ['rpt-attendance'] },
+  { id: 'rptg-payroll', label: 'Payroll Report', reports: ['rpt-payroll', 'rpt-labour'] },
+  { id: 'rptg-customers', label: 'Customer Report', reports: ['rpt-customers', 'rpt-loyalty', 'rpt-feedback'] },
+  { id: 'rptg-marketing', label: 'Marketing Report', reports: ['rpt-campaigns'] },
+  { id: 'rptg-delivery', label: 'Delivery Report', reports: ['rpt-delivery'] },
+  { id: 'rptg-foh', label: 'FOH Report', reports: ['rpt-reservations'] },
+  { id: 'rptg-compliance', label: 'COM Report', reports: ['rpt-compliance'] },
+  { id: 'rptg-admin', label: 'Admin Report', reports: ['rpt-audit'] },
 ];
 
 const initialFor = (id: string) => {
