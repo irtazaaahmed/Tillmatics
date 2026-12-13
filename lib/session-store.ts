@@ -2,10 +2,10 @@
 
 // Logged-in POS session.
 //
-// Before this store existed, login was three hardcoded role codes
-// (111111/222222/333333) and the app never knew WHICH person was on the
-// terminal — so a till shift's cashier had to be typed as free text and no
-// action could be attributed to a real employee.
+// Before this store existed, login was three hardcoded role codes and the
+// app never knew WHICH person was on the terminal — so a till shift's cashier
+// had to be typed as free text and no action could be attributed to a real
+// employee.
 //
 // This store holds the authenticated staff member for the session. It is the
 // link between login → cashier identity → open shift → every order, and it
@@ -18,6 +18,7 @@ import type { RoleKey, StaffMember } from '@/components/staff/staff-data';
 import { fullName } from '@/components/staff/staff-data';
 import { setCurrentUserId, getStaffSnapshot } from '@/lib/staff-store';
 import { logActivity } from '@/lib/audit-store';
+import { setCurrentActor, clearCurrentActor, type InventoryRole } from '@/lib/inventory-permissions';
 
 // What the terminal is allowed to do. Derived from the staff role so we never
 // store a second, drift-prone permission field.
@@ -45,6 +46,22 @@ export function canApprove(role: RoleKey): boolean {
   return role === 'owner' || role === 'manager';
 }
 
+/**
+ * Staff role → inventory role, least-privilege: only owner/manager get the
+ * full inventory permission set; inventory-adjacent roles get store_keeper;
+ * everyone else is a viewer (no restricted inventory actions).
+ */
+function inventoryRoleFor(role: RoleKey): InventoryRole {
+  if (role === 'owner') return 'owner';
+  if (role === 'manager') return 'manager';
+  if (role === 'stock-manager' || role === 'head-chef' || role === 'sous-chef' || role === 'line-cook') return 'store_keeper';
+  return 'viewer';
+}
+
+function applyInventoryActor(s: PosSession) {
+  setCurrentActor({ user: s.name, role: inventoryRoleFor(s.role) });
+}
+
 let session: PosSession | null = null;
 
 const listeners = new Set<() => void>();
@@ -56,9 +73,32 @@ function hydrate() {
   hydrated = true;
   try {
     const raw = window.localStorage.getItem(SESSION_KEY);
-    if (raw) session = JSON.parse(raw);
+    if (raw) {
+      // Never trust role/name/accessLevel stored in session JSON: re-derive
+      // them from the live staff record for the stored staffId. Unknown or
+      // inactive staff = signed out (also drops a tampered session).
+      const parsed = JSON.parse(raw) as Partial<PosSession> | null;
+      const member = parsed?.staffId
+        ? getStaffSnapshot().find((m) => m.id === parsed.staffId)
+        : undefined;
+      if (member && member.status !== 'inactive') {
+        session = {
+          staffId: member.id,
+          name: fullName(member),
+          role: member.role,
+          accessLevel: accessLevelFor(member.role),
+          loginAt: typeof parsed?.loginAt === 'number' ? parsed.loginAt : Date.now(),
+        };
+        applyInventoryActor(session);
+        setCurrentUserId(member.id);
+      } else {
+        session = null;
+        window.localStorage.removeItem(SESSION_KEY);
+      }
+    }
   } catch {
     /* ignore corrupt session */
+    session = null;
   }
 }
 
@@ -102,6 +142,8 @@ export function signIn(member: StaffMember): PosSession {
   persist();
   // Attribute Staff-module permission checks and audit entries to this person.
   setCurrentUserId(member.id);
+  // Same person is the inventory actor (permission + SoD checks).
+  applyInventoryActor(next);
   logActivity('login', `${next.name} signed in to the ${next.accessLevel} terminal`);
   emit();
   return next;
@@ -111,6 +153,8 @@ export function signOut() {
   if (session) logActivity('logout', `${session.name} signed out`);
   session = null;
   persist();
+  setCurrentUserId('');
+  clearCurrentActor();
   emit();
 }
 

@@ -2,7 +2,7 @@
 
 /** Local storage and backup audit. Cloud persistence has been disconnected. */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle,
   Database,
   Download,
@@ -178,6 +178,9 @@ export default function OfflineSyncScreen() {
   const [backupMsg, setBackupMsg] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [snapshots, setSnapshots] = useState<Array<{ ref: string; name: string; bytes: number; createdAt: string }>>([]);
   const [pendingRestore, setPendingRestore] = useState<{ label: string; entries: Record<string, string> } | null>(null);
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [staleBackup, setStaleBackup] = useState<{ lastAt: number; lostMinutes: number; snapshotSaved: boolean } | null>(null);
+  const recencyCheckedRef = useRef(false);
 
   const loadSnapshots = async () => {
     try {
@@ -201,7 +204,7 @@ export default function OfflineSyncScreen() {
     }
   };
 
-  const buildFullBackup = async () => {
+  const buildFullBackup = async (passphrase?: string) => {
     const countMap = new Map((entries ?? []).map((e) => [e.key, e.rows]));
     const excluded = DOMAINS.flatMap((d) => d.keys.filter((k) => k.sensitive).map((k) => k.key));
     const { file } = await buildBackup({
@@ -209,6 +212,7 @@ export default function OfflineSyncScreen() {
       store: localStorageStore(),
       crypto: createWebCrypto(window.crypto.subtle),
       type: 'full',
+      passphrase: passphrase || undefined,
       id: window.crypto.randomUUID?.() ?? `backup-${Date.now()}`,
       createdAt: new Date().toISOString(),
       origin: window.location.origin,
@@ -222,11 +226,13 @@ export default function OfflineSyncScreen() {
     setBackupBusy(true);
     setBackupMsg(null);
     try {
-      const file = await buildFullBackup();
-      const name = backupFileName({ type: 'full', createdAt: file.manifest.createdAt, encrypted: false });
+      const passphrase = kind === 'download' && backupPassphrase ? backupPassphrase : undefined;
+      const file = await buildFullBackup(passphrase);
+      const name = backupFileName({ type: 'full', createdAt: file.manifest.createdAt, encrypted: !!passphrase });
       const dest = kind === 'download' ? downloadDestination() : browserSnapshots();
       const res = await dest.write(file, name);
       appendBackupHistory(name, res.bytes, file.manifest.keyCount);
+      if (kind === 'download') setBackupPassphrase('');
       setBackupMsg({ tone: 'good', text: `Backup saved · ${name} · ${formatBytes(res.bytes)} · ${file.manifest.keyCount} keys` });
       if (kind === 'snapshot') await loadSnapshots();
       measure();
@@ -237,17 +243,52 @@ export default function OfflineSyncScreen() {
     }
   };
 
+  /* Startup recency check: if the last verified backup is past the stored
+     policy target, save an internal browser snapshot now and warn visibly.
+     Downloads/folder copies cannot be written without a user gesture, so
+     only the internal snapshot is automatic. */
+  useEffect(() => {
+    if (!entries || recencyCheckedRef.current) return;
+    recencyCheckedRef.current = true;
+    const reading = readBackupRecency(entries, Date.now());
+    const lastAt = reading.lastVerifiedAt;
+    if (!reading.verdictKnown || lastAt === null || reading.status === 'protected') return;
+    void (async () => {
+      let snapshotSaved = false;
+      try {
+        const file = await buildFullBackup();
+        const name = `auto-backup-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+        const res = await browserSnapshots().write(file, name);
+        appendBackupHistory(name, res.bytes, file.manifest.keyCount);
+        snapshotSaved = true;
+        await loadSnapshots();
+      } catch {
+        snapshotSaved = false;
+      }
+      setStaleBackup({ lastAt, lostMinutes: reading.lostMinutes, snapshotSaved });
+      measure();
+    })();
+    // Runs once, on the first successful storage read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entries]);
+
   const stageRestore = async (raw: unknown, label: string) => {
     setBackupBusy(true);
     setBackupMsg(null);
     try {
-      const valid = await validateBackup(raw, createWebCrypto(window.crypto.subtle));
+      const encrypted = (raw as { manifest?: { encrypted?: boolean } })?.manifest?.encrypted === true;
+      let passphrase: string | undefined;
+      if (encrypted) {
+        const entered = window.prompt('This backup is encrypted. Enter its passphrase:');
+        if (!entered) {
+          setBackupMsg({ tone: 'bad', text: 'Encrypted restore cancelled — a passphrase is required.' });
+          return;
+        }
+        passphrase = entered;
+      }
+      const valid = await validateBackup(raw, createWebCrypto(window.crypto.subtle), passphrase);
       if (!valid.ok || !valid.file) {
         setBackupMsg({ tone: 'bad', text: valid.problems[0] ?? 'That file is not a valid backup.' });
-        return;
-      }
-      if (valid.file.manifest.encrypted) {
-        setBackupMsg({ tone: 'bad', text: 'Encrypted backup — restore it from a build that asks for the passphrase.' });
         return;
       }
       if (valid.file.manifest.type !== 'full') {
@@ -262,16 +303,30 @@ export default function OfflineSyncScreen() {
     }
   };
 
-  const applyPendingRestore = () => {
+  const applyPendingRestore = async () => {
     if (!pendingRestore) return;
-    const result = applyStaged(planRestore(pendingRestore.entries, localStorageStore(), 'replace'), localStorageStore());
-    if (result.rolledBack) {
-      setBackupMsg({ tone: 'bad', text: `Restore failed and was rolled back: ${result.error ?? 'write error'}` });
-    } else {
-      appendBackupHistory(pendingRestore.label, 0, result.applied.length);
-      setBackupMsg({ tone: 'good', text: `Restored ${result.applied.length} keys from ${pendingRestore.label}.` });
-      setPendingRestore(null);
-      measure();
+    setBackupBusy(true);
+    setBackupMsg(null);
+    try {
+      try {
+        const preFile = await buildFullBackup();
+        const preName = `pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+        await browserSnapshots().write(preFile, preName);
+      } catch (err) {
+        setBackupMsg({ tone: 'bad', text: `Restore stopped — a pre-restore snapshot could not be saved first (${err instanceof Error ? err.message : 'snapshot failed'}). Nothing was changed.` });
+        return;
+      }
+      const result = applyStaged(planRestore(pendingRestore.entries, localStorageStore(), 'replace'), localStorageStore());
+      if (result.rolledBack) {
+        setBackupMsg({ tone: 'bad', text: `Restore failed and was rolled back: ${result.error ?? 'write error'}` });
+      } else {
+        appendBackupHistory(pendingRestore.label, 0, result.applied.length);
+        setBackupMsg({ tone: 'good', text: `Restored ${result.applied.length} keys from ${pendingRestore.label}.` });
+        setPendingRestore(null);
+        measure();
+      }
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -300,6 +355,18 @@ export default function OfflineSyncScreen() {
       <div className="rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
         Cloud database disconnected. ERP records are stored on this device. Use Backup & restore below to protect your data.
       </div>
+      {staleBackup && (
+        <div role="alert" className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p>
+            <strong>Backup is overdue.</strong> Last verified backup: {fmtTs(staleBackup.lastAt)} ({staleBackup.lostMinutes} min of work behind it).{' '}
+            {staleBackup.snapshotSaved
+              ? 'An internal browser snapshot was saved automatically just now — download a full backup or save one to a folder as well.'
+              : 'The automatic internal snapshot failed — please save a backup now.'}{' '}
+            Downloaded and folder copies still need your click (browser permission).
+          </p>
+          <button type="button" onClick={() => setStaleBackup(null)} className={BTN_GHOST}>Dismiss</button>
+        </div>
+      )}
       <Toolbar>
         <button type="button" onClick={measure} className={BTN_GHOST}>
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Refresh storage
@@ -390,6 +457,16 @@ export default function OfflineSyncScreen() {
                 <button type="button" disabled={backupBusy} onClick={() => void runBackup('snapshot')} className={BTN_GHOST}>
                   <Save className="h-3.5 w-3.5" aria-hidden="true" /> Save browser snapshot
                 </button>
+                <input
+                  type="password"
+                  value={backupPassphrase}
+                  onChange={(e) => setBackupPassphrase(e.target.value)}
+                  disabled={backupBusy}
+                  placeholder="Passphrase for downloaded backup (optional)"
+                  aria-label="Passphrase for downloaded backup (optional)"
+                  autoComplete="new-password"
+                  className="h-9 w-64 rounded-md border border-border bg-background px-3 text-[12px] text-foreground"
+                />
                 <label className={cn(BTN_GHOST, backupBusy && 'pointer-events-none opacity-50')}>
                   <Upload className="h-3.5 w-3.5" aria-hidden="true" /> Restore from file…
                   <input
@@ -421,7 +498,7 @@ export default function OfflineSyncScreen() {
                     Restore <strong>{pendingRestore.label}</strong> over this device? {Object.keys(pendingRestore.entries).length} keys will be replaced.
                   </p>
                   <div className="flex gap-2">
-                    <button type="button" onClick={applyPendingRestore} className={BTN_GHOST}>Apply restore</button>
+                    <button type="button" disabled={backupBusy} onClick={() => void applyPendingRestore()} className={BTN_GHOST}>Apply restore</button>
                     <button type="button" onClick={() => setPendingRestore(null)} className={BTN_GHOST}>Cancel</button>
                   </div>
                 </div>
@@ -453,6 +530,9 @@ export default function OfflineSyncScreen() {
               )}
               <p className="text-muted-foreground">
                 Restoring replaces the keys in the file and leaves everything else untouched. A failed write rolls every key back.
+              </p>
+              <p className="text-muted-foreground">
+                By design, backups exclude staff PINs, integrations/API keys and sign-in sessions. On a new device, recreate staff accounts and PINs, re-enter integration/API keys, and sign in again — a restore cannot bring those back.
               </p>
             </div>
           </Panel>

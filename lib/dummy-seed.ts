@@ -423,6 +423,8 @@ function repairHeldOrders(): void {
 /** Seed dummy records into every core store, once per device. Each section is
  *  isolated — one store rejecting its input never blocks the rest. */
 export function seedAllDummyData(): void {
+  // Dev/demo only — same pattern as DemoPurgeGate in internal-bootstrap.tsx.
+  if (process.env.NODE_ENV === 'production') return;
   if (typeof window === 'undefined') return;
   try { repairHeldOrders(); } catch { /* repair is best-effort; readers are guarded too */ }
   try { repairOrderTotals(); } catch { /* same */ }

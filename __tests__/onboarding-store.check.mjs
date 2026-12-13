@@ -24,6 +24,27 @@ const {
 
 const { getStaffSnapshot, setStaff } = await import('../lib/staff-store.ts');
 
+// Fixture roster: the app no longer seeds staff (no default PINs — Batch 1),
+// so this check creates the two members it exercises, mirroring the old seeds.
+setStaff(() => [
+  {
+    id: 's-manager', firstName: 'Manager', lastName: 'User',
+    role: 'manager', status: 'active', email: '', phone: '',
+    shiftStart: '08:00', shiftEnd: '16:00',
+    shiftIds: ['sw-morning', 'sw-evening', 'sw-night', 'sw-own'],
+    employmentType: 'salaried', monthlySalary: 0, hourlyRate: 0, hireDate: '',
+    daysAvailable: [], pin: '222222',
+  },
+  {
+    id: 's-cashier', firstName: 'Cashier', lastName: 'User',
+    role: 'cashier', status: 'active', email: '', phone: '',
+    shiftStart: '14:00', shiftEnd: '22:00',
+    shiftIds: ['sw-morning', 'sw-evening', 'sw-night', 'sw-own'],
+    employmentType: 'salaried', monthlySalary: 0, hourlyRate: 0, hireDate: '',
+    daysAvailable: [], pin: '111111',
+  },
+]);
+
 // Local midnights, so the expectations hold in every timezone the build runs in
 // (same helper shape as __tests__/licence-store.check.mjs).
 const TODAY = new Date(2026, 10, 15);
@@ -73,8 +94,8 @@ assert.equal(
 );
 
 // --- Start a real plan, day-N maths ------------------------------------------
-// s-cashier is a real roster member (staff-data INITIAL_STAFF): role cashier,
-// pin 111111, no CNIC yet.
+// s-cashier is the fixture roster member above: role cashier, pin 111111,
+// no CNIC yet.
 assert.equal(startOnboarding({ staffId: 's-cashier', templateId: 'tpl-till', startISO: iso(-2) }).ok, true);
 assert.equal(startOnboarding({ staffId: 's-cashier', templateId: 'tpl-till' }).ok, false, 'one record per hire');
 

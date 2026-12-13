@@ -52,6 +52,8 @@ export interface StaffMember {
   hireDate: string; // ISO date
   daysAvailable: string[]; // ["Mon","Tue"...]
   pin?: string; // 6-digit POS PIN
+  /** True while the stored PIN is still a legacy seed default; must be changed at next sign-in. */
+  pinChangeRequired?: boolean;
   clockedIn?: boolean; // live "on the clock" state, drives the green pulse dot
   address?: string; // optional home address
   /**
@@ -361,66 +363,11 @@ export function initials(s: StaffMember) {
   return `${s.firstName[0] ?? ''}${s.lastName[0] ?? ''}`.toUpperCase();
 }
 
-// The three default accounts, always present in Staff, exist so the till can be
-// signed into on a fresh device. Every field on them is editable; none of them is
-// deletable (see NO_STAFF_DELETE_ROLES). The PINs mirror the till login codes in
-// app/page.tsx so the record and the keypad agree: cashier 111111, manager
-// 222222, admin 333333.
-//
-// They carry NO invented payroll identity: no email, phone, hire date, salary or
-// rate. Those are blank/zero until the owner fills in the real numbers, so no
-// payslip, tenure or contact in the app ever quotes a figure nobody entered.
-// Owner must stay index 0 — it is the fallback session subject for gating.
-export const INITIAL_STAFF: StaffMember[] = [
-  {
-    id: 's-admin',
-    firstName: 'Admin', lastName: 'User',
-    role: 'owner', status: 'active',
-    email: '', phone: '',
-    shiftStart: '10:00', shiftEnd: '22:00',
-    shiftIds: ['sw-morning', 'sw-evening', 'sw-night', 'sw-own'],
-    employmentType: 'salaried', monthlySalary: 0, hourlyRate: 0,
-    hireDate: '',
-    daysAvailable: [...WEEK_DAYS],
-    pin: '333333',
-  },
-  {
-    id: 's-manager',
-    firstName: 'Manager', lastName: 'User',
-    role: 'manager', status: 'active',
-    email: '', phone: '',
-    shiftStart: '08:00', shiftEnd: '16:00',
-    shiftIds: ['sw-morning', 'sw-evening', 'sw-night', 'sw-own'],
-    employmentType: 'salaried', monthlySalary: 0, hourlyRate: 0,
-    hireDate: '',
-    daysAvailable: [...WEEK_DAYS],
-    pin: '222222',
-  },
-  {
-    id: 's-cashier',
-    firstName: 'Cashier', lastName: 'User',
-    role: 'cashier', status: 'active',
-    email: '', phone: '',
-    shiftStart: '14:00', shiftEnd: '22:00',
-    shiftIds: ['sw-morning', 'sw-evening', 'sw-night', 'sw-own'],
-    employmentType: 'salaried', monthlySalary: 0, hourlyRate: 0,
-    hireDate: '',
-    daysAvailable: [...WEEK_DAYS],
-    pin: '111111',
-  },
-  {
-    id: 's-waiter',
-    firstName: 'Waiter', lastName: 'User',
-    role: 'waiter', status: 'active',
-    email: '', phone: '',
-    shiftStart: '14:00', shiftEnd: '22:00',
-    shiftIds: ['sw-evening'],
-    employmentType: 'salaried', monthlySalary: 0, hourlyRate: 0,
-    hireDate: '',
-    daysAvailable: [...WEEK_DAYS],
-    pin: '444444',
-  },
-];
+// No seed accounts: a fresh install starts with ZERO staff and nobody can sign
+// in until the first owner is created (first-run flow; see session-store).
+// Role definitions and permissions below are kept — they describe roles, not
+// people. Never re-add default people or default PINs here.
+export const INITIAL_STAFF: StaffMember[] = [];
 
 // ---- Roles & Permissions ----
 export const PERMISSIONS = [
@@ -899,4 +846,3 @@ export function validateStaffForm(form: StaffMember, all: StaffMember[]): StaffE
 
   return e;
 }
-

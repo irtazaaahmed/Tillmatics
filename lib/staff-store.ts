@@ -26,6 +26,7 @@ import {
   INITIAL_ADJUSTMENTS,
   ADJUSTMENT_META,
   STANDARD_DAY_HOURS,
+  WEEK_DAYS,
   WORKING_DAYS_PER_MONTH,
   DEFAULT_LATENESS_RULE,
   DEFAULT_ATTENDANCE_POLICY,
@@ -79,15 +80,37 @@ import {
   type OvertimeRule,
 } from '@/lib/overtime-rule';
 import { readStored, wrap } from '@/lib/staff-storage';
-import { hashPin, isHashedPin } from '@/lib/pin-security';
+import { hashPin, isHashedPin, verifyPin } from '@/lib/pin-security';
+
+// Legacy seed PINs from before seed accounts were removed. MIGRATION DETECTION
+// ONLY — used to flag existing accounts still on a default PIN. Never used to
+// create accounts or sign anyone in.
+const LEGACY_DEFAULT_PIN_BY_ROLE: Record<string, string> = {
+  owner: '333333',
+  manager: '222222',
+  cashier: '111111',
+  waiter: '444444',
+};
 
 function normalizeStaffPins(list: StaffMember[]): { list: StaffMember[]; changed: boolean } {
   let changed = false;
   const next = list.map((m) => {
     const raw = (m.pin ?? '').trim();
-    if (!raw || isHashedPin(raw) || !/^\d{6}$/.test(raw)) return m;
+    const pin = raw && !isHashedPin(raw) && /^\d{6}$/.test(raw) ? hashPin(raw) : m.pin;
+    // Legacy-default migration: flag while the PIN still verifies against the
+    // role's old seed default; clear as soon as it no longer does (this also
+    // clears the flag when the PIN is changed via the existing Staff form,
+    // which saves through setStaff → here).
+    const legacyPin = LEGACY_DEFAULT_PIN_BY_ROLE[m.role];
+    const pinChangeRequired =
+      legacyPin && pin
+        ? verifyPin(legacyPin, pin)
+          ? true
+          : undefined
+        : m.pinChangeRequired;
+    if (pin === m.pin && pinChangeRequired === m.pinChangeRequired) return m;
     changed = true;
-    return { ...m, pin: hashPin(raw) };
+    return { ...m, pin, pinChangeRequired };
   });
   return { list: changed ? next : list, changed };
 }
@@ -142,10 +165,10 @@ let payrollRuns: Record<string, PayrollRun> = {};
 // Persisted "paid" ledger keyed by `${period}:${staffId}` → true once paid, so
 // running payroll survives tab remounts and reloads.
 let paidLedger: Record<string, boolean> = {};
-// The currently "signed-in" staff member. This is the missing session concept:
-// every permission check resolves against THIS user's role, and audit entries
-// are attributed to them. Defaults to the owner.
-let currentUserId: string = INITIAL_STAFF[0]?.id ?? '';
+// The currently "signed-in" staff member. Permission checks resolve against
+// THIS user's role and audit entries are attributed to them. Empty = nobody
+// signed in; there is no default/owner fallback user.
+let currentUserId = '';
 // Global "Cashier View" filter. Lives in the store (not component state) so it
 // persists as the admin shell remounts this module for each sub-tab.
 let cashierDetached = false;
@@ -172,7 +195,6 @@ const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
 const STAFF_PURGE_KEY = 'rms:staff-purged-dummy-v1';
-const DUMMY_STAFF_ALL_SHIFTS_KEY = 'rms:staff-dummy-all-shifts-v1';
 
 let hydrated = false;
 function hydrate() {
@@ -199,35 +221,11 @@ function hydrate() {
     // Every read goes through the versioned envelope: a value saved before
     // versioning existed arrives un-wrapped and is migrated rather than dropped.
     const loadedStaff = readStored(window.localStorage.getItem(STAFF_KEY), staff);
-    // A profile that saved its roster before these defaults existed must still
-    // show them. Matching on id means an edited default is never overwritten.
-    const missing = INITIAL_STAFF.filter((d) => !loadedStaff.some((m) => m.id === d.id));
-    const combined = missing.length ? [...loadedStaff, ...missing] : loadedStaff;
-    const normalized = normalizeStaffPins(combined);
+    // No seed staff is ever merged in: the stored roster is the whole roster.
+    // (Fresh install = empty array = nobody can sign in yet.)
+    const normalized = normalizeStaffPins(loadedStaff);
     staff = normalized.list;
     if (normalized.changed) persist(STAFF_KEY, staff);
-    // One-time backfill: the dummy Admin/Manager/Cashier are assigned to
-    // every shift window. Marker-guarded so roster edits made afterwards in
-    // Staff ▸ Employees are never overwritten (the by-id seed merge above
-    // cannot update records that already exist on the device).
-    try {
-      if (window.localStorage.getItem(DUMMY_STAFF_ALL_SHIFTS_KEY) !== 'done') {
-        const allWindowIds = INITIAL_SHIFT_TEMPLATES.map((w) => w.id);
-        const DUMMY_IDS = new Set(['s-admin', 's-manager', 's-cashier']);
-        let backfilled = false;
-        staff = staff.map((m) => {
-          if (!DUMMY_IDS.has(m.id)) return m;
-          const next = [...new Set([...(m.shiftIds ?? []), ...allWindowIds])];
-          if (next.length === (m.shiftIds ?? []).length) return m;
-          backfilled = true;
-          return { ...m, shiftIds: next };
-        });
-        if (backfilled) persist(STAFF_KEY, staff);
-        window.localStorage.setItem(DUMMY_STAFF_ALL_SHIFTS_KEY, 'done');
-      }
-    } catch {
-      /* ignore quota / privacy mode */
-    }
     permissions = readStored(window.localStorage.getItem(PERMS_KEY), permissions);
     shifts = readStored(window.localStorage.getItem(SHIFTS_KEY), shifts);
     attendance = readStored(window.localStorage.getItem(ATT_KEY), attendance);
@@ -238,6 +236,8 @@ function hydrate() {
     adjustments = readStored(window.localStorage.getItem(ADJ_KEY), adjustments);
     paidLedger = readStored(window.localStorage.getItem(PAID_KEY), paidLedger);
     currentUserId = readStored(window.localStorage.getItem(SESSION_KEY), currentUserId);
+    // A stored id that no longer resolves to a real staff record is signed out.
+    if (currentUserId && !staff.some((m) => m.id === currentUserId)) currentUserId = '';
     shiftTemplates = readStored(window.localStorage.getItem(TEMPLATES_KEY), shiftTemplates);
     previousWeekShifts = readStored(window.localStorage.getItem(PREV_SHIFTS_KEY), previousWeekShifts);
     payrollRuns = readStored(window.localStorage.getItem(RUNS_KEY), payrollRuns);
@@ -351,6 +351,70 @@ export function setStaff(u: Updater<StaffMember[]>) {
   staff = normalizeStaffPins(resolve(u, staff)).list;
   persist(STAFF_KEY, staff);
   emit();
+}
+
+/**
+ * First-run setup: create the one owner account on a fresh install.
+ * Succeeds ONLY while the roster is empty. The PIN is validated with the same
+ * rules as the Staff form (exactly 6 digits, unique — validateStaffForm in
+ * staff-data.ts) and stored hashed via setStaff → normalizeStaffPins.
+ * Returns the stored staff record (hashed PIN); throws Error on any failure.
+ */
+export function createFirstOwner(input: { name: string; pin: string }): StaffMember {
+  hydrate();
+  if (staff.length > 0) throw new Error('An owner account already exists.');
+  const name = (input.name ?? '').trim();
+  if (!name) throw new Error('Owner name is required.');
+  const pin = (input.pin ?? '').trim();
+  if (!/^\d{6}$/.test(pin)) throw new Error('PIN must be exactly 6 digits.');
+  if (staff.some((s) => verifyPin(pin, s.pin))) throw new Error('This PIN is already used by another staff member.');
+  if (verifyPin(LEGACY_DEFAULT_PIN_BY_ROLE.owner, pin)) throw new Error('Choose a PIN other than the old default.');
+  const [firstName, ...rest] = name.split(/\s+/);
+  const member: StaffMember = {
+    id: uid('s'),
+    firstName,
+    lastName: rest.join(' '),
+    role: 'owner',
+    status: 'active',
+    email: '',
+    phone: '',
+    shiftStart: '10:00',
+    shiftEnd: '22:00',
+    employmentType: 'salaried',
+    monthlySalary: 0,
+    hourlyRate: 0,
+    hireDate: '',
+    daysAvailable: [...WEEK_DAYS],
+    pin,
+  };
+  setStaff((prev) => [...prev, member]);
+  const created = staff.find((s) => s.id === member.id);
+  if (!created) throw new Error('Could not create the owner account.');
+  return created;
+}
+
+/**
+ * Change a staff member's POS PIN (same validation/hashing as the Staff form,
+ * via setStaff → normalizeStaffPins) and clear the legacy-default
+ * pinChangeRequired flag. The new PIN must be 6 digits, unique across staff,
+ * and not the role's legacy default. Returns the stored record; throws Error
+ * on any failure.
+ */
+export function changeStaffPin(staffId: string, newPin: string): StaffMember {
+  hydrate();
+  const target = staff.find((s) => s.id === staffId);
+  if (!target) throw new Error('Staff member not found.');
+  const pin = (newPin ?? '').trim();
+  if (!/^\d{6}$/.test(pin)) throw new Error('PIN must be exactly 6 digits.');
+  if (staff.some((s) => s.id !== staffId && verifyPin(pin, s.pin))) throw new Error('This PIN is already used by another staff member.');
+  const legacyPin = LEGACY_DEFAULT_PIN_BY_ROLE[target.role];
+  if (legacyPin && verifyPin(legacyPin, pin)) throw new Error('Choose a PIN other than the old default.');
+  setStaff((prev) =>
+    prev.map((s) => (s.id === staffId ? { ...s, pin, pinChangeRequired: undefined } : s)),
+  );
+  const updated = staff.find((s) => s.id === staffId);
+  if (!updated) throw new Error('Staff member not found.');
+  return updated;
 }
 
 /** Assign or unassign a staff member to/from a shift window */
@@ -572,7 +636,7 @@ const serverLeave = () => INITIAL_LEAVE;
 const serverAdjustments = () => INITIAL_ADJUSTMENTS;
 const EMPTY_PAID: Record<string, boolean> = {};
 const serverPaidLedger = () => EMPTY_PAID;
-const serverCurrentUserId = () => INITIAL_STAFF[0]?.id ?? '';
+const serverCurrentUserId = () => '';
 
 export function useStaff(): StaffMember[] {
   return useSyncExternalStore(subscribe, getStaff, serverStaff);

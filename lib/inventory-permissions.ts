@@ -132,12 +132,13 @@ interface PermissionState {
   separationOfDuties: boolean;
 }
 
-// The default actor is the Owner with SoD OFF, so nothing that worked before
-// this layer existed is suddenly blocked. Tests / the UI opt into stricter
-// setups explicitly.
+// No fallback actor: until the signed-in user is wired in via setCurrentActor
+// (session-store signIn), the actor is an empty viewer who holds no restricted
+// permission. Separation of duties is ON by default.
+const NO_ACTOR: Actor = { user: '', role: 'viewer' };
 let state: PermissionState = {
-  actor: { user: 'Owner', role: 'owner' },
-  separationOfDuties: false,
+  actor: NO_ACTOR,
+  separationOfDuties: true,
 };
 
 const listeners = new Set<() => void>();
@@ -158,6 +159,12 @@ export function getCurrentActor(): Actor {
 
 export function setCurrentActor(actor: Actor) {
   state = { ...state, actor };
+  emit();
+}
+
+/** Clear the signed-in actor (logout). Back to the empty viewer: no permissions. */
+export function clearCurrentActor() {
+  state = { ...state, actor: NO_ACTOR };
   emit();
 }
 
@@ -189,6 +196,13 @@ export function can(perm: InventoryPermission): boolean {
  */
 export function authorize(perm: InventoryPermission): AuthResult {
   const actor = state.actor;
+  if (!actor.user) {
+    return {
+      ok: false,
+      actor,
+      reason: 'No user is signed in. Sign in with a staff PIN to perform this action.',
+    };
+  }
   if (!roleCan(actor.role, perm)) {
     return {
       ok: false,

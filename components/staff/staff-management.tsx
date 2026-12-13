@@ -471,25 +471,25 @@ function useRoleMeta(): (role: string) => RoleMeta & { key: string } {
   };
 }
 
-// The signed-in staff member (session). Resolves the currentUserId against the
-// live staff list. The id is empty on a clean slate and stale once the record it
-// pointed at is removed, so fall back to an owner before the first member: a
-// low-privilege first hire must not lock the admin out of their own module.
+// The signed-in staff member (session), resolved against the live staff list.
+// No signed-in user (or a stale id) resolves to null — never to owner/staff[0]:
+// guessing a privileged user is how a logged-out screen acts as the owner.
 function useCurrentUser(): StaffMember | null {
   const staff = useStaff();
   const id = useCurrentUserId();
-  return staff.find((s) => s.id === id) ?? staff.find((s) => s.role === 'owner') ?? staff[0] ?? null;
+  return staff.find((s) => s.id === id) ?? null;
 }
 
 // Whether the signed-in user's role holds a given permission — the real gate
 // the module enforces. The owner always passes.
 function useCan(perm: Permission): boolean {
   const user = useCurrentUser();
+  const staff = useStaff();
   const permissions = usePermissions();
   const customRoles = useCustomRoles();
-  // Null only means the roster is empty (see useCurrentUser), and this module
-  // mounts exclusively behind the admin PIN — so the first hire stays addable.
-  if (!user) return true;
+  // A null user passes only while the roster is truly empty (first hire,
+  // before any sign-in exists). With staff on record, no sign-in = no permission.
+  if (!user) return staff.length === 0;
   if (user.role === 'owner') return true;
   return roleHasPermission(user.role, perm, permissions, customRoles);
 }
