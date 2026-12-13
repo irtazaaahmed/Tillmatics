@@ -92,6 +92,7 @@ function SplitHeaderAddButton({ label, onPrimary }: { label: string; onPrimary: 
  * 863 KB chunk that downloaded in full on every login.
  */
 const OverviewDashboard = dynamic(() => import('@/components/admin/overview'), { ssr: false, loading: () => <TableSkeleton /> });
+const ReportsScreen = dynamic(() => import('@/components/reports/reports-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const CashierScreen = dynamic(() => import('@/components/cashier/cashier-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const LiveOrders = dynamic(() => import('@/components/operations/live-orders'), { ssr: false, loading: () => <TableSkeleton /> });
 const HeldOrders = dynamic(() => import('@/components/operations/held-orders'), { ssr: false, loading: () => <TableSkeleton /> });
@@ -1209,7 +1210,9 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <WaiterConsole />
           ) : activeTab === 'rider-console' ? (
             <RiderConsole />
-          ) : /^(rpt|rptg|rptgrp)-/.test(activeTab) ? null : activeItem ? (
+          ) : /^(rpt|rptg|rptgrp)-/.test(activeTab) ? (
+            <ReportsScreen reportId={activeTab} />
+          ) : activeItem ? (
             <TabSlot label={activeItem.label} />
           ) : null}
         </main>
