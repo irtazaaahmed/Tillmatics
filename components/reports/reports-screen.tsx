@@ -7,7 +7,7 @@
 // say so, instead of pretending a filter did something.
 
 import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { ChevronDown, Search } from 'lucide-react';
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { AXIS_TICK, ChartTooltip, TOOLTIP_CURSOR } from '@/components/reports/chart-ui';
 import { Panel, ReportControls, StatCard, type PeriodOption } from '@/components/reports/report-ui';
@@ -158,11 +158,13 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
   const [periodId, setPeriodId] = useState('30d');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(() => initialFor(reportId));
+  const [openReportGroup, setOpenReportGroup] = useState<string | null>(null);
   const [prevReportId, setPrevReportId] = useState(reportId);
   if (prevReportId !== reportId) {
     setPrevReportId(reportId);
     setQuery('');
     setSelected(initialFor(reportId));
+    setOpenReportGroup(null);
   }
   const group = GROUPS.find((g) => g.id === reportId) ?? GROUPS.find((g) => g.reports.includes(reportId));
   const effectiveId = group ? selected : reportId;
@@ -1103,22 +1105,68 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
 
   return (
     <div className="flex flex-col gap-4">
-      {group && group.reports.length > 1 ? (
-        <div className="flex flex-col gap-2">
-          <p className="text-xs font-bold uppercase tracking-wider text-gray-400">{group.label}</p>
-          <div className="flex flex-wrap gap-1.5">
-          {group.reports.map((rid) => (
-            <button
-              key={rid}
-              type="button"
-              onClick={() => setSelected(rid)}
-              className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${rid === effectiveId ? 'bg-black text-white shadow-sm' : 'border border-gray-300 bg-white text-black hover:bg-black/5'}`}
-            >
-              {META[rid]?.title ?? rid}
-            </button>
-          ))}
-          </div>
-        </div>
+      {group ? (
+        <nav aria-label="Report categories" className="relative z-20 flex flex-wrap gap-1.5">
+          {(reportId.startsWith('rptg-') ? GROUPS.filter((g) => g.id.startsWith('rptg-')) : [group]).map((category) => {
+            const open = openReportGroup === category.id;
+            const active = category.reports.includes(effectiveId);
+            return (
+              <div
+                key={category.id}
+                className="relative"
+                onMouseEnter={() => setOpenReportGroup(category.id)}
+                onMouseLeave={() => setOpenReportGroup(null)}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) setOpenReportGroup(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    setOpenReportGroup(null);
+                    event.currentTarget.querySelector('button')?.focus();
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  aria-controls={`report-dropdown-${category.id}`}
+                  onClick={() => setOpenReportGroup(open ? null : category.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'ArrowDown') {
+                      event.preventDefault();
+                      setOpenReportGroup(category.id);
+                    }
+                  }}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${active ? 'bg-black text-white shadow-sm' : 'border border-gray-300 bg-white text-black hover:bg-black/5'}`}
+                >
+                  {category.label}
+                  <ChevronDown className={`h-3.5 w-3.5 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
+                </button>
+                {open && (
+                  <div id={`report-dropdown-${category.id}`} className="absolute left-0 top-full z-30 w-72 max-w-[calc(100vw-2rem)] pt-1.5">
+                    <div className="max-h-80 overflow-y-auto rounded-lg border border-gray-300 bg-white p-1.5 shadow-lg">
+                      {category.reports.map((rid) => (
+                        <button
+                          key={rid}
+                          type="button"
+                          aria-current={rid === effectiveId ? 'page' : undefined}
+                          onClick={() => {
+                            setSelected(rid);
+                            setQuery('');
+                            setOpenReportGroup(null);
+                          }}
+                          className={`block w-full rounded-md px-3 py-2 text-left text-sm font-semibold transition-colors ${rid === effectiveId ? 'bg-black text-white' : 'text-black hover:bg-black/5 focus-visible:bg-black/5'}`}
+                        >
+                          {META[rid]?.title ?? rid}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </nav>
       ) : null}
       <ReportControls description={meta.blurb} period={periodId} onPeriodChange={setPeriodId} periods={periods} />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
