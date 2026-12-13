@@ -78,9 +78,9 @@ export interface TaxDayRow {
 }
 
 /**
- * Group stamped tax by business date, newest first. A cancelled or reversed order
- * is excluded the same way the finance rollup excludes it — tax was never kept on
- * a sale that was unwound.
+ * Group stamped tax by business date, newest first. A cancelled, reversed or
+ * refunded order is excluded the same way the finance rollup excludes it — tax
+ * was never kept on a sale that was unwound.
  */
 export function taxRowsByDay(
   orders: TaxableOrder[],
@@ -88,7 +88,7 @@ export function taxRowsByDay(
 ): TaxDayRow[] {
   const byDay = new Map<string, TaxableOrder[]>();
   for (const o of orders) {
-    if (o.status === 'CANCELLED' || o.status === 'REVERSED') continue;
+    if (o.status === 'CANCELLED' || o.status === 'REVERSED' || o.status === 'REFUNDED') continue;
     const d = dateOf(o);
     const bucket = byDay.get(d);
     if (bucket) bucket.push(o);

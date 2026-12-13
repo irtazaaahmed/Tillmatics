@@ -57,6 +57,12 @@ export function reverseOrder<T extends ActionableOrder>(
   const creditBalance = order.credit ?? 0;
   const amountReceived = order.amountReceived ?? (order.cash ?? 0) + (order.online ?? 0) + (order.card ?? 0);
 
+  // Change money is never reversible: only the amount tendered toward the
+  // bill (capped at the bill total), net of anything already reversed.
+  // Mirrors refund-service's cap pattern.
+  const paidTowardBill = Math.min(amountReceived, order.total || 0);
+  const priorReversed = order.reversalAmount ?? 0;
+
   // Calculate reversed amount based on reversal type
   let reversalAmount = 0;
   let newStatus: CompletedOrder['status'] = order.status;
@@ -67,12 +73,12 @@ export function reverseOrder<T extends ActionableOrder>(
     // (PARTIAL/PAID before it was cancelled), so reverse whatever was received.
     reversalAmount =
       order.status === 'PARTIAL' || order.status === 'PAID' || order.status === 'CANCELLED'
-        ? amountReceived
+        ? priorReversed + Math.max(0, paidTowardBill - priorReversed)
         : 0;
     newStatus = 'REVERSED';
   } else if (reversalType === 'PARTIAL' && partialAmount !== undefined) {
     // Partial reversal: reverse specified amount only
-    reversalAmount = Math.min(partialAmount, amountReceived);
+    reversalAmount = Math.max(0, Math.min(partialAmount, paidTowardBill - priorReversed));
     // Keep status as PARTIAL for partial reversals
     newStatus = order.status;
   }
@@ -128,6 +134,12 @@ export function refundOrder<T extends ActionableOrder>(
   const creditBalance = order.credit ?? 0;
   const amountReceived = order.amountReceived ?? (order.cash ?? 0) + (order.online ?? 0) + (order.card ?? 0);
 
+  // Change money is never refundable: only the amount tendered toward the
+  // bill (capped at the bill total), net of anything already refunded.
+  // Mirrors refund-service's cap pattern.
+  const paidTowardBill = Math.min(amountReceived, order.total || 0);
+  const priorRefunded = order.refundAmount ?? 0;
+
   // Calculate refund amount based on refund type
   let refundAmount = 0;
   let newStatus: CompletedOrder['status'] = order.status;
@@ -136,12 +148,12 @@ export function refundOrder<T extends ActionableOrder>(
     // Full refund: refund all paid amount
     refundAmount =
       order.status === 'PARTIAL' || order.status === 'PAID' || order.status === 'CANCELLED'
-        ? amountReceived
+        ? priorRefunded + Math.max(0, paidTowardBill - priorRefunded)
         : 0;
     newStatus = 'REFUNDED';
   } else if (refundType === 'PARTIAL' && partialAmount !== undefined) {
     // Partial refund: refund specified amount only
-    refundAmount = Math.min(partialAmount, amountReceived);
+    refundAmount = Math.max(0, Math.min(partialAmount, paidTowardBill - priorRefunded));
     // Keep status as PARTIAL for partial refunds
     newStatus = order.status;
   }
