@@ -37,7 +37,6 @@ const electronBin = req('electron'); // resolves to this repo's electron.exe
 const DEV_RUNNER = path.join(cwd, 'scripts', 'dev-run.mjs');
 const SHELL_MAIN = path.join(cwd, 'electron', 'main.cjs');
 const REPO = cwd.toLowerCase().replace(/\\/g, '/');
-const FALLBACK_URL = `http://localhost:${Number(process.env.PORT ?? 3000)}`;
 
 /* ─────────────────────── previous shell cleanup ─────────────────────── */
 
@@ -99,51 +98,68 @@ const server = spawn(process.execPath, [DEV_RUNNER, '--no-open', ...(PROD ? ['--
 server.stdout.on('data', (d) => process.stdout.write(d));
 server.stderr.on('data', (d) => process.stderr.write(d));
 
+let shell;
+let shuttingDown;
+function shutdown(code) {
+  if (shuttingDown) return shuttingDown;
+  shuttingDown = (async () => {
+    for (const child of [shell, server]) {
+      if (!child?.pid) continue;
+      try {
+        if (IS_WIN) {
+          await execFileP('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+            timeout: 10_000,
+            windowsHide: true,
+          });
+        } else {
+          child.kill('SIGTERM');
+        }
+      } catch {
+        /* already gone */
+      }
+    }
+    process.exit(code);
+  })();
+  return shuttingDown;
+}
+process.on('SIGINT', () => shutdown(130));
+process.on('SIGTERM', () => shutdown(143));
+server.on('error', (err) => {
+  console.error('[app] Could not start the server:', err.message);
+  void shutdown(1);
+});
+server.on('exit', (code) => shutdown(typeof code === 'number' ? code : 1));
+
 let url = '';
+let output = '';
 server.stdout.on('data', (d) => {
-  const m = String(d).match(/Local:\s+(http:\/\/localhost:\d+)/);
+  output = (output + String(d)).slice(-8192);
+  const m = output.match(/Local:\s+(http:\/\/localhost:\d+)(?=\s)/);
   if (m && !url) url = m[1];
 });
 
 const start = Date.now();
-while (!url && Date.now() - start < 180_000 && server.exitCode === null) {
+while (!url && !shuttingDown && Date.now() - start < 180_000 && server.exitCode === null) {
   await delay(200);
 }
-if (server.exitCode !== null) process.exit(server.exitCode);
+if (shuttingDown) await shuttingDown;
+if (server.exitCode !== null) await shutdown(server.exitCode);
 if (!url) {
-  console.warn(`[app] Dev server did not report a port; falling back to ${FALLBACK_URL}.`);
-  url = FALLBACK_URL;
+  console.error('[app] Timed out waiting for the server to report its port.');
+  await shutdown(1);
 }
 
 console.log(`\n[app] Opening the desktop shell on ${url}\n`);
-const shell = spawn(electronBin, [SHELL_MAIN, url], { cwd, stdio: 'inherit' });
-
-let shuttingDown = false;
-async function shutdown(code) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  for (const child of [shell, server]) {
-    try {
-      if (IS_WIN && child.pid) {
-        await execFileP('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
-          timeout: 10_000,
-          windowsHide: true,
-        });
-      } else {
-        child.kill('SIGTERM');
-      }
-    } catch {
-      /* already gone */
-    }
-  }
-  process.exit(code);
-}
+shell = spawn(electronBin, [SHELL_MAIN, url], { cwd, stdio: 'inherit' });
 
 shell.on('error', (err) => {
   console.error('[app] Could not start the desktop shell:', err.message);
   shutdown(1);
 });
-server.on('exit', () => shutdown(0));
 
-const [shellCode] = await once(shell, 'exit');
-await shutdown(typeof shellCode === 'number' ? shellCode : 0);
+try {
+  const [shellCode] = await once(shell, 'exit');
+  await shutdown(typeof shellCode === 'number' ? shellCode : 0);
+} catch {
+  await shutdown(1);
+}
