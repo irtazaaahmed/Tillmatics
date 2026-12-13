@@ -132,6 +132,14 @@ const GROUPS: { id: string; label: string; reports: string[] }[] = [
   { id: 'rptgrp-fleet', label: 'Fleet Report', reports: ['rpt-delivery'] },
   { id: 'rptgrp-compliance', label: 'COM Report', reports: ['rpt-compliance'] },
   { id: 'rptgrp-admin', label: 'Admin Report', reports: ['rpt-audit'] },
+  // Reports main tab flyout: only these group tabs show in the sidebar;
+  // the group's reports appear as pills on the page.
+  { id: 'rptg-sales', label: 'Sales & Till', reports: ['rpt-sales', 'rpt-items', 'rpt-channels', 'rpt-leakage', 'rpt-payments'] },
+  { id: 'rptg-inventory', label: 'Inventory & Purchases', reports: ['rpt-foodcost', 'rpt-stock', 'rpt-wastage', 'rpt-purchases'] },
+  { id: 'rptg-finance', label: 'Finance & Accounting', reports: ['rpt-pnl', 'rpt-balance', 'rpt-ledger', 'rpt-settlement', 'rpt-ageing', 'rpt-tax', 'rpt-petty'] },
+  { id: 'rptg-staff', label: 'Staff & Payroll', reports: ['rpt-attendance', 'rpt-payroll', 'rpt-labour'] },
+  { id: 'rptg-customers', label: 'Customers & Marketing', reports: ['rpt-customers', 'rpt-loyalty', 'rpt-campaigns', 'rpt-feedback'] },
+  { id: 'rptg-delivery', label: 'Delivery, FOH & Control', reports: ['rpt-delivery', 'rpt-reservations', 'rpt-compliance', 'rpt-audit'] },
 ];
 
 const initialFor = (id: string) => {
@@ -151,7 +159,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
     setQuery('');
     setSelected(initialFor(reportId));
   }
-  const group = GROUPS.find((g) => g.id === reportId || g.reports.includes(reportId));
+  const group = GROUPS.find((g) => g.id === reportId) ?? GROUPS.find((g) => g.reports.includes(reportId));
   const effectiveId = group ? selected : reportId;
   const age = Math.max(1, Math.floor(getOldestOrderAge()));
   const periods: PeriodOption[] = useMemo(

@@ -276,6 +276,19 @@ const NAV_ITEMS: AdminNavItem[] = [
     ],
   },
   {
+    id: 'reports',
+    label: 'Reports',
+    icon: FileBarChart,
+    children: [
+      { id: 'rptg-sales', label: 'Sales & Till', icon: TrendingUp },
+      { id: 'rptg-inventory', label: 'Inventory & Purchases', icon: Boxes },
+      { id: 'rptg-finance', label: 'Finance & Accounting', icon: Calculator },
+      { id: 'rptg-staff', label: 'Staff & Payroll', icon: Users },
+      { id: 'rptg-customers', label: 'Customers & Marketing', icon: Megaphone },
+      { id: 'rptg-delivery', label: 'Delivery, FOH & Control', icon: Truck },
+    ],
+  },
+  {
     id: 'pos',
     label: 'Orders',
     icon: ShoppingCart,
