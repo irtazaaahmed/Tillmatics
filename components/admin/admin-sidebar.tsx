@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useBrand } from '@/lib/brand-store';
 import { ChevronRight, LogOut, Menu, PanelLeftClose, MonitorPlay } from 'lucide-react';
 
@@ -18,6 +18,9 @@ export interface AdminNavItem {
   dot?: boolean;
   /** Child items — presence turns this entry into an expandable group. */
   children?: AdminNavItem[];
+  /** Optional flyout section header for this child (e.g. a Reports group).
+   *  Rendered when it differs from the previous child's — other groups omit it. */
+  subgroup?: string;
 }
 
 interface AdminSidebarProps {
@@ -254,7 +257,7 @@ export default function AdminSidebar({
           <div
             ref={flyoutRef}
             style={{ top: flyoutPos.top, left: flyoutPos.left, maxHeight: flyoutPos.maxHeight }}
-            className="scrollbar-hide fixed z-50 w-48 overflow-y-auto rounded-xl border border-white/10 bg-black py-2 shadow-xl"
+            className={`scrollbar-hide fixed z-50 ${group.id === 'reports' ? 'w-64' : 'w-48'} overflow-y-auto rounded-xl border border-white/10 bg-black py-2 shadow-xl`}
             onMouseEnter={() => openFlyout(group.id)}
             onMouseLeave={closeFlyoutDelayed}
           >
@@ -263,11 +266,18 @@ export default function AdminSidebar({
               <BadgeIndicator item={group} />
             </p>
             <ul className="flex flex-col gap-0.5 px-1.5">
-              {group.children?.map((child) => {
+              {group.children?.map((child, idx) => {
                 const childActive = child.id === activeId;
                 const ChildIcon = child.icon;
+                const showSubgroup = !!child.subgroup && child.subgroup !== group.children?.[idx - 1]?.subgroup;
                 return (
-                  <li key={child.id}>
+                  <Fragment key={child.id}>
+                    {showSubgroup ? (
+                      <li aria-hidden="true" className="px-2.5 pb-1 pt-2.5 text-[10px] font-bold uppercase tracking-wider text-white/40 first:pt-1">
+                        {child.subgroup}
+                      </li>
+                    ) : null}
+                    <li>
                     <button
                       onClick={() => {
                         onNavigate(child.id);
@@ -287,7 +297,8 @@ export default function AdminSidebar({
                       <span className="flex-1 text-left">{child.label}</span>
                       <BadgeIndicator item={child} />
                     </button>
-                  </li>
+                    </li>
+                  </Fragment>
                 );
               })}
             </ul>
