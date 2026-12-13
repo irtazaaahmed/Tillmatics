@@ -442,7 +442,7 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'tax-authorities', label: 'Tax Authorities', icon: Landmark },
       { id: 'equipment', label: 'Equipment', icon: Wrench },
       { id: 'documents', label: 'Licences', icon: Files },
-      { id: 'rptgrp-compliance', label: 'Compliance Report', icon: FileBarChart },
+      { id: 'rptgrp-compliance', label: 'COM Report', icon: FileBarChart },
     ],
   },
   {

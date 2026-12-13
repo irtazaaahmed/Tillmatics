@@ -130,7 +130,7 @@ const GROUPS: { id: string; label: string; reports: string[] }[] = [
   { id: 'rptgrp-marketing', label: 'Marketing Report', reports: ['rpt-campaigns'] },
   { id: 'rptgrp-foh', label: 'Front of House Report', reports: ['rpt-reservations'] },
   { id: 'rptgrp-fleet', label: 'Fleet Report', reports: ['rpt-delivery'] },
-  { id: 'rptgrp-compliance', label: 'Compliance Report', reports: ['rpt-compliance'] },
+  { id: 'rptgrp-compliance', label: 'COM Report', reports: ['rpt-compliance'] },
   { id: 'rptgrp-admin', label: 'Admin Report', reports: ['rpt-audit'] },
 ];
 
