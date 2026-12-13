@@ -156,15 +156,16 @@ export default function RootLayout({
         />
       </head>
       <body className="font-sans antialiased bg-background text-foreground">
-        <ThemeSync />
-        <DesktopStorageSync />
-        <DemoPurgeGate />
-        <ErpTableTagWidthSync />
-        <StandaloneThemeToggle />
-        <TooltipProvider>
-          {children}
-          {process.env.NODE_ENV === 'production' && process.env.VERCEL === '1' && <Analytics />}
-        </TooltipProvider>
+        <DesktopStorageSync>
+          <ThemeSync />
+          {process.env.NODE_ENV !== 'production' && <DemoPurgeGate />}
+          <ErpTableTagWidthSync />
+          <StandaloneThemeToggle />
+          <TooltipProvider>
+            {children}
+            {process.env.NODE_ENV === 'production' && process.env.VERCEL === '1' && <Analytics />}
+          </TooltipProvider>
+        </DesktopStorageSync>
       </body>
     </html>
   );

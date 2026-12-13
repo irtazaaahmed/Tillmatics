@@ -15,12 +15,30 @@
  * `localStorage`, which is keyed by ORIGIN — a `file://` origin would open an empty till.
  */
 
-const { app, BrowserWindow, ipcMain, session, dialog, safeStorage } = module.require('electron');
+const { app, BrowserWindow, ipcMain, session, dialog, safeStorage, shell, utilityProcess, crashReporter } = module.require('electron');
 const { createServer } = module.require('node:http');
 const {
-  createReadStream, existsSync, unlinkSync, writeFileSync, readFileSync, renameSync, mkdirSync, appendFileSync, promises: fsp,
+  createReadStream, existsSync, unlinkSync, writeFileSync, readFileSync, renameSync, mkdirSync, appendFileSync, copyFileSync, promises: fsp,
 } = module.require('node:fs');
-const { extname, join, normalize, sep } = module.require('node:path');
+const { extname, join, normalize, sep, isAbsolute } = module.require('node:path');
+const { installRecovery } = module.require('./recovery.cjs');
+
+// Existing tills were launched as a direct Electron script: retain that profile.
+const profileOverride = process.env.TILLMATICS_PROFILE_DIR;
+if (profileOverride && !isAbsolute(profileOverride)) throw new Error('TILLMATICS_PROFILE_DIR must be absolute');
+app.setPath('userData', profileOverride || join(app.getPath('appData'), 'Electron'));
+const hasInstanceLock = app.requestSingleInstanceLock();
+if (!hasInstanceLock) app.quit();
+let mainWindow;
+let desktopRecovery;
+let desktopRuntime;
+let retryMain;
+app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
 
 const DEV_URL = process.argv.find((a) => /^https?:\/\//.test(a));
 const OUT_DIR = join(__dirname, '..', 'out');
@@ -728,12 +746,14 @@ function storageFilePath() {
 
 function readStorageFile() {
   const file = storageFilePath();
-  if (!existsSync(file)) return {};
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    throw new Error('Invalid storage format');
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    desktopRecovery?.log('storage-read-failed');
+    throw new Error('Saved till data could not be read. Close Tillmatics and restore a verified backup before retrying. The original file has been preserved.');
   }
 }
 
@@ -741,10 +761,16 @@ let diskStoreCache = null;
 
 function writeStorageFile(next) {
   const file = storageFilePath();
-  mkdirSync(app.getPath('userData'), { recursive: true });
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(next), 'utf8');
-  renameSync(tmp, file);
+  try {
+    mkdirSync(app.getPath('userData'), { recursive: true });
+    writeFileSync(tmp, JSON.stringify(next), 'utf8');
+    if (existsSync(file)) copyFileSync(file, `${file}.bak`);
+    renameSync(tmp, file);
+  } catch {
+    desktopRecovery?.log('storage-write-failed');
+    throw new Error('Till data could not be saved. Check free disk space and folder access, then retry. Keep Tillmatics open until saving succeeds.');
+  }
 }
 
 ipcMain.handle('pos:vault-encrypt', (_event, plainText) => {
@@ -794,13 +820,21 @@ ipcMain.handle('pos:storage-save', (_event, payload) => {
       }
     }
   }
-  diskStoreCache = next;
   writeStorageFile(next);
+  diskStoreCache = next;
   return { ok: true };
 });
 
-app.on('before-quit', () => {
-  app.isQuitting = true;
+let stoppedRuntime = false;
+app.on('before-quit', () => { app.isQuitting = true; });
+app.on('will-quit', (event) => {
+  if (desktopRuntime && !stoppedRuntime) {
+    event.preventDefault();
+    stoppedRuntime = true;
+    void desktopRuntime.stop()
+      .catch((error) => desktopRecovery?.log('service-stop-failed', { code: error.code }))
+      .finally(() => app.quit());
+  }
 });
 
 /* --------------------------------- Window -------------------------------- */
@@ -822,6 +856,22 @@ async function createMainWindow() {
       sandbox: false,
     },
   });
+  mainWindow = win;
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+    // Hidden printer/WhatsApp windows must not keep a closed till running.
+    if (process.platform !== 'darwin' && !app.isQuitting) app.quit();
+  });
+  win.webContents.on('will-prevent-unload', (event) => {
+    const response = dialog.showMessageBoxSync(win, {
+      type: 'warning', title: 'Till data is still saving',
+      message: 'Keep Tillmatics open until your changes are saved.',
+      detail: 'A disk save is pending or has failed. Check the save notice and retry. Leaving now may lose recent changes.',
+      buttons: ['Keep open', 'Leave without saving'], defaultId: 0, cancelId: 0,
+    });
+    if (response === 1) event.preventDefault();
+    else app.isQuitting = false;
+  });
   win.setMenu(null);
   // The document's own <title> repaints the native title bar on load and on every route
   // change, so refusing the update is what keeps the bar empty rather than the option above.
@@ -833,11 +883,45 @@ async function createMainWindow() {
   });
   // A till never needs to leave itself: block popups and in-app navigation to sites.
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  const url = DEV_URL || (existsSync(join(OUT_DIR, 'index.html')) ? await startStaticServer() : DEV_FALLBACK);
-  await win.loadURL(url);
+  await win.loadFile(join(__dirname, 'starting.html'));
+  let url;
+  const retry = async () => {
+    if (app.isPackaged) url = await desktopRuntime.start();
+    else url ||= DEV_URL || (existsSync(join(OUT_DIR, 'index.html')) ? await startStaticServer() : DEV_FALLBACK);
+    let timer;
+    try {
+      await Promise.race([
+        win.loadURL(url),
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => {
+            win.webContents.stop();
+            reject(Object.assign(new Error('Load timed out'), { code: 'ERR_TIMED_OUT' }));
+          }, 30_000);
+        }),
+      ]);
+    } finally { clearTimeout(timer); }
+  };
+  retryMain = retry;
+  await desktopRecovery.attach(win, retry)();
 }
 
 app.whenReady().then(async () => {
+  if (!hasInstanceLock) return;
+  desktopRecovery = installRecovery({ app, BrowserWindow, ipcMain, shell, dialog });
+  try {
+    const crashDirectory = join(app.getPath('userData'), 'crash-reports');
+    mkdirSync(crashDirectory, { recursive: true });
+    app.setPath('crashDumps', crashDirectory);
+    crashReporter.start({ productName: 'Tillmatics', uploadToServer: false });
+  } catch (error) {
+    desktopRecovery.log('crash-reporter-start-failed', { code: error.code });
+  }
+  if (app.isPackaged) {
+    desktopRuntime = module.require('./runtime.cjs').createRuntime({
+      app, utilityProcess, log: desktopRecovery.log,
+      onFailure: () => { if (!app.isQuitting && mainWindow && retryMain) void desktopRecovery.show(mainWindow, retryMain, 'runtime-failed'); },
+    });
+  }
   // Web Serial is what the paired-port printers use; in the browser it is already on.
   try {
     session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(true));
@@ -849,7 +933,8 @@ app.whenReady().then(async () => {
     if (BrowserWindow.getAllWindows().length === 0) void createMainWindow();
   });
 }).catch((error) => {
-  dialog.showErrorBox('Restaurant POS ERP could not start', error instanceof Error ? error.message : String(error));
+  desktopRecovery?.log('startup-failed', { code: error.code });
+  dialog.showErrorBox('Tillmatics could not start', 'Close and reopen Tillmatics. If this continues, check the desktop-logs folder inside the application data folder.');
   app.quit();
 });
 

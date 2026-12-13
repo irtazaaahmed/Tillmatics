@@ -27,6 +27,11 @@ export default [
   ...vitals,
   ...nextTypeScript,
   {
+    files: ['electron/**/*.cjs'],
+    // Electron's main process and sandbox preload use native CommonJS.
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
+  {
     ignores: [
       '.next/**',
       '.qoder-backups/**',

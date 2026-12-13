@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<title>Tillmatics recovery</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#fafafa;color:#171717;font:15px system-ui,sans-serif;padding:clamp(20px,6vw,42px)}small{font-weight:700;letter-spacing:.1em;color:#737373}h1{font-size:27px;letter-spacing:-.04em;margin:20px 0 12px}p{line-height:1.6;color:#606060;max-width:490px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px}button{border:1px solid #ddd;border-radius:10px;background:white;padding:12px 18px;font:600 14px system-ui;cursor:pointer}button:first-child{background:#171717;color:white;border-color:#171717}button:disabled{opacity:.5;cursor:wait}button:focus-visible{outline:3px solid #999;outline-offset:3px}#status{font-size:13px;min-height:22px;margin-top:18px}
+</style></head><body>
+<small>TILLMATICS</small><h1>Let’s get your till back.</h1>
+<p>Close any other Tillmatics development window or service, then retry. If it still fails, open diagnostic logs or rerun the installer.</p>
+<p>Saved data stays in place. After recovery, check your last order and payment before repeating an action.</p>
+<div class="actions"><button id="retry">Retry loading</button><button id="logs">Open diagnostic logs</button></div>
+<p id="status" role="status" aria-live="polite"></p>
+<script src="recovery-ui.js"></script></body></html>

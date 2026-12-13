@@ -13,6 +13,7 @@
     "start": "next start",
     "desktop": "electron electron/main.cjs http://localhost:3000",
     "desktop:prod": "electron electron/main.cjs http://localhost:3100",
+    "desktop:package": "node scripts/package-desktop.mjs",
     "start:prod": "next start -p 3100",
     "lint": "eslint ."
   },
