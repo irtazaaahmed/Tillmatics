@@ -87,3 +87,6 @@ deepseek-harness/
 
 # Local runtime state (bridge/db files under .data)
 /.data/
+
+# isolated Electron dev profile (TILLMATICS_PROFILE_DIR)
+.till-profile/
