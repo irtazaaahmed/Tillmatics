@@ -237,10 +237,13 @@ export default function AdminSidebar({
           aria-label={collapsed ? group.label : undefined}
           className={`${baseItemClasses} ${
             hasActiveChild
-              ? 'text-white'
+              ? 'bg-white/10 text-white'
               : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
           } ${collapsed ? 'relative justify-center px-0' : ''}`}
         >
+          {hasActiveChild && !collapsed && (
+            <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-white" aria-hidden="true" />
+          )}
           <Icon className={`${iconTransition} flex-shrink-0 ${collapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 h-5 w-5 translate-x-0'}`} />
           <span className={`flex-1 overflow-hidden whitespace-nowrap pl-8 text-left ${labelTransition} ${collapsed ? 'opacity-0' : 'opacity-100'}`}>{group.label}</span>
           {!collapsed && <BadgeIndicator item={group} />}

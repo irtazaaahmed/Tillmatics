@@ -120,18 +120,18 @@ const META: Record<string, { title: string; blurb: string; snapshot?: boolean }>
 // One sidebar sub-tab per main tab ("Staff Report", "CRM Report", …); inside
 // the page, that area's reports show as tabs at the top. Individual rpt-*
 // ids still resolve to their group, so deep links keep working.
-const GROUPS: { id: string; reports: string[] }[] = [
-  { id: 'rptgrp-orders', reports: ['rpt-sales', 'rpt-items', 'rpt-channels', 'rpt-leakage', 'rpt-payments'] },
-  { id: 'rptgrp-inventory', reports: ['rpt-foodcost', 'rpt-stock', 'rpt-wastage', 'rpt-purchases'] },
-  { id: 'rptgrp-finance', reports: ['rpt-settlement', 'rpt-ageing', 'rpt-tax', 'rpt-petty'] },
-  { id: 'rptgrp-accounting', reports: ['rpt-pnl', 'rpt-balance', 'rpt-ledger'] },
-  { id: 'rptgrp-staff', reports: ['rpt-attendance', 'rpt-payroll', 'rpt-labour'] },
-  { id: 'rptgrp-crm', reports: ['rpt-customers', 'rpt-loyalty', 'rpt-feedback'] },
-  { id: 'rptgrp-marketing', reports: ['rpt-campaigns'] },
-  { id: 'rptgrp-foh', reports: ['rpt-reservations'] },
-  { id: 'rptgrp-fleet', reports: ['rpt-delivery'] },
-  { id: 'rptgrp-compliance', reports: ['rpt-compliance'] },
-  { id: 'rptgrp-admin', reports: ['rpt-audit'] },
+const GROUPS: { id: string; label: string; reports: string[] }[] = [
+  { id: 'rptgrp-orders', label: 'Orders Report', reports: ['rpt-sales', 'rpt-items', 'rpt-channels', 'rpt-leakage', 'rpt-payments'] },
+  { id: 'rptgrp-inventory', label: 'Inventory Report', reports: ['rpt-foodcost', 'rpt-stock', 'rpt-wastage', 'rpt-purchases'] },
+  { id: 'rptgrp-finance', label: 'Finance Report', reports: ['rpt-settlement', 'rpt-ageing', 'rpt-tax', 'rpt-petty'] },
+  { id: 'rptgrp-accounting', label: 'Accounting Report', reports: ['rpt-pnl', 'rpt-balance', 'rpt-ledger'] },
+  { id: 'rptgrp-staff', label: 'Staff Report', reports: ['rpt-attendance', 'rpt-payroll', 'rpt-labour'] },
+  { id: 'rptgrp-crm', label: 'CRM Report', reports: ['rpt-customers', 'rpt-loyalty', 'rpt-feedback'] },
+  { id: 'rptgrp-marketing', label: 'Marketing Report', reports: ['rpt-campaigns'] },
+  { id: 'rptgrp-foh', label: 'Front of House Report', reports: ['rpt-reservations'] },
+  { id: 'rptgrp-fleet', label: 'Fleet Report', reports: ['rpt-delivery'] },
+  { id: 'rptgrp-compliance', label: 'Compliance Report', reports: ['rpt-compliance'] },
+  { id: 'rptgrp-admin', label: 'Admin Report', reports: ['rpt-audit'] },
 ];
 
 const initialFor = (id: string) => {
@@ -1091,7 +1091,9 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
   return (
     <div className="flex flex-col gap-4">
       {group && group.reports.length > 1 ? (
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-col gap-2">
+          <p className="text-xs font-bold uppercase tracking-wider text-gray-400">{group.label}</p>
+          <div className="flex flex-wrap gap-1.5">
           {group.reports.map((rid) => (
             <button
               key={rid}
@@ -1102,6 +1104,7 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
               {META[rid]?.title ?? rid}
             </button>
           ))}
+          </div>
         </div>
       ) : null}
       <ReportControls description={meta.blurb} period={periodId} onPeriodChange={setPeriodId} periods={periods} />

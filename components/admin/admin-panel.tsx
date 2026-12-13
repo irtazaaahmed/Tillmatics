@@ -656,6 +656,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   );
 
   const activeItem = findNavItem(activeTab);
+  const activeParent = NAV_ITEMS.find((item) => item.children?.some((c) => c.id === activeTab));
   const showsRangeFilter = RANGE_TABS.includes(activeTab);
   // A screen publishes its rows when it mounts, so the button appears with the
   // table it writes. Unconditional hook; the list test is applied to the result.
@@ -786,7 +787,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             </div>
             <div className="flex flex-col">
                 <h1 className="text-lg font-bold leading-tight text-white text-balance">
-                  {activeItem?.label ?? 'Dashboard'}
+                  {activeParent ? `${activeParent.label} › ${activeItem?.label ?? 'Dashboard'}` : (activeItem?.label ?? 'Dashboard')}
                 </h1>
               <p className="text-xs text-white/60">{TAB_CAPTIONS[activeTab] ?? ''}</p>
             </div>
