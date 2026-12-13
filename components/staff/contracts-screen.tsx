@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Staff ▸ Contracts — Restaurant Employment Contracts, Gap Diagnostics, Probation & Print Sheet.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
@@ -350,7 +352,8 @@ export default function ContractsScreen() {
           />
         </div>
 
-        <Popover open={filterOpen} onOpenChange={setFilterOpen}>
+        <SubtabFilters>
+<Popover open={filterOpen} onOpenChange={setFilterOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -378,8 +381,7 @@ export default function ContractsScreen() {
             ))}
           </PopoverContent>
         </Popover>
-
-        <Popover open={kindOpen} onOpenChange={setKindOpen}>
+<Popover open={kindOpen} onOpenChange={setKindOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -407,6 +409,9 @@ export default function ContractsScreen() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        
 
         <Button onClick={() => openNew()} className="h-9 shrink-0">
           <Plus className="h-3.5 w-3.5" /> New Contract
@@ -555,7 +560,7 @@ export default function ContractsScreen() {
                               title="Edit contract"
                               className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100"
                             >
-                              <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                              <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                             </button>
                           </div>
                         </td>

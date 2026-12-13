@@ -249,7 +249,8 @@ export function StockMovementsCard({
         </div>
       </CardHeader>
       <CardContent className="px-0 pb-0">
-        <table data-erp-table="true" className="w-full">
+        <div className="overflow-x-auto">
+        <table data-erp-table="true" className="w-full min-w-[520px]">
           <thead>
             <tr className="border-b border-gray-100 text-left text-[11px] font-semibold text-gray-500 dark:text-gray-400">
               <th className="px-4 py-2">Date</th>
@@ -290,6 +291,7 @@ export function StockMovementsCard({
             )}
           </tbody>
         </table>
+        </div>
       </CardContent>
     </Card>
   );
@@ -324,7 +326,7 @@ export function ReorderQueueCard({
         <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto overscroll-contain rounded-lg border border-border bg-background" tabIndex={0} role="region" aria-label="Reorder Queue items">
           <table data-erp-table="true" className={`w-full table-auto border-collapse text-[11px]${!rows.length ? ' h-full' : ''}`}>
             <thead className="sticky top-0 z-10">
-              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm dark:border-gray-200 dark:bg-white dark:bg-none dark:text-black [&_th]:font-normal [&_th]:whitespace-nowrap">
+              <tr className="border-b border-white/10 bg-black text-left text-[11px] text-white/90 shadow-sm dark:border-gray-200 dark:bg-white dark:bg-none dark:text-black [&_th]:font-normal [&_th]:whitespace-nowrap">
                 <th className="px-4 py-3 text-left">Item</th>
                 <th className="px-4 py-3 text-left">On hand</th>
                 <th className="px-4 py-3 text-left">Par</th>
@@ -397,7 +399,7 @@ export function NotificationsCard({
           <span className="text-xs leading-snug text-muted-foreground">Recent alerts</span>
         </div>
         {unread > 0 && (
-          <span className="rounded-sm bg-gradient-to-b from-neutral-900 to-black px-2.5 py-1 text-[11px] font-semibold text-white">
+          <span className="rounded-sm bg-black px-2.5 py-1 text-[11px] font-semibold text-white">
             {unread} new
           </span>
         )}

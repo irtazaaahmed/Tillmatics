@@ -82,7 +82,7 @@ export function syncOutstandingAlerts(
         id: `sale-held-${h.id}`,
         type: 'hold',
         title: `${h.type} Order • Held`,
-        message: `${h.type} order with ${plural(h.orderItems.length)} parked on hold.`,
+        message: `${h.type} order with ${plural(h.orderItems?.length ?? (h as { items?: unknown[] }).items?.length ?? 0)} parked on hold.`,
         timestamp: h.createdAt || Date.now(),
         read: false,
         invoiceLabel: h.invoiceLabel,

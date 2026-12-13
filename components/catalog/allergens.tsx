@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
 import { useAllergens, setAllergens, type Allergen } from '@/lib/allergen-store';
@@ -75,7 +77,8 @@ export default function Allergens() {
           <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input aria-label="Search allergens" placeholder="Search allergens..." value={query} onChange={(event) => setQuery(event.target.value)} className="h-10 w-full rounded-lg border border-border bg-background pl-9 pr-3 text-sm outline-none focus:border-foreground" />
         </div>
-        <div className="relative w-40 shrink-0" ref={filterRef}>
+        <SubtabFilters>
+<div className="relative w-40 shrink-0" ref={filterRef}>
           <button
             type="button"
             aria-label="Filter allergen status"
@@ -111,6 +114,7 @@ export default function Allergens() {
             </div>
           )}
         </div>
+</SubtabFilters>
       </div>
 
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-sm">

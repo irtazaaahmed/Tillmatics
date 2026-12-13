@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useBrand } from '@/lib/brand-store';
-import { ChevronDown, ChevronRight, LogOut, Menu, PanelLeftClose, MonitorPlay } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronRight, LogOut, Menu, PanelLeftClose, MonitorPlay } from 'lucide-react';
 
 /**
  * A single navigation entry. May be a leaf (has an `id` that maps to a route)
@@ -142,7 +142,7 @@ export default function AdminSidebar({
   // attacks hard and settles smoothly, which reads faster than its clock time.
   const widthTransition = reducedMotion ? '' : 'transition-[width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]';
   const labelTransition = reducedMotion ? '' : 'transition-opacity duration-[160ms]';
-  const itemTransition = reducedMotion ? '' : 'transition-[color,background-color,padding] duration-[240ms] motion-reduce:transition-none';
+  const itemTransition = reducedMotion ? '' : 'transition-[color,background-color,padding] duration-150 motion-reduce:transition-none';
   const iconTransition = reducedMotion ? '' : 'transition-[left,transform,width,height] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]';
   const chevronTransition = reducedMotion ? '' : 'transition-transform duration-150';
 
@@ -198,7 +198,7 @@ export default function AdminSidebar({
     }, 120);
   };
 
-  const baseItemClasses = `flex w-full items-center gap-3 rounded-lg text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
+  const baseItemClasses = `flex w-full items-center gap-3 rounded-[10px] text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
     collapsed ? 'px-0 py-2.5' : 'px-3 py-2.5'
   } relative ${itemTransition}`;
 
@@ -213,25 +213,26 @@ export default function AdminSidebar({
           onClick={() => onNavigate(item.id)}
           aria-current={isActive ? 'page' : undefined}
           aria-label={topCollapsed ? item.label : undefined}
+          title={topCollapsed ? item.label : undefined}
           className={`${baseItemClasses} relative ${opts.child ? 'py-2 text-sm' : ''} ${
             isActive
-              ? 'bg-white/20 text-white backdrop-blur-md'
-              : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
+              ? 'bg-white/[0.13] text-white font-semibold'
+              : 'text-neutral-300 hover:bg-white/[0.07] hover:text-white'
           } ${topCollapsed ? 'justify-center px-0' : ''}`}
         >
           {isActive && !collapsed && (
-            <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-white" aria-hidden="true" />
+            <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-full bg-white" aria-hidden="true" />
           )}
           {/* Absolute-centered when collapsed so the icon glides with the animating
               width instead of jumping to its resting spot. */}
-          <Icon className={`${iconTransition} flex-shrink-0 ${isActive ? 'text-white' : ''} ${topCollapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 h-5 w-5 translate-x-0'}`} />
+          <Icon className={`${iconTransition} flex-shrink-0 ${isActive ? 'text-white' : ''} ${topCollapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 size-[18px] stroke-[1.75] translate-x-0'}`} />
           <span className={`flex-1 overflow-hidden whitespace-nowrap pl-8 text-left ${labelTransition} ${topCollapsed ? 'opacity-0' : 'opacity-100'}`}>{item.label}</span>
           {(!collapsed || opts.child) && <BadgeIndicator item={item} />}
           {topCollapsed && (
             <BadgeIndicator item={item} className="absolute right-1.5 top-1.5" />
           )}
           {topCollapsed && isActive && (
-            <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-white" aria-hidden="true" />
+            <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-full bg-white" aria-hidden="true" />
           )}
         </button>
       </li>
@@ -265,19 +266,19 @@ export default function AdminSidebar({
           aria-label={collapsed ? group.label : undefined}
           className={`${baseItemClasses} ${
             hasActiveChild
-              ? 'bg-white/10 text-white'
-              : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
+              ? 'bg-white/[0.13] text-white font-semibold'
+              : 'text-neutral-300 hover:bg-white/[0.07] hover:text-white'
           } ${collapsed ? 'relative justify-center px-0' : ''}`}
         >
-          {hasActiveChild && !collapsed && (
-            <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-white" aria-hidden="true" />
+          {hasActiveChild && (
+            <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-full bg-white" aria-hidden="true" />
           )}
-          <Icon className={`${iconTransition} flex-shrink-0 ${collapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 h-5 w-5 translate-x-0'}`} />
+          <Icon className={`${iconTransition} flex-shrink-0 ${collapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 size-[18px] stroke-[1.75] translate-x-0'}`} />
           <span className={`flex-1 overflow-hidden whitespace-nowrap pl-8 text-left ${labelTransition} ${collapsed ? 'opacity-0' : 'opacity-100'}`}>{group.label}</span>
           {!collapsed && <BadgeIndicator item={group} />}
           {!collapsed && (
             <ChevronRight
-              className={`h-4 w-4 flex-shrink-0 ${chevronTransition} ${showFlyout ? 'rotate-90' : ''}`}
+              className={`size-3.5 flex-shrink-0 text-white/45 ${chevronTransition} ${showFlyout ? 'rotate-90' : ''}`}
             />
           )}
           {collapsed && <BadgeIndicator item={group} className="absolute right-1.5 top-1.5" />}
@@ -288,15 +289,15 @@ export default function AdminSidebar({
           <div
             ref={flyoutRef}
             style={{ top: flyoutPos.top, left: flyoutPos.left, maxHeight: flyoutPos.maxHeight }}
-            className={`scrollbar-hide fixed z-50 ${group.id === 'reports' ? 'w-80 max-w-[calc(100vw-6rem)]' : 'w-60'} overflow-y-auto rounded-xl border border-white/10 bg-black py-2 shadow-xl`}
+            className={`scrollbar-hide fixed z-50 ${group.id === 'reports' ? 'w-80 max-w-[calc(100vw-6rem)]' : 'w-60'} overflow-y-auto rounded-xl border border-white/15 bg-[#171719] py-2 text-white`}
             onMouseEnter={() => openFlyout(group.id)}
             onMouseLeave={closeFlyoutDelayed}
           >
-            <p className="flex items-center gap-2 px-3 pb-2 text-xs font-bold uppercase tracking-wide text-white/50">
+            <p className="flex items-center gap-2 mx-2 mb-1 border-b border-white/10 px-2 py-2.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-white/65">
               {group.label}
               <BadgeIndicator item={group} />
             </p>
-            <ul className="flex flex-col gap-0.5 px-1.5">
+            <ul className="flex flex-col gap-0.5 px-2">
               {group.children?.map((child, idx) => {
                 const childActive = child.id === activeId || groupContainsActive(child, activeId);
                 const childOpen = expandedChild === child.id;
@@ -305,7 +306,7 @@ export default function AdminSidebar({
                 return (
                   <Fragment key={child.id}>
                     {showSubgroup ? (
-                      <li aria-hidden="true" className="px-2.5 pb-1 pt-2.5 text-[10px] font-bold uppercase tracking-wider text-white/40 first:pt-1">
+                      <li aria-hidden="true" className="px-2.5 pb-1 pt-2.5 text-[10px] font-bold uppercase tracking-wider text-white/60 first:pt-1">
                         {child.subgroup}
                       </li>
                     ) : null}
@@ -344,10 +345,10 @@ export default function AdminSidebar({
                         closeFlyout();
                       }}
                       aria-current={childActive ? 'page' : undefined}
-                      className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70 ${
+                      className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70 ${
                         childActive
-                          ? 'bg-white/20 text-white backdrop-blur-md'
-                          : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
+                          ? 'bg-white/[0.13] text-white font-semibold'
+                          : 'text-neutral-300 hover:bg-white/[0.07] hover:text-white'
                       }`}
                     >
                       {childActive && (
@@ -371,7 +372,7 @@ export default function AdminSidebar({
                                 onNavigate(report.id);
                                 closeFlyout();
                               }}
-                              className={`w-full rounded-lg px-2.5 py-2 text-left text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${report.id === activeId ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/[0.05] hover:text-white'}`}
+                              className={`w-full rounded-lg px-2.5 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${report.id === activeId ? 'bg-white/[0.13] text-white' : 'text-neutral-300 hover:bg-white/[0.07] hover:text-white'}`}
                             >
                               {report.label}
                             </button>
@@ -393,19 +394,25 @@ export default function AdminSidebar({
   return (
     <aside
         style={{ fontFamily: 'Poppins, sans-serif' }}
-        className={`m-4 flex ${collapsed ? 'w-16' : 'w-64'} flex-shrink-0 flex-col overflow-hidden rounded-2xl bg-black text-white shadow-2xl shadow-black/30 ring-1 ring-white/10 ${widthTransition}`}
+        className={`m-4 flex ${collapsed ? 'w-16' : 'w-64'} flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#101012] text-white ${widthTransition}`}
     >
-      {/* Brand / outlet switcher */}
-      <div className={`relative h-[84px] shrink-0 flex items-center px-4 py-5 ${collapsed ? 'justify-center px-0' : 'justify-between gap-3'}`}>
-        <div className={`whitespace-nowrap overflow-hidden leading-tight ${labelTransition} ${collapsed ? 'w-0 opacity-0' : 'ml-3 opacity-100'}`}>
-        <p className="text-sm font-bold tracking-tight">{brandName}</p>
-        <p className="text-[11px] text-white/40">{brand.name}</p>
-      </div>
+      <div className="relative flex h-[76px] shrink-0 items-center px-4">
+        {!collapsed && (
+          <div className="flex min-w-0 items-center gap-3 pr-10">
+            <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-white text-base font-bold uppercase text-black">
+              {(brand.name.trim() || brandName).slice(0, 1)}
+            </span>
+            <div className="min-w-0 leading-tight">
+              <p className="truncate text-sm font-semibold tracking-tight">{brandName}</p>
+              <p title={brand.name} className="mt-1 truncate text-[11px] text-neutral-400">{brand.name}</p>
+            </div>
+          </div>
+        )}
         <button
           onClick={onToggleCollapse}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           aria-expanded={!collapsed}
-          className="absolute right-4 top-1/2 -translate-y-1/2 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-white/70 outline-none transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70"
+          className="absolute right-4 top-1/2 -translate-y-1/2 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-white/70 outline-none transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70"
         >
           {collapsed ? (
             <Menu className="h-4 w-4" />
@@ -418,31 +425,33 @@ export default function AdminSidebar({
       <div className="mx-4 border-t border-white/[0.06]" />
 
       {/* Primary navigation */}
-      <nav className={`motion-reduce:transition-none transition-[padding] duration-[240ms] scrollbar-hide flex-1 overflow-y-auto overflow-x-visible py-3 ${collapsed ? 'px-2' : 'px-3'}`}>
-        <ul className="flex flex-col gap-1">
+      <nav aria-label="Admin navigation" className={`motion-reduce:transition-none transition-[padding] duration-[240ms] scrollbar-hide min-h-0 flex-1 overflow-y-auto overflow-x-visible py-3 ${collapsed ? 'px-2' : 'px-3'}`}>
+        <ul className="flex flex-col gap-0.5">
           {items.map((item) => (item.children ? renderGroup(item) : renderLeaf(item)))}
         </ul>
 
-        {/* Launch POS (below the last nav item) */}
+      </nav>
+      <div className={`shrink-0 border-t border-white/10 pt-3 ${collapsed ? 'px-2' : 'px-3'}`}>
         {onLaunchPOS && (
           <button
             onClick={onLaunchPOS}
             aria-label="Launch POS"
-            className={`relative mt-3 flex w-full items-center gap-3 rounded-lg bg-white px-3 py-2.5 text-sm font-bold text-black outline-none transition-colors hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-white/70 ${
+            className={`relative flex w-full items-center gap-3 rounded-lg bg-white px-3 py-2.5 text-[13px] font-semibold text-black outline-none transition-colors hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-white/70 ${
               collapsed ? 'justify-center px-0' : ''
             }`}
           >
-            <MonitorPlay className={`${iconTransition} flex-shrink-0 ${collapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 h-5 w-5 translate-x-0'}`} />
+            <MonitorPlay className={`${iconTransition} flex-shrink-0 ${collapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 size-[18px] stroke-[1.75] translate-x-0'}`} />
             <span className={`pl-8 overflow-hidden whitespace-nowrap ${labelTransition} ${collapsed ? 'opacity-0' : 'opacity-100'}`}>Launch POS</span>
+            {!collapsed && <ArrowUpRight aria-hidden="true" className="ml-auto size-4" />}
           </button>
         )}
-      </nav>
+      </div>
 
       {/* Footer items */}
       {footerItems.length > 0 && (
         <div className="px-2 pb-1">
           <div className="mx-1 mb-2 border-t border-white/10" />
-          <ul className="flex flex-col gap-1">
+          <ul className="flex flex-col gap-0.5">
             {footerItems.map((item) => renderLeaf(item))}
           </ul>
         </div>
@@ -450,15 +459,14 @@ export default function AdminSidebar({
 
 
       {/* Logout */}
-      <div className="mx-4 border-t border-white/10" />
-      <div className="flex flex-col gap-1 px-3 py-3">
+      <div className={`flex shrink-0 flex-col py-2 ${collapsed ? 'px-2' : 'px-3'}`}>
         <button
           onClick={onLogout}
-          className={`${baseItemClasses} relative text-red-400 hover:bg-red-500/10 hover:text-red-300 ${
+          className={`${baseItemClasses} relative text-neutral-400 hover:bg-red-500/10 hover:text-red-300 ${
             collapsed ? 'justify-center px-0' : ''
           }`}
         >
-          <LogOut className={`${iconTransition} flex-shrink-0 ${collapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 h-5 w-5 translate-x-0'}`} />
+          <LogOut className={`${iconTransition} flex-shrink-0 ${collapsed ? 'absolute left-1/2 h-[18px] w-[18px] -translate-x-1/2' : 'absolute left-3 size-[18px] stroke-[1.75] translate-x-0'}`} />
           <span className={`pl-8 overflow-hidden whitespace-nowrap ${labelTransition} ${collapsed ? 'opacity-0' : 'opacity-100'}`}>Log Out</span>
         </button>
       </div>

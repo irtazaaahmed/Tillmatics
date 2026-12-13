@@ -67,7 +67,6 @@ export default function FloorPlanScreen() {
 
   const [search, setSearch] = useState('');
   const [selectedZone, setSelectedZone] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | FloorStatus>('all');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [selectedNode, setSelectedNode] = useState<FloorNode | null>(null);
 
@@ -135,13 +134,12 @@ export default function FloorPlanScreen() {
     const q = search.trim().toLowerCase();
     return nodes.filter((n) => {
       if (selectedZone !== 'all' && (n.table.area || 'Main Hall') !== selectedZone) return false;
-      if (statusFilter !== 'all' && n.status !== statusFilter) return false;
       if (!q) return true;
       return [n.table.name, n.table.area, n.server, n.booking?.guestName ?? ''].some((v) =>
         v.toLowerCase().includes(q),
       );
     });
-  }, [nodes, selectedZone, statusFilter, search]);
+  }, [nodes, selectedZone, search]);
 
   const groupedByZone = useMemo(() => {
     const map = new Map<string, FloorNode[]>();
@@ -186,7 +184,7 @@ export default function FloorPlanScreen() {
     }));
   }, [filtered]);
 
-  const activeFilters = (selectedZone !== 'all' ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0);
+  const activeFilters = selectedZone !== 'all' ? 1 : 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
@@ -271,7 +269,6 @@ export default function FloorPlanScreen() {
                   type="button"
                   onClick={() => {
                     setSelectedZone('all');
-                    setStatusFilter('all');
                   }}
                   className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
                 >
@@ -293,20 +290,6 @@ export default function FloorPlanScreen() {
                       {z}
                     </option>
                   ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-gray-500">Status</label>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as 'all' | FloorStatus)}
-                  className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                >
-                  <option value="all">All Statuses</option>
-                  <option value="Available">Available</option>
-                  <option value="Occupied">Occupied</option>
-                  <option value="Reserved">Reserved</option>
-                  <option value="Inactive">Inactive</option>
                 </select>
               </div>
             </div>
@@ -400,7 +383,7 @@ export default function FloorPlanScreen() {
       <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3 text-[11px] text-gray-500 dark:border-neutral-800 dark:bg-neutral-950">
         <span><strong className="font-semibold text-gray-900 dark:text-white">{filtered.length}</strong> of {nodes.length} tables · {selectedZone === 'all' ? 'All dining zones' : selectedZone}</span>
         <div className="flex items-center gap-3">
-          {(activeFilters > 0 || search) && <button type="button" onClick={() => { setSearch(''); setSelectedZone('all'); setStatusFilter('all'); }} className="font-medium text-gray-900 underline underline-offset-4 dark:text-white">Reset view</button>}
+          {(activeFilters > 0 || search) && <button type="button" onClick={() => { setSearch(''); setSelectedZone('all'); }} className="font-medium text-gray-900 underline underline-offset-4 dark:text-white">Reset view</button>}
           <span>Select a table to manage service</span>
         </div>
       </footer>

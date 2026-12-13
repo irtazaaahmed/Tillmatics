@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Marketing ▸ Commissions — Percentage Rules for Cashiers, Channels & Deals.
 
 import { useEffect, useMemo, useState } from 'react';
@@ -242,7 +244,8 @@ export default function CommissionsScreen({ range = '7d' }: { range?: RangeId })
           />
         </div>
 
-        <Popover open={kindOpen} onOpenChange={setKindOpen}>
+        <SubtabFilters>
+<Popover open={kindOpen} onOpenChange={setKindOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -283,6 +286,7 @@ export default function CommissionsScreen({ range = '7d' }: { range?: RangeId })
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {/* Row 3: ERP Table with Pinned Bottom Total */}
@@ -358,7 +362,7 @@ export default function CommissionsScreen({ range = '7d' }: { range?: RangeId })
                             title="Edit rule"
                             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100"
                           >
-                            <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                            <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                           </button>
                           <button
                             type="button"

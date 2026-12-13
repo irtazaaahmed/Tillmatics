@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 
 import { StatCard } from '@/components/reports/report-ui';
 import { FloatingSelect } from '@/components/cashier/floating-select';
@@ -65,7 +67,6 @@ export default function ActionsScreen({
 }) {
   const [selectedGroup, setSelectedGroup] = useState('all');
   const [query, setQuery] = useState('');
-  const [urgentOnly, setUrgentOnly] = useState(false);
   const haccp = useHaccp();
   const certs = useCertifications();
   const staff = useStaff();
@@ -196,7 +197,6 @@ export default function ActionsScreen({
     ...section,
     rows: section.rows.filter((row) =>
       (selectedGroup === 'all' || row.group === selectedGroup) &&
-      (!urgentOnly || row.tone === 'bad') &&
       [row.title, row.detail].some((text) => text.toLowerCase().includes(query.trim().toLowerCase())),
     ),
   })).filter((section) => section.rows.length > 0);
@@ -224,20 +224,19 @@ export default function ActionsScreen({
               <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
               <input type="text" aria-label="Search actions" placeholder="Search actions..." value={query} onChange={(event) => setQuery(event.target.value)} className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400" />
             </div>
-            <span className="inline-flex w-full shrink-0 sm:w-40">
+            <SubtabFilters>
+<span className="inline-flex w-full shrink-0 sm:w-40">
               <FloatingSelect value={selectedGroup} placeholder="All departments" ariaLabel="Filter by department" hideCheck liveOrdersTrigger options={[{ value: 'all', label: 'All departments' }, ...GROUP_ORDER.map((group) => ({ value: group, label: ACTION_GROUP_LABEL[group] }))]} onChange={setSelectedGroup} />
             </span>
-            <span className="inline-flex w-full shrink-0 sm:w-40">
-              <FloatingSelect value={urgentOnly ? 'urgent' : 'all'} placeholder="All priorities" ariaLabel="Filter by urgency" hideCheck liveOrdersTrigger options={[{ value: 'all', label: 'All priorities' }, { value: 'urgent', label: 'Urgent only' }]} onChange={(value) => setUrgentOnly(value === 'urgent')} />
-            </span>
+</SubtabFilters>
           </div>
           <div className="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto rounded-2xl border border-gray-200 bg-white px-4 py-3 shadow-sm">
             {visibleCount === 0 ? (
               <div className="flex min-h-64 h-full flex-col items-center justify-center px-6 py-12 text-center">
                 <div className="mb-4 rounded-full bg-muted p-4"><ShieldCheck aria-hidden="true" className="h-6 w-6 text-muted-foreground" /></div>
                 <h3 className="text-sm font-semibold">{rows.length ? 'No matching actions' : 'Everything is up to date'}</h3>
-                <p className="mt-2 max-w-64 text-xs leading-relaxed text-muted-foreground">{rows.length ? 'Try another search, department, or urgency filter.' : 'Tasks will appear here when something needs your attention.'}</p>
-                {rows.length > 0 && <button type="button" onClick={() => { setQuery(''); setSelectedGroup('all'); setUrgentOnly(false); }} className="mt-4 text-xs font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring">Clear filters</button>}
+                <p className="mt-2 max-w-64 text-xs leading-relaxed text-muted-foreground">{rows.length ? 'Try another search or department filter.' : 'Tasks will appear here when something needs your attention.'}</p>
+                {rows.length > 0 && <button type="button" onClick={() => { setQuery(''); setSelectedGroup('all'); }} className="mt-4 text-xs font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring">Clear filters</button>}
               </div>
             ) : visibleGroups.map(({ group, rows: groupRows }) => (
               <section key={group} aria-label={ACTION_GROUP_LABEL[group]}>

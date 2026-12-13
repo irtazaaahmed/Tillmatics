@@ -1,18 +1,17 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Accounting ▸ Journal — Double-Entry Journal Register, Posting Bridge Proposals & Manual Entry.
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  BookOpen,
+import { BookOpen,
   CheckCircle2,
   ChevronDown,
   Plus,
   Scale,
   Search,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+  Sparkles } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { DateField } from '@/components/ui/date-field';
@@ -284,7 +283,8 @@ export default function JournalScreen({ range = '7d' }: { range?: RangeId }) {
           />
         </div>
 
-        <Popover open={sourceOpen} onOpenChange={setSourceOpen}>
+        <SubtabFilters>
+<Popover open={sourceOpen} onOpenChange={setSourceOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -318,6 +318,7 @@ export default function JournalScreen({ range = '7d' }: { range?: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
@@ -577,7 +578,7 @@ export default function JournalScreen({ range = '7d' }: { range?: RangeId }) {
                       onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
                       className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
                     >
-                      <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                      <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                     </button>
                   </div>
                 </div>

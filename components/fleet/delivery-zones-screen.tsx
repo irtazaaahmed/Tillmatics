@@ -1,8 +1,9 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useMemo, useState } from 'react';
-import {
-  AlertCircle,
+import { AlertCircle,
   Banknote,
   Crosshair,
   Download,
@@ -12,9 +13,7 @@ import {
   Plus,
   Power,
   Radar,
-  Search,
-  Trash2,
-} from 'lucide-react';
+  Search } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import {
   ActionCell,
@@ -292,7 +291,8 @@ export default function DeliveryZonesScreen() {
           />
         </div>
 
-        <FilterSelect
+        <SubtabFilters>
+<FilterSelect
           value={statusFilter}
           onChange={setStatusFilter}
           width="w-[130px]"
@@ -303,6 +303,7 @@ export default function DeliveryZonesScreen() {
             { key: 'inactive', label: 'Paused' },
           ]}
         />
+</SubtabFilters>
 
         <Button variant="secondary" onClick={() => openBaseDrawer()} className="h-9 shrink-0">
           <MapPin className="h-3.5 w-3.5" />
@@ -473,7 +474,7 @@ export default function DeliveryZonesScreen() {
                               tone="danger"
                               onClick={() => setConfirmDeleteId(row.zone.id)}
                             >
-                              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                              <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                             </ActionIconBtn>
                           )}
                         </ActionCell>

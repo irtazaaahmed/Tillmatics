@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { purgeAllDemoData } from '@/lib/demo-data';
+import { seedAllDummyData } from '@/lib/dummy-seed';
 
 /**
  * Runs the one-time removal of everything an older build shipped as demo data.
@@ -12,6 +13,7 @@ import { purgeAllDemoData } from '@/lib/demo-data';
 export function DemoPurgeGate() {
   useEffect(() => {
     purgeAllDemoData();
+    seedAllDummyData();
   }, []);
 
   return null;

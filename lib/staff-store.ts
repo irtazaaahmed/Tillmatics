@@ -172,6 +172,7 @@ const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
 const STAFF_PURGE_KEY = 'rms:staff-purged-dummy-v1';
+const DUMMY_STAFF_ALL_SHIFTS_KEY = 'rms:staff-dummy-all-shifts-v1';
 
 let hydrated = false;
 function hydrate() {
@@ -205,6 +206,28 @@ function hydrate() {
     const normalized = normalizeStaffPins(combined);
     staff = normalized.list;
     if (normalized.changed) persist(STAFF_KEY, staff);
+    // One-time backfill: the dummy Admin/Manager/Cashier are assigned to
+    // every shift window. Marker-guarded so roster edits made afterwards in
+    // Staff ▸ Employees are never overwritten (the by-id seed merge above
+    // cannot update records that already exist on the device).
+    try {
+      if (window.localStorage.getItem(DUMMY_STAFF_ALL_SHIFTS_KEY) !== 'done') {
+        const allWindowIds = INITIAL_SHIFT_TEMPLATES.map((w) => w.id);
+        const DUMMY_IDS = new Set(['s-admin', 's-manager', 's-cashier']);
+        let backfilled = false;
+        staff = staff.map((m) => {
+          if (!DUMMY_IDS.has(m.id)) return m;
+          const next = [...new Set([...(m.shiftIds ?? []), ...allWindowIds])];
+          if (next.length === (m.shiftIds ?? []).length) return m;
+          backfilled = true;
+          return { ...m, shiftIds: next };
+        });
+        if (backfilled) persist(STAFF_KEY, staff);
+        window.localStorage.setItem(DUMMY_STAFF_ALL_SHIFTS_KEY, 'done');
+      }
+    } catch {
+      /* ignore quota / privacy mode */
+    }
     permissions = readStored(window.localStorage.getItem(PERMS_KEY), permissions);
     shifts = readStored(window.localStorage.getItem(SHIFTS_KEY), shifts);
     attendance = readStored(window.localStorage.getItem(ATT_KEY), attendance);

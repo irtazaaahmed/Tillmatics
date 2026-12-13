@@ -40,6 +40,10 @@ export interface UnifiedOrderState {
   // can be linked back to that rule; a manually keyed discount leaves them unset.
   discount: { type: 'percentage' | 'fixed'; value: number; id?: string; name?: string } | null;
   deliveryFeeParsed: number;
+  /** Service-charge percent on this ticket (0 = none; the till toggle cycles 0/5/10). */
+  servicePct: number;
+  /** Courses already fired to the kitchen before payment. */
+  firedCourses: number[];
 }
 
 /**
@@ -62,6 +66,8 @@ export const DEFAULT_UNIFIED_ORDER_STATE: UnifiedOrderState = {
   takeawayAddress: '',
   discount: null,
   deliveryFeeParsed: 0,
+  servicePct: 0,
+  firedCourses: [],
 };
 
 /**

@@ -11,7 +11,7 @@
 // number ever drifts.
 
 import { useMemo, useState } from 'react';
-import { AlertTriangle, PackageX, Wallet, Truck, CheckCircle2, ShoppingCart, ClipboardCheck, ArrowRight } from 'lucide-react';
+import { AlertTriangle, PackageX, Wallet, Truck, ShoppingCart, ClipboardCheck, ArrowRight } from 'lucide-react';
 import {
   useInventoryItems,
   useSuppliers,
@@ -133,9 +133,27 @@ export default function LowStock() {
           <StatCard label="Est. Reorder Cost" value={money(0)} delta="" positive hint="To restock to par" icon={Wallet} />
           <StatCard label="Suppliers Affected" value="0" delta="" positive hint="Distinct preferred suppliers" icon={Truck} />
         </div>
-        <Card className="p-0">
-          <EmptyPanel icon={CheckCircle2} title="All items well stocked" tone="emerald" />
-          <div className="flex flex-wrap items-center justify-center gap-2 px-4 pb-6">
+        <Card className="overflow-hidden">
+          <div className="inv-no-scrollbar overflow-x-auto">
+            <table data-erp-table="true" className="w-full table-fixed border-collapse text-sm" style={{ minWidth: LOW_TABLE_MIN_WIDTH }}>
+              <LowColGroup />
+              <thead>
+                <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[13px] text-white/90 shadow-sm">
+                  {['Item', 'Current', 'Reorder Point', 'Par Level', 'Preferred Supplier', 'Suggested Reorder Qty', 'Actions'].map((h) => (
+                    <th key={h} className={`text-[11px] whitespace-nowrap px-3 py-3 font-normal ${h === 'Actions' ? 'text-right' : ''}`}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td colSpan={7} className="px-3 py-0 align-middle">
+                    <EmptyPanel row title="All items well stocked" />
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 px-4 pb-6 pt-4">
             <TabLink onClick={() => goToInventoryTab('stock')}>
               View Stock Levels
               <ArrowRight className="h-3.5 w-3.5" />

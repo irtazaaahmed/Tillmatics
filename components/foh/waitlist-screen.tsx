@@ -83,7 +83,6 @@ export default function WaitlistScreen() {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | WaitlistStatus>('waiting');
-  const [sizeFilter, setSizeFilter] = useState<'all' | 'small' | 'large'>('all');
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   // Add to Waitlist Modal
@@ -131,8 +130,6 @@ export default function WaitlistScreen() {
     return parties
       .filter((p) => {
         if (statusFilter !== 'all' && p.status !== statusFilter) return false;
-        if (sizeFilter === 'small' && p.partySize > 4) return false;
-        if (sizeFilter === 'large' && p.partySize <= 4) return false;
         if (!q) return true;
         return [p.name, p.phone, p.note, p.seatedTable ?? ''].some((v) => v.toLowerCase().includes(q));
       })
@@ -141,7 +138,7 @@ export default function WaitlistScreen() {
         if (b.status === 'waiting' && a.status !== 'waiting') return 1;
         return a.status === 'waiting' ? a.queuedAt - b.queuedAt : b.queuedAt - a.queuedAt;
       });
-  }, [parties, statusFilter, sizeFilter, search]);
+  }, [parties, statusFilter, search]);
 
   const kpis = useMemo(() => {
     const waiting = waitingRows(parties);
@@ -201,7 +198,7 @@ export default function WaitlistScreen() {
     setSeatTarget(null);
   };
 
-  const activeFilters = (statusFilter !== 'waiting' ? 1 : 0) + (sizeFilter !== 'all' ? 1 : 0);
+  const activeFilters = statusFilter !== 'waiting' ? 1 : 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
@@ -285,7 +282,6 @@ export default function WaitlistScreen() {
                   type="button"
                   onClick={() => {
                     setStatusFilter('waiting');
-                    setSizeFilter('all');
                   }}
                   className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
                 >
@@ -305,18 +301,6 @@ export default function WaitlistScreen() {
                   <option value="all">All Today</option>
                   <option value="seated">Seated</option>
                   <option value="gone">Walked Out</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-gray-500">Party Size</label>
-                <select
-                  value={sizeFilter}
-                  onChange={(e) => setSizeFilter(e.target.value as 'all' | 'small' | 'large')}
-                  className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                >
-                  <option value="all">All Sizes</option>
-                  <option value="small">1–4 Guests</option>
-                  <option value="large">5+ Guests (Large Party)</option>
                 </select>
               </div>
             </div>

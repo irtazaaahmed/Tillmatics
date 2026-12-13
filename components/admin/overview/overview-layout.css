@@ -1,0 +1,31 @@
+.overview-dashboard .overview-scroll-content [data-overview-grid] {
+  gap: 16px 12px;
+}
+
+/* Transfer one KPI tile from the original eight-column financial panel. */
+@container (min-width: 72rem) {
+  .overview-scroll-content [data-overview-grid="overview-sales-costs"] {
+    --kpi-width: calc((100% - 24px) / 4);
+    grid-template-columns: calc((100% + 12px) * 8 / 12 - 12px - var(--kpi-width)) 1fr;
+  }
+
+  .overview-scroll-content [data-overview-grid="overview-sales-costs"] > div {
+    grid-column: auto;
+  }
+}
+
+@container (min-width: 1280px) {
+  .overview-scroll-content [data-overview-grid="overview-sales-costs"] {
+    --kpi-width: calc((100% - 56px) / 8);
+  }
+}
+
+.overview-dashboard .overview-scroll-content [data-slot="card"] {
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 5%);
+}
+
+.overview-scroll-content [data-overview-grid] [data-slot="card-content"] {
+  min-height: 0;
+  overflow-y: auto;
+}

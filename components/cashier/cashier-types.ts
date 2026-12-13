@@ -34,6 +34,10 @@ export interface OrderItem {
   productName?: string;
   /** Variant/size sold (e.g. "Large"); '' for size-less products. Drives per-variant deduction. */
   variant?: string;
+  /** Kitchen course (1 = starters, 2 = mains, 3 = dessert). Unset fires with the order. */
+  course?: number;
+  /** Stamped at settlement: this course had been fired before payment. */
+  fired?: boolean;
 }
 
 export interface Variant {

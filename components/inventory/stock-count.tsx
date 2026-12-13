@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Physical Stock Count.
 //
 // Staff/manager physically count on-hand stock and compare it with the system's
@@ -242,7 +244,8 @@ export default function StockCountTab() {
             className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-[13px] text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
-        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+        <SubtabFilters>
+<Popover open={statusOpen} onOpenChange={setStatusOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -266,7 +269,7 @@ export default function StockCountTab() {
             ))}
           </PopoverContent>
         </Popover>
-        <Popover open={locationOpen} onOpenChange={setLocationOpen}>
+<Popover open={locationOpen} onOpenChange={setLocationOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -297,6 +300,8 @@ export default function StockCountTab() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+        
       </div>
 
       {/* LIST */}

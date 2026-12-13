@@ -193,7 +193,6 @@ export const DEFAULT_SHIFT_WINDOWS: ShiftWindow[] = [
     colorTag: 'amber',
     cashBearing: true,
     managerMode: 'dedicated',
-    managerId: 's-manager',
   },
   {
     id: 'sw-night',
@@ -204,7 +203,6 @@ export const DEFAULT_SHIFT_WINDOWS: ShiftWindow[] = [
     colorTag: 'violet',
     cashBearing: true,
     managerMode: 'dedicated',
-    managerId: 's-admin',
   },
   {
     id: 'sw-own',
@@ -308,16 +306,18 @@ const VALID_WINDOW_IDS = new Set(['sw-morning', 'sw-evening', 'sw-night', 'sw-ow
  * onto the default staff that replaced them so the Shifts card names a real
  * employee again.
  */
-const LEGACY_MANAGER_IDS: Record<string, string> = {
-  s1: 's-admin',
-  s2: 's-manager',
-  s3: 's-manager',
-};
-
 function healManagerIds(list: ShiftWindow[]): ShiftWindow[] {
+  // Clear hardcoded legacy manager IDs — managers should be configured
+  // by the user in the admin panel, not baked into defaults.
+  const LEGACY_IDS = new Set(['s-admin', 's-manager', 's1', 's2', 's3']);
   return list.map((w) => {
-    const healed = w.managerId ? LEGACY_MANAGER_IDS[w.managerId] : undefined;
-    return healed ? { ...w, managerId: healed } : w;
+    const managerId = w.managerId && LEGACY_IDS.has(w.managerId) ? undefined : w.managerId;
+    // A dedicated lane with nobody named can never find an approver for a
+    // cashier session ("No eligible manager found" at the gate) — fall back
+    // to global, where any active manager/admin can authorise. Naming a
+    // dedicated manager in Admin re-enables dedicated mode as-is.
+    const managerMode = w.managerMode === 'dedicated' && !managerId ? 'global' : w.managerMode;
+    return managerId === w.managerId && managerMode === w.managerMode ? w : { ...w, managerId, managerMode };
   });
 }
 
@@ -342,7 +342,7 @@ function hydrate() {
       );
       window.localStorage.setItem(STORE_KEY, JSON.stringify(windows));
     } else {
-      windows = DEFAULT_SHIFT_WINDOWS;
+      windows = healManagerIds(DEFAULT_SHIFT_WINDOWS);
       window.localStorage.setItem(STORE_KEY, JSON.stringify(windows));
     }
   } catch {

@@ -13,6 +13,10 @@ export interface OrderItem {
   dealComponents?: DealComponent[];
   productName?: string;
   variant?: string;
+  /** Kitchen course (1 = starters, 2 = mains, 3 = dessert). Unset fires with the order. */
+  course?: number;
+  /** Stamped at settlement: this course had been fired before payment. */
+  fired?: boolean;
 }
 
 export interface TillOrderItem extends OrderItem {

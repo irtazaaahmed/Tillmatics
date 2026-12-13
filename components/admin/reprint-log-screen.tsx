@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 /**
  * Admin → Reprint log
  *
@@ -160,7 +162,9 @@ export default function ReprintLogScreen({
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3 shadow-sm">
         <div className="relative min-w-0 flex-1 basis-56"><Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><input aria-label="Search print log" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search invoice, staff or reason..." className="w-full rounded-lg border border-border bg-background py-2.5 pl-9 pr-3 text-sm outline-none focus:border-foreground" /></div>
-        <span className="inline-flex w-full shrink-0 sm:w-44"><FloatingSelect value={kindFilter} placeholder="All print types" ariaLabel="Filter by print type" hideCheck liveOrdersTrigger options={[{ value: 'all', label: 'All print types' }, ...Object.entries(REPRINT_KIND_LABEL).map(([value, label]) => ({ value, label }))]} onChange={setKindFilter} /></span>
+        <SubtabFilters>
+<span className="inline-flex w-full shrink-0 sm:w-44"><FloatingSelect value={kindFilter} placeholder="All print types" ariaLabel="Filter by print type" hideCheck liveOrdersTrigger options={[{ value: 'all', label: 'All print types' }, ...Object.entries(REPRINT_KIND_LABEL).map(([value, label]) => ({ value, label }))]} onChange={setKindFilter} /></span>
+</SubtabFilters>
       </div>
       <Panel className="min-h-0 flex-1 rounded-2xl shadow-sm" bodyClassName="flex min-h-0 flex-col">
         <Table columns={COLUMNS} caption="Recorded print events" ariaLabel="Recorded reprints" empty={visibleRows.length === 0} className="[&>table>thead>tr]:border-white/10 [&>table>thead>tr]:bg-gradient-to-b [&>table>thead>tr]:from-neutral-900 [&>table>thead>tr]:to-black [&>table>thead>tr]:text-[12px] [&>table>thead>tr]:font-normal [&>table>thead>tr]:normal-case [&>table>thead>tr]:tracking-normal [&>table>thead>tr]:text-white/90 [&>table>thead>tr]:shadow-sm [&_tbody_td]:border-r [&_tbody_td]:border-gray-100/80 [&_tbody_td:last-child]:border-r-0 [&_tbody_td]:text-[12px] [&_tbody_td]:font-normal">

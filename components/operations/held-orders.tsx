@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { registerExportProvider } from '@/lib/csv-export';
@@ -429,7 +431,8 @@ export default function HeldOrders({ range }: { range?: RangeId }) {
             className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
-        <span className="inline-flex w-full shrink-0 sm:w-44">
+        <SubtabFilters>
+<span className="inline-flex w-full shrink-0 sm:w-44">
           <FloatingSelect
             value={staleFilter}
             ariaLabel="Filter held orders"
@@ -443,6 +446,7 @@ export default function HeldOrders({ range }: { range?: RangeId }) {
             onChange={(v) => setStaleFilter(v as 'all' | 'stale')}
           />
         </span>
+</SubtabFilters>
       </div>
 
       {/* Main held sessions card */}

@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Staff ▸ Reviews — Performance Appraisals, Role Benchmarks, Staleness Alerts & Print Sheet.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
@@ -353,7 +355,8 @@ export default function ReviewsScreen() {
           />
         </div>
 
-        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+        <SubtabFilters>
+<Popover open={statusOpen} onOpenChange={setStatusOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -381,6 +384,7 @@ export default function ReviewsScreen() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
 
         <Button onClick={() => openNew()} className="h-9 shrink-0">
           <Plus className="h-3.5 w-3.5" /> New Review
@@ -465,7 +469,7 @@ export default function ReviewsScreen() {
                                   title="Edit draft"
                                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100"
                                 >
-                                  <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                                  <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                                 </button>
                                 <Button
                                   onClick={() => {

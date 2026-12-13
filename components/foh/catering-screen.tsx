@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Front of House ▸ Catering — Event Orders, Per-Head Packages, Deposits, Status Pipeline & POS Invoice Linkage.
 
 import { useEffect, useMemo, useState } from 'react';
@@ -281,7 +283,8 @@ export default function CateringScreen() {
           />
         </div>
 
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -318,8 +321,7 @@ export default function CateringScreen() {
             ))}
           </PopoverContent>
         </Popover>
-
-        {view === 'events' ? (
+{view === 'events' ? (
           <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
             <PopoverTrigger asChild>
               <button
@@ -381,6 +383,9 @@ export default function CateringScreen() {
             Add Package
           </button>
         )}
+</SubtabFilters>
+
+        
       </div>
 
       {/* Row 3: ERP Table */}

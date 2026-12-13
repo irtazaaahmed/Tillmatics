@@ -70,6 +70,9 @@ export interface PosOrder {
    * which the tax rollup reads as zero — not as missing data.
    */
   tax?: { name: string; rate: number; amount: number };
+  /** Service charge stamped at checkout (percent of the discounted net). */
+  serviceCharge?: number;
+  serviceChargeRate?: number;
   cash: number;
   online: number;
   card: number;
@@ -1108,6 +1111,22 @@ const DEFAULT_TERMINALS: Terminal[] = [
 const DEFAULT_CATEGORIES: PosCategory[] = [];
 
 /**
+ * Dummy categories seeded once per device (marker-guarded merge in hydrate,
+ * same pattern as the dummy menu in pos-products): appended by id only when
+ * absent, so admin renames/reorders/deactivations always win afterwards.
+ */
+const DUMMY_CATEGORIES_SEED_KEY = 'pos:categories-dummy-seeded-v1';
+const DUMMY_CATEGORIES: PosCategory[] = [
+  { id: 'CAT-D01', name: 'Starters', sortOrder: 1, isActive: true, channel: 'both', productCount: 2 },
+  { id: 'CAT-D02', name: 'Main Course', sortOrder: 2, isActive: true, channel: 'both', productCount: 1 },
+  { id: 'CAT-D03', name: 'Rice & Biryani', sortOrder: 3, isActive: true, channel: 'both', productCount: 2 },
+  { id: 'CAT-D04', name: 'Fast Food', sortOrder: 4, isActive: true, channel: 'both', productCount: 3 },
+  { id: 'CAT-D05', name: 'Breads', sortOrder: 5, isActive: true, channel: 'both', productCount: 1 },
+  { id: 'CAT-D06', name: 'Drinks', sortOrder: 6, isActive: true, channel: 'both', productCount: 2 },
+  { id: 'CAT-D07', name: 'Desserts', sortOrder: 7, isActive: true, channel: 'both', productCount: 1 },
+];
+
+/**
  * The floor plan starts empty on a fresh device. Tables are the venue's real
  * furniture, so they come from Floor Plan → add table; nothing is invented and
  * the dine-in picker simply has no options until the owner builds the plan.
@@ -1190,6 +1209,21 @@ function hydrate() {
     } else {
       // First run on this device: persist the seed so it becomes the managed list.
       window.localStorage.setItem(CATEGORIES_KEY, JSON.stringify(categories));
+    }
+    // One-time dummy categories seed: append any dummy ids not already
+    // present, then never again (own try so a quota refusal cannot abort
+    // the rest of hydration).
+    try {
+      if (process.env.NODE_ENV !== 'production' && window.localStorage.getItem(DUMMY_CATEGORIES_SEED_KEY) !== 'done') {
+        const missing = DUMMY_CATEGORIES.filter((d) => !categories.some((c) => c.id === d.id));
+        if (missing.length) {
+          categories = [...categories, ...missing];
+          window.localStorage.setItem(CATEGORIES_KEY, JSON.stringify(categories));
+        }
+        window.localStorage.setItem(DUMMY_CATEGORIES_SEED_KEY, 'done');
+      }
+    } catch {
+      /* ignore quota / privacy mode */
     }
     const tbl = window.localStorage.getItem(TABLES_KEY);
     if (tbl) {

@@ -6,7 +6,7 @@
 // perfectly in sync with the cashier.
 
 import { businessDateOf, type PosOrder } from '@/lib/pos-store';
-import { getRangeWindow, type RangeId } from '@/lib/dashboard-filters';
+import { RANGE_OPTIONS, getDashboardWindow, type RangeId } from '@/lib/dashboard-filters';
 
 /* --------------------------------- Helpers -------------------------------- */
 
@@ -16,7 +16,9 @@ const orderTime = (o: PosOrder): number =>
     : Date.parse(o.timestamp) || 0;
 
 export function ordersInRange(orders: PosOrder[], range: RangeId): PosOrder[] {
-  const { start, end } = getRangeWindow(range);
+  // Dashboards cover a true N days ending today (see getDashboardWindow), not
+  // the ladder's non-overlapping period bucket.
+  const { start, end } = getDashboardWindow(range);
   return orders.filter((o) => {
     const t = orderTime(o);
     return t >= start && t <= end;
@@ -25,7 +27,7 @@ export function ordersInRange(orders: PosOrder[], range: RangeId): PosOrder[] {
 
 /** The equivalent window immediately before the selected one, for deltas. */
 function previousRangeOrders(orders: PosOrder[], range: RangeId): PosOrder[] {
-  const { start, end } = getRangeWindow(range);
+  const { start, end } = getDashboardWindow(range);
   const span = end - start;
   const prevEnd = start - 1;
   const prevStart = prevEnd - span;
@@ -83,15 +85,41 @@ function dateFromBizKey(key: string): Date {
  * midnight — e.g. 4 PM → 3 AM — as a single day instead of splitting its
  * takings across two buckets.
  */
-function dayBuckets(orders: PosOrder[]): { key: string; label: string; date: Date }[] {
+type DayBucket = { key: string; label: string; date: Date };
+
+const bucketOf = (key: string): DayBucket => {
+  const date = dateFromBizKey(key);
+  return { key, label: `${WEEKDAY[date.getDay()]} ${date.getDate()}`, date };
+};
+
+function dayBuckets(orders: PosOrder[]): DayBucket[] {
   const keys = new Set<string>();
   for (const o of orders) keys.add(bizKey(o));
-  return [...keys]
-    .sort()
-    .map((key) => {
-      const date = dateFromBizKey(key);
-      return { key, label: `${WEEKDAY[date.getDay()]} ${date.getDate()}`, date };
-    });
+  return [...keys].sort().map(bucketOf);
+}
+
+/**
+ * The buckets a chart draws. For a range option every calendar day of the
+ * dashboard window appears — a day with no orders is a zero bar/point, not a
+ * missing day, so "Last 7 Days" always shows 7 days. Order days just outside
+ * the calendar edges (an after-midnight ticket on the first day rolls onto
+ * the previous business day) are kept via `dayBuckets`. Single-day options
+ * keep the order-days only, so Today still draws hourly.
+ */
+function chartBuckets(range: RangeId, orders: PosOrder[]): DayBucket[] {
+  const opt = RANGE_OPTIONS.find((o) => o.id === range) ?? RANGE_OPTIONS[0];
+  const fromOrders = dayBuckets(orders);
+  if (!opt || opt.type !== 'range') return fromOrders;
+
+  const { start, end } = getDashboardWindow(range);
+  const byKey = new Map(fromOrders.map((b) => [b.key, b]));
+  const lastDay = new Date(end);
+  lastDay.setHours(0, 0, 0, 0);
+  for (let cur = new Date(start); cur.getTime() <= lastDay.getTime(); cur.setDate(cur.getDate() + 1)) {
+    const key = businessDateOf(new Date(cur.getFullYear(), cur.getMonth(), cur.getDate(), 12).getTime());
+    if (!byKey.has(key)) byKey.set(key, bucketOf(key));
+  }
+  return [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : 1));
 }
 
 /** Whether an order belongs to a given business-day bucket. */
@@ -157,7 +185,7 @@ export function computeOverview(all: PosOrder[], range: RangeId): OverviewData {
   const prevItems = prev.reduce((s, o) => s + itemCount(o), 0);
 
   // Revenue trend — hourly for a single day, daily across multiple days.
-  const days = dayBuckets(orders);
+  const days = chartBuckets(range, orders);
   let revenueTrend: OverviewData['revenueTrend'];
   if (days.length <= 1) {
     const byHour = new Map<number, { revenue: number; orders: number }>();
@@ -331,7 +359,7 @@ export function computeAnalytics(all: PosOrder[], range: RangeId): AnalyticsData
   const paidRate = rateOf(paidOrders, count);
   const prevPaidRate = rateOf(prevPaid, prevCount);
 
-  const days = dayBuckets(orders);
+  const days = chartBuckets(range, orders);
   const buckets = days.length ? days : [];
 
   const channelMix = buckets.map((b) => {

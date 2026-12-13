@@ -63,10 +63,10 @@ export function PerformanceSummary({ orders, days, previousDays, totals, previou
   }, [orders, days, previousDays, totals, previous, transactions]);
   const periodTarget = target * days.length;
   const progress = periodTarget ? totals.gross / periodTarget * 100 : 0;
-  const cardClass = 'col-span-12 @3xl:col-span-6 @5xl:col-span-4 min-h-[184px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-auto';
+  const cardClass = 'col-span-12 @3xl:col-span-6 @6xl:col-span-4 h-[200px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-auto';
 
   return (
-    <div className="grid grid-cols-12 gap-x-2 gap-y-3">
+    <div className="grid grid-cols-12" style={{ rowGap: 16, columnGap: 12 }}>
       <CardFrame title={<OverviewTabLink tab="fin-revenue">Net profit</OverviewTabLink>} sub="Based on recorded costs" className={cardClass} bodyClassName="px-4 py-3 [&_.overview-stat]:min-h-[112px] [&_.overview-stat]:justify-center [&_.overview-stat]:gap-3.5 [&_.overview-stat_p]:mt-0">
         <OverviewStat
           label="Net profit"
@@ -85,7 +85,7 @@ export function PerformanceSummary({ orders, days, previousDays, totals, previou
           <OverviewStat label="Unidentified" value={String(data.mix.unidentified)} hint="No phone recorded" />
         </div>
       </CardFrame>
-      <CardFrame title="Sales target" sub="Daily target × selected days" className="col-span-12 @3xl:col-span-6 min-h-[184px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-auto">
+      <CardFrame title="Sales target" sub="Daily target × selected days" className="col-span-12 @3xl:col-span-6 @6xl:col-span-5 h-[224px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-auto">
         {editing ? (
           <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
             event.preventDefault();
@@ -121,7 +121,7 @@ export function PerformanceSummary({ orders, days, previousDays, totals, previou
           </div>
         )}
       </CardFrame>
-      <CardFrame title={<OverviewTabLink tab="analytics">Period comparison</OverviewTabLink>} sub="Versus previous equal period" className="col-span-12 @3xl:col-span-6 min-h-[184px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-auto" bodyClassName="flex flex-1 px-4 py-3">
+      <CardFrame title={<OverviewTabLink tab="analytics">Period comparison</OverviewTabLink>} sub="Versus previous equal period" className="col-span-12 @3xl:col-span-12 @6xl:col-span-7 h-[224px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-auto" bodyClassName="flex flex-1 px-4 py-3">
         <dl className="grid flex-1 auto-rows-fr overflow-hidden rounded-lg border border-border text-xs">
           {[
             { name: 'Sales', value: totals.gross, before: previous.gross, money: true },

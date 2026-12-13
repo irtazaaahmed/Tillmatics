@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 /**
  * Admin → Audit Log
  *
@@ -178,8 +180,6 @@ const COLUMNS = 7;
 export default function AuditLog({ range }: { range?: RangeId }) {
   const [query, setQuery] = useState('');
   const [severity, setSeverity] = useState<Severity | 'all'>('all');
-  const [moduleFilter, setModuleFilter] = useState<string>('all');
-
   const activity = useActivity();
   const staff = useStaff();
   const entries = useMemo(() => toRows(activity, staff, range), [activity, staff, range]);
@@ -194,18 +194,15 @@ export default function AuditLog({ range }: { range?: RangeId }) {
     [entries],
   );
 
-  const modules = useMemo(() => Array.from(new Set(entries.map((e) => e.module))), [entries]);
-
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return entries.filter((e) => {
       if (severity !== 'all' && e.severity !== severity) return false;
-      if (moduleFilter !== 'all' && e.module !== moduleFilter) return false;
       if (!q) return true;
       return [e.action, e.detail, e.actor.name, MODULE_LABELS[e.module] ?? e.module]
         .some((s) => s.toLowerCase().includes(q));
     });
-  }, [entries, query, severity, moduleFilter]);
+  }, [entries, query, severity]);
 
   // Newest first — the trail is read from the bottom up in an incident, and the
   // day grouping that used to imply it is now a column.
@@ -261,8 +258,9 @@ export default function AuditLog({ range }: { range?: RangeId }) {
             className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
-        {/* Severity — the same dropdown as Module. */}
-        <span className="inline-flex w-44 shrink-0">
+        {/* Severity — the one filter in this search bar. */}
+        <SubtabFilters>
+<span className="inline-flex w-44 shrink-0">
           <FloatingSelect
             value={severity}
             placeholder="All events"
@@ -273,19 +271,7 @@ export default function AuditLog({ range }: { range?: RangeId }) {
             onChange={(v) => setSeverity(v as Severity | 'all')}
           />
         </span>
-        <span className="inline-flex w-44 shrink-0">
-          <FloatingSelect
-            value={moduleFilter}
-            placeholder="All Modules"
-            ariaLabel="Filter by module"
-            liveOrdersTrigger
-            options={[
-              { value: 'all', label: 'All Modules' },
-              ...modules.map((m) => ({ value: m, label: MODULE_LABELS[m] ?? m })),
-            ]}
-            onChange={setModuleFilter}
-          />
-        </span>
+</SubtabFilters>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">

@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Inventory ▸ Wastage — rebuilt cleanly from scratch.
 //
 // Tracks inventory spoilage, damage, spillage, overproduction, and staff comps
@@ -341,7 +343,8 @@ function LogView({ logs, batches }: { logs: WastageLog[]; batches: ItemBatch[] }
           />
         </div>
 
-        <Popover open={reasonOpen} onOpenChange={setReasonOpen}>
+        <SubtabFilters>
+<Popover open={reasonOpen} onOpenChange={setReasonOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -375,12 +378,14 @@ function LogView({ logs, batches }: { logs: WastageLog[]; batches: ItemBatch[] }
             ))}
           </PopoverContent>
         </Popover>
-
-        <div className="flex items-center gap-1.5">
+<div className="flex items-center gap-1.5">
           <DateField value={from} onChange={setFrom} placeholder="Start date" ariaLabel="Start date" className="h-[38px] w-40 border-gray-300 text-[13px]" />
           <span className="text-xs text-gray-400">to</span>
           <DateField value={to} onChange={setTo} placeholder="End date" ariaLabel="End date" className="h-[38px] w-40 border-gray-300 text-[13px]" />
         </div>
+</SubtabFilters>
+
+        
       </div>
 
       {/* Table */}
@@ -477,7 +482,7 @@ function LogView({ logs, batches }: { logs: WastageLog[]; batches: ItemBatch[] }
                             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-900 transition-colors hover:bg-red-50"
                           >
                             {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                            <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                           </button>
                         </div>
                       </td>
@@ -590,7 +595,7 @@ function ExpiringView({
                         }
                         className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-800 transition-colors hover:border-black hover:bg-black hover:text-white"
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                         Waste
                       </button>
                     </td>

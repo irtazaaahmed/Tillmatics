@@ -72,7 +72,7 @@ export function ReportControls({
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex max-w-2xl flex-wrap items-center gap-x-2 gap-y-1">
-        <p className="text-sm text-gray-600">{description}</p>
+        {description ? <p className="text-sm text-gray-600">{description}</p> : null}
       </div>
       <div className="flex items-center gap-1 rounded-xl border border-gray-300 bg-white p-1 shadow-sm">
         {periods.map((p) => {
@@ -125,7 +125,7 @@ export function StatCard({
    *  With no baseline `pctChange` returns '' and the tile claims no direction at all. */
   const down = delta.trim().startsWith('-');
   return (
-    <div className={`flex min-w-0 flex-col rounded-[4px] border border-gray-200 bg-white shadow-sm ${compact ? 'p-3' : 'p-5'} ${className}`}>
+    <div className={`flex min-w-0 flex-col rounded-[4px] border border-gray-200 bg-white shadow-none ${compact ? 'p-3' : 'p-5'} ${className}`}>
       <div className="flex items-center justify-between">
         <p className="text-xs font-bold text-gray-900">{label}</p>
         {delta.trim() ? (
@@ -147,6 +147,64 @@ export function StatCard({
       {hint ? (
         <p title={typeof hint === 'string' ? hint : undefined} className={`${hintClassName ?? (compact ? 'mt-1 text-[10px]' : 'mt-1.5 text-[10.5px]')} truncate leading-snug text-gray-500`}>{hint}</p>
       ) : null}
+    </div>
+  );
+}
+
+/* Header legend swatches, drawn in each series' own grammar — a pill for bars,
+   a ringed dot on a stroke for lines, a dot for pie slices — so the key sits
+   top-right beside the title (the Analytics header pattern). */
+export function HeaderLegend({ children }: { children: React.ReactNode }) {
+  return <div className="flex flex-wrap items-center gap-x-4 gap-y-1">{children}</div>;
+}
+
+export function BarLegend({ label, color }: { label: string; color: string }) {
+  return (
+    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-500 dark:text-gray-400">
+      <span className="h-3 w-2 rounded-full" style={{ background: color }} />
+      {label}
+    </span>
+  );
+}
+
+export function LineLegend({ label, color, dashed = false }: { label: string; color: string; dashed?: boolean }) {
+  return (
+    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-500 dark:text-gray-400">
+      <span className="relative flex h-3 w-5 items-center">
+        <span
+          className="h-[2px] w-full rounded-full"
+          style={dashed ? { backgroundImage: `repeating-linear-gradient(90deg, ${color} 0 4px, transparent 4px 7px)` } : { background: color }}
+        />
+        <span className="absolute left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full border-2 bg-white" style={{ borderColor: color }} />
+      </span>
+      {label}
+    </span>
+  );
+}
+
+export function DotLegend({ label, color }: { label: string; color: string }) {
+  return (
+    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-500 dark:text-gray-400">
+      <span className="h-2.5 w-2.5 rounded-full" style={{ background: color }} />
+      {label}
+    </span>
+  );
+}
+
+/* Label/value rows for insight panels: quiet rows, label left, value right,
+   scrolling inside the panel when the list runs long. */
+export function InsightRows({ rows }: { rows: { label: string; value: string }[] }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col justify-center gap-2 overflow-y-auto pr-1">
+      {rows.map((r) => (
+        <div
+          key={r.label}
+          className="flex items-baseline justify-between gap-4 border-b border-gray-100 pb-2 last:border-0 last:pb-0 dark:border-neutral-800"
+        >
+          <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">{r.label}</span>
+          <span className="text-right text-sm font-semibold tabular-nums text-gray-900 dark:text-white">{r.value}</span>
+        </div>
+      ))}
     </div>
   );
 }

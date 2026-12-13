@@ -103,7 +103,6 @@ export default function CouponsScreen() {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [windowFilter, setWindowFilter] = useState<'all' | 'expiring' | 'capped'>('all');
   const [statusOpen, setStatusOpen] = useState(false);
 
   // Analytics drill-down modal
@@ -169,25 +168,14 @@ export default function CouponsScreen() {
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const nowMs = Date.now();
     return coupons.filter((c) => {
       if (statusFilter !== 'all' && c.status !== statusFilter) return false;
-      if (windowFilter === 'expiring') {
-        if (!c.endDate || c.status === 'retired') return false;
-        const endMs = Date.parse(`${c.endDate}T23:59:59`);
-        const diffDays = (endMs - nowMs) / 86_400_000;
-        if (Number.isNaN(diffDays) || diffDays < 0 || diffDays > 7) return false;
-      }
-      if (windowFilter === 'capped') {
-        const pct = capUsedPct(c, statsFor(c));
-        if (pct === null || pct < 80) return false;
-      }
       if (!q) return true;
       return [c.code, c.label, c.note ?? '', c.discountId ?? ''].some((v) =>
         v.toLowerCase().includes(q),
       );
     });
-  }, [coupons, statusFilter, windowFilter, search, totals]);
+  }, [coupons, statusFilter, search, totals]);
 
   useEffect(() => {
     return registerExportProvider('coupons', () => ({
@@ -318,7 +306,7 @@ export default function CouponsScreen() {
         </div>
 
         {(() => {
-          const activeCount = (statusFilter !== 'all' ? 1 : 0) + (windowFilter !== 'all' ? 1 : 0);
+          const activeCount = statusFilter !== 'all' ? 1 : 0;
           return (
             <Popover open={statusOpen} onOpenChange={setStatusOpen}>
               <PopoverTrigger asChild>
@@ -351,7 +339,6 @@ export default function CouponsScreen() {
                       type="button"
                       onClick={() => {
                         setStatusFilter('all');
-                        setWindowFilter('all');
                       }}
                       className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
                     >
@@ -372,18 +359,6 @@ export default function CouponsScreen() {
                           {s.label}
                         </option>
                       ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium text-gray-500">Focus</label>
-                    <select
-                      value={windowFilter}
-                      onChange={(e) => setWindowFilter(e.target.value as 'all' | 'expiring' | 'capped')}
-                      className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                    >
-                      <option value="all">All Offers</option>
-                      <option value="expiring">Expiring Soon (≤7d)</option>
-                      <option value="capped">Near / At Cap (80%+)</option>
                     </select>
                   </div>
                 </div>
@@ -501,7 +476,7 @@ export default function CouponsScreen() {
                               title="Edit coupon"
                               className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100"
                             >
-                              <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                              <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                             </button>
                           )}
                           {c.status !== 'retired' && !c.discountId && (
@@ -621,7 +596,7 @@ export default function CouponsScreen() {
                       No POS orders have redeemed {inspectCoupon.code} yet.
                     </div>
                   ) : (
-                    <table role="grid" className="w-full border-collapse text-xs">
+                    <table role="grid" data-erp-table="true" className="w-full border-collapse text-xs">
                       <thead className="sticky top-0 z-10">
                         <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm">
                           <th className="px-3 py-2 font-medium">Invoice</th>

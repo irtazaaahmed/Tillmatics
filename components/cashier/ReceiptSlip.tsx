@@ -54,6 +54,7 @@ export interface ReceiptSlipModel {
   deliveryFee?: number | string;
   discount?: { type: 'percentage' | 'fixed'; value: number; amount: number };
   grandTotal?: number;
+  serviceCharge?: { rate: number; amount: number };
   paymentOrder?: CompletedOrder | null;
 }
 
@@ -79,6 +80,7 @@ export function ReceiptSlip({
   deliveryFee,
   discount,
   grandTotal,
+  serviceCharge,
   paymentOrder = null,
 }: ReceiptSlipModel) {
   const completed = mode === 'completed';
@@ -307,6 +309,16 @@ export function ReceiptSlip({
               Discount {discount.type === 'percentage' ? `(${discount.value}%)` : ''}
             </span>
             <span>- {getCurrency().symbol} {Math.floor(discount.amount)}</span>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Service Charge */}
+      {serviceCharge && serviceCharge.amount > 0 ? (
+        <div className="py-0.5 px-2 mx-2">
+          <div className="text-[11px] font-semibold flex justify-between">
+            <span>Service ({serviceCharge.rate}%)</span>
+            <span>{getCurrency().symbol} {Math.round(serviceCharge.amount)}</span>
           </div>
         </div>
       ) : null}

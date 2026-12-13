@@ -19,8 +19,7 @@ import { Input } from '@/components/ui/input';
  */
 
 import { useMemo, useState } from 'react';
-import {
-  CalendarCheck2,
+import { CalendarCheck2,
   CalendarX2,
   ClipboardList,
   FileText,
@@ -29,10 +28,8 @@ import {
   Plus,
   ShieldAlert,
   Store,
-  Trash2,
   PencilLine,
-  XCircle,
-} from 'lucide-react';
+  XCircle } from 'lucide-react';
 import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   BTN_GHOST,
@@ -425,7 +422,7 @@ export default function OutletsScreen() {
                         className={cn(BTN_GHOST, 'ml-auto h-7 px-2 text-[11px]')}
                         title="Only a planned outlet that never traded can be deleted"
                       >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete
+                        <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /> Delete
                       </button>
                     </div>
                   </div>
@@ -494,8 +491,8 @@ export default function OutletsScreen() {
           </Panel>
 
           <p className="px-1 pb-1 text-[10.5px] leading-relaxed text-muted-foreground">
-            The paperwork column joins on the NAME, exactly: a licence whose holder field reads "{outlets[0]?.name ?? 'this outlet'}"
-            counts, "…-3" does not. It is a text match to check by eye, not a foreign key.
+            The paperwork column joins on the NAME, exactly: a licence whose holder field reads &quot;&outlets[0]?.name ?? &apos;this outlet&apos;&quot;
+            counts, &quot;…-3&quot; does not. It is a text match to check by eye, not a foreign key.
           </p>
         </Scroll>
       </div>

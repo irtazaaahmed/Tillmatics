@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Marketing ▸ Campaigns — Segment-Targeted Campaign Plans & Live Till Deal Sales.
 
 import { useEffect, useMemo, useState } from 'react';
@@ -255,7 +257,8 @@ export default function CampaignsScreen() {
           />
         </div>
 
-        <Popover open={stateOpen} onOpenChange={setStateOpen}>
+        <SubtabFilters>
+<Popover open={stateOpen} onOpenChange={setStateOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -289,6 +292,7 @@ export default function CampaignsScreen() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {/* Row 3: ERP Table with Pinned Bottom Total */}
@@ -356,7 +360,7 @@ export default function CampaignsScreen() {
                             title="Edit campaign"
                             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100"
                           >
-                            <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                            <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                           </button>
                         )}
                         {state === 'live' && (

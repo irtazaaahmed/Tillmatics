@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Marketing ▸ Channels — Live Performance Breakdown Across Dine-In, Takeaway & Delivery.
 
 import { useMemo, useState } from 'react';
@@ -199,7 +201,8 @@ export default function ChannelsScreen({ range = '7d' }: { range?: RangeId }) {
           />
         </div>
 
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -238,6 +241,7 @@ export default function ChannelsScreen({ range = '7d' }: { range?: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {/* Row 3: ERP Table with Pinned Bottom Total */}

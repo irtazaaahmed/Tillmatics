@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Inventory ▸ Movements — the stock ledger, one row per auditable movement.
 //
 // `quantity` is signed (negative = stock leaving) and every row carries the item's
@@ -56,8 +58,6 @@ export default function StockMovements({ range }: { range: RangeId }) {
 
   const [query, setQuery] = useState('');
   const [type, setType] = useState('');
-  const [direction, setDirection] = useState('');
-  const [location, setLocation] = useState('');
 
   const inWindow = useMemo(
     () => txns.filter((t) => isDayInListWindow(t.timestamp, range)),
@@ -72,22 +72,12 @@ export default function StockMovements({ range }: { range: RangeId }) {
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [inWindow]);
 
-  const locationOptions = useMemo(() => {
-    const present = new Set(inWindow.map((t) => movementLocation(t, locations)));
-    return [...present]
-      .filter((name) => name !== '—')
-      .sort((a, b) => a.localeCompare(b))
-      .map((name) => ({ value: name, label: name }));
-  }, [inWindow, locations]);
-
   const listed = useMemo(() => {
     const q = query.trim().toLowerCase();
     return [...inWindow]
       .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0) || b.id - a.id)
       .filter((t) => {
         if (type && t.type !== type) return false;
-        if (direction && movementDirection(t) !== direction) return false;
-        if (location && movementLocation(t, locations) !== location) return false;
         if (!q) return true;
         return [
           t.itemName,
@@ -98,9 +88,9 @@ export default function StockMovements({ range }: { range: RangeId }) {
           t.notes,
         ].some((v) => (v || '').toLowerCase().includes(q));
       });
-  }, [inWindow, type, direction, location, query, locations]);
+  }, [inWindow, type, query]);
 
-  const isFiltered = query.trim() !== '' || type !== '' || direction !== '' || location !== '';
+  const isFiltered = query.trim() !== '' || type !== '';
 
   useEffect(
     () =>
@@ -217,7 +207,8 @@ export default function StockMovements({ range }: { range: RangeId }) {
           className="min-w-[200px] flex-1"
           inputClassName="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
         />
-        <FilterSelect
+        <SubtabFilters>
+<FilterSelect
           label="Type"
           hideLabel
           value={type}
@@ -225,26 +216,7 @@ export default function StockMovements({ range }: { range: RangeId }) {
           selectClassName="w-48 shrink-0"
           options={[{ value: '', label: 'All types' }, ...typeOptions]}
         />
-        <FilterSelect
-          label="Direction"
-          hideLabel
-          value={direction}
-          onChange={setDirection}
-          selectClassName="w-36 shrink-0"
-          options={[
-            { value: '', label: 'In and Out' },
-            { value: 'In', label: 'In only' },
-            { value: 'Out', label: 'Out only' },
-          ]}
-        />
-        <FilterSelect
-          label="Location"
-          hideLabel
-          value={location}
-          onChange={setLocation}
-          selectClassName="w-44 shrink-0"
-          options={[{ value: '', label: 'All locations' }, ...locationOptions]}
-        />
+</SubtabFilters>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">

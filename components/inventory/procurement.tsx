@@ -1,13 +1,13 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { registerExportProvider } from '@/lib/csv-export';
 import { getCurrency } from '@/lib/pos-store';
-import {
-  ClipboardList, Search, AlertTriangle, ChevronDown, Trash2, Archive, X, CalendarDays, Lock, PackageX, History, Minus, Plus, Package,
-  CheckCircle2, FileText, Printer, ArrowDownLeft, ShieldCheck, DollarSign, Undo2, Receipt, Send,
-} from 'lucide-react';
+import { ClipboardList, Search, AlertTriangle, ChevronDown, Archive, X, CalendarDays, Lock, PackageX, History, Minus, Plus, Package,
+  CheckCircle2, FileText, Printer, ArrowDownLeft, ShieldCheck, DollarSign, Undo2, Receipt, Send } from 'lucide-react';
 import { ReceiveInboxIcon } from '@/components/inventory/receive-inbox-icon';
 import { useBrand } from '@/lib/brand-store';
 import { printScreenNode } from '@/components/cashier/direct-printer';
@@ -893,7 +893,8 @@ export default function Procurement({ range }: { range?: RangeId }) {
             className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
-        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+        <SubtabFilters>
+<Popover open={statusOpen} onOpenChange={setStatusOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -917,7 +918,7 @@ export default function Procurement({ range }: { range?: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
-        <Popover open={supplierOpen} onOpenChange={setSupplierOpen}>
+<Popover open={supplierOpen} onOpenChange={setSupplierOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -948,6 +949,8 @@ export default function Procurement({ range }: { range?: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+        
       </div>
 
       <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -2203,7 +2206,7 @@ export function CreatePOModal({ onClose, prefill, supplierId: initialSupplierId 
                   <input type="number" value={l.qty} onChange={(e) => setLines((p) => p.map((x) => x.itemId === l.itemId ? { ...x, qty: Number(e.target.value) } : x))} className="w-16 rounded-lg border border-gray-200 px-2 py-1 text-center text-[13px]" />
                   <input type="number" value={l.unitCost} onChange={(e) => setLines((p) => p.map((x) => x.itemId === l.itemId ? { ...x, unitCost: Number(e.target.value) } : x))} className="w-20 rounded-lg border border-gray-200 px-2 py-1 text-center text-[13px]" />
                   <span className="w-24 text-right text-[13px] font-normal tabular-nums text-gray-900">{money(l.qty * l.unitCost)}</span>
-                  <IconButton label="Remove" onClick={() => setLines((p) => p.filter((x) => x.itemId !== l.itemId))}><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></IconButton>
+                  <IconButton label="Remove" onClick={() => setLines((p) => p.filter((x) => x.itemId !== l.itemId))}><img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></IconButton>
                 </div>
               );
             })}

@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Inventory ▸ Suppliers — rebuilt cleanly from scratch.
 //
 // Store-backed supplier directory linked to Inventory Items (preferredSupplierId),
@@ -7,18 +9,15 @@
 // Paid / Due balances, order history, returns, and printable joint thermal receipts.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Boxes,
+import { Boxes,
   ChevronDown,
   ClipboardList,
   Eye,
   Pencil,
   Printer,
   Search,
-  Trash2,
   Truck,
-  Wallet,
-} from 'lucide-react';
+  Wallet } from 'lucide-react';
 import { registerExportProvider } from '@/lib/csv-export';
 import { getCurrency } from '@/lib/pos-store';
 import { useBrand } from '@/lib/brand-store';
@@ -416,7 +415,8 @@ export default function Suppliers() {
         </div>
 
         {/* Status filter */}
-        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+        <SubtabFilters>
+<Popover open={statusOpen} onOpenChange={setStatusOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -450,9 +450,7 @@ export default function Suppliers() {
             ))}
           </PopoverContent>
         </Popover>
-
-        {/* Category filter */}
-        <Popover open={categoryOpen} onOpenChange={setCategoryOpen}>
+<Popover open={categoryOpen} onOpenChange={setCategoryOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -498,6 +496,10 @@ export default function Suppliers() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        {/* Category filter */}
+        
       </div>
 
       {/* Suppliers Table */}
@@ -665,7 +667,7 @@ export default function Suppliers() {
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-900 transition-colors hover:bg-red-50"
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                          <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                         </button>
                       </div>
                     </td>

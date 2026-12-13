@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Finance ▸ Cash-up — Register Shift Sessions, Cash Movements, Blind Count & Z-Report Reconciliation.
 
 import { useEffect, useMemo, useState } from 'react';
@@ -53,7 +55,6 @@ import { registerExportProvider } from '@/lib/csv-export';
 /* -------------------------------- Constants ------------------------------- */
 
 type StatusFilter = 'ALL' | ShiftStatus;
-type VarianceFilter = 'all' | 'variance' | 'exact';
 type CashupView = 'shifts' | 'cashiers';
 
 const STATUS_OPTIONS: { key: StatusFilter; label: string }[] = [
@@ -61,12 +62,6 @@ const STATUS_OPTIONS: { key: StatusFilter; label: string }[] = [
   { key: 'OPEN', label: 'Open' },
   { key: 'CLOSED', label: 'Closed' },
   { key: 'RECONCILED', label: 'Reconciled' },
-];
-
-const VARIANCE_OPTIONS: { key: VarianceFilter; label: string }[] = [
-  { key: 'all', label: 'All Variances' },
-  { key: 'variance', label: 'Over / Short Only' },
-  { key: 'exact', label: 'Exact Match' },
 ];
 
 const CASHIER_COL_WIDTHS = [200, 95, 130, 130, 120, 130, 130];
@@ -121,7 +116,6 @@ export default function RegisterShifts() {
   const [viewOpen, setViewOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [statusOpen, setStatusOpen] = useState(false);
-  const [varianceFilter, setVarianceFilter] = useState<VarianceFilter>('all');
   const [varianceOpen, setVarianceOpen] = useState(false);
 
   const [openModal, setOpenModal] = useState(false);
@@ -190,14 +184,12 @@ export default function RegisterShifts() {
     const q = search.trim().toLowerCase();
     return enriched.filter(({ shift: s, variance }) => {
       if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
-      if (varianceFilter === 'variance' && (variance === null || variance === 0)) return false;
-      if (varianceFilter === 'exact' && (variance === null || variance !== 0)) return false;
       if (!q) return true;
       return [s.number, s.cashierName ?? s.cashier, s.period, s.status].some((v) =>
         String(v ?? '').toLowerCase().includes(q),
       );
     });
-  }, [enriched, statusFilter, varianceFilter, search]);
+  }, [enriched, statusFilter, search]);
 
   const cashierSummary = useMemo(() => {
     const map = new Map<
@@ -354,7 +346,8 @@ export default function RegisterShifts() {
           />
         </div>
 
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -393,9 +386,8 @@ export default function RegisterShifts() {
             ))}
           </PopoverContent>
         </Popover>
-
-        {view === 'shifts' && (() => {
-          const activeCount = (statusFilter !== 'ALL' ? 1 : 0) + (varianceFilter !== 'all' ? 1 : 0);
+{view === 'shifts' && (() => {
+          const activeCount = statusFilter !== 'ALL' ? 1 : 0;
           return (
             <Popover open={statusOpen} onOpenChange={setStatusOpen}>
               <PopoverTrigger asChild>
@@ -428,7 +420,6 @@ export default function RegisterShifts() {
                       type="button"
                       onClick={() => {
                         setStatusFilter('ALL');
-                        setVarianceFilter('all');
                       }}
                       className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
                     >
@@ -451,25 +442,14 @@ export default function RegisterShifts() {
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium text-gray-500">Variance</label>
-                    <select
-                      value={varianceFilter}
-                      onChange={(e) => setVarianceFilter(e.target.value as VarianceFilter)}
-                      className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                    >
-                      {VARIANCE_OPTIONS.map((v) => (
-                        <option key={v.key} value={v.key}>
-                          {v.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                 </div>
               </PopoverContent>
             </Popover>
           );
         })()}
+</SubtabFilters>
+
+        
       </div>
 
       {/* Row 3: Clean ERP Table with Pinned Bottom Total */}

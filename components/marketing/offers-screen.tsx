@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Marketing ▸ Deals — Live Performance Register for Till Combo Deals.
 
 import { useMemo, useState } from 'react';
@@ -194,7 +196,8 @@ export default function OffersScreen({ range = '7d' }: { range?: RangeId }) {
           />
         </div>
 
-        <Popover open={filterOpen} onOpenChange={setFilterOpen}>
+        <SubtabFilters>
+<Popover open={filterOpen} onOpenChange={setFilterOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -240,6 +243,7 @@ export default function OffersScreen({ range = '7d' }: { range?: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {/* Row 3: ERP Table with Pinned Bottom Total */}

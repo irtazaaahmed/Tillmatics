@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Finance ▸ Expenses — Advanced Cost Control, Ledger, Analytics & Daily P&L.
 //
 // Reads live data from:
@@ -23,8 +25,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import {
-  AlertTriangle,
+import { AlertTriangle,
   CheckCircle2,
   ChevronDown,
   FileSpreadsheet,
@@ -34,8 +35,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   TrendingUp,
-  Wallet,
-} from 'lucide-react';
+  Wallet } from 'lucide-react';
 import { registerExportProvider } from '@/lib/csv-export';
 import { AXIS_TICK, ChartTooltip, TOOLTIP_CURSOR } from '@/components/reports/chart-ui';
 import { StatCard } from '@/components/reports/report-ui';
@@ -226,11 +226,7 @@ export default function Expenses() {
   // Filters
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<string>('All');
-  const [statusFilter, setStatusFilter] = useState<string>('All');
-  const [catFilter, setCatFilter] = useState<string>('All');
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
   const [period, setPeriod] = useState<Period>('weekly');
   const [periodOpen, setPeriodOpen] = useState(false);
   const [dayFilter, setDayFilter] = useState<'all' | 'active' | 'loss'>('all');
@@ -378,27 +374,17 @@ export default function Expenses() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [period, thisMonth.from, liveOrders, lines]);
 
-  const ledgerCategoryOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const l of lines) if (l.category) set.add(l.category);
-    return ['All', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
-  }, [lines]);
-
   // Filtered ledger rows
   const filteredLines = useMemo(() => {
     const q = search.trim().toLowerCase();
     return lines.filter((l) => {
       if (sourceFilter !== 'All' && l.source !== sourceFilter) return false;
-      if (statusFilter !== 'All' && l.settle !== statusFilter) return false;
-      if (catFilter !== 'All' && l.category !== catFilter) return false;
-      if (from && l.date < from) return false;
-      if (to && l.date > to) return false;
       if (!q) return true;
       return [l.description, l.category, l.source, l.ref, l.settle].some((v) =>
         (v || '').toLowerCase().includes(q),
       );
     });
-  }, [lines, sourceFilter, statusFilter, catFilter, from, to, search]);
+  }, [lines, sourceFilter, search]);
 
   const ledgerSummary = useMemo(() => {
     let total = 0;
@@ -619,7 +605,8 @@ export default function Expenses() {
         </div>
 
         {/* View Dropdown */}
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -653,17 +640,10 @@ export default function Expenses() {
             ))}
           </PopoverContent>
         </Popover>
-
-        {/* Ledger filters */}
-        {view === 'ledger' && (
+{view === 'ledger' && (
           <>
             {(() => {
-              const activeCount =
-                (sourceFilter !== 'All' ? 1 : 0) +
-                (statusFilter !== 'All' ? 1 : 0) +
-                (catFilter !== 'All' ? 1 : 0) +
-                (from ? 1 : 0) +
-                (to ? 1 : 0);
+              const activeCount = sourceFilter !== 'All' ? 1 : 0;
               return (
                 <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
                   <PopoverTrigger asChild>
@@ -698,10 +678,6 @@ export default function Expenses() {
                           type="button"
                           onClick={() => {
                             setSourceFilter('All');
-                            setStatusFilter('All');
-                            setCatFilter('All');
-                            setFrom('');
-                            setTo('');
                           }}
                           className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
                         >
@@ -725,44 +701,6 @@ export default function Expenses() {
                             ))}
                           </select>
                         </div>
-                        <div>
-                          <label className="mb-1 block text-[11px] font-medium text-gray-500">Status</label>
-                          <select
-                            value={statusFilter}
-                            onChange={(e) => setStatusFilter(e.target.value)}
-                            className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                          >
-                            {(['All', 'Paid', 'Unpaid', 'Cash out', 'Consumed', 'Adjusted'] as const).map((s) => (
-                              <option key={s} value={s}>
-                                {s === 'All' ? 'All Status' : s}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] font-medium text-gray-500">Category</label>
-                        <select
-                          value={catFilter}
-                          onChange={(e) => setCatFilter(e.target.value)}
-                          className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                        >
-                          {ledgerCategoryOptions.map((c) => (
-                            <option key={c} value={c}>
-                              {c === 'All' ? 'All Categories' : c}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="mb-1 block text-[11px] font-medium text-gray-500">Start Date</label>
-                          <DateField value={from} onChange={setFrom} placeholder="Start date" ariaLabel="Start date" className="h-9 w-full border-gray-200 text-xs" />
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-[11px] font-medium text-gray-500">End Date</label>
-                          <DateField value={to} onChange={setTo} placeholder="End date" ariaLabel="End date" className="h-9 w-full border-gray-200 text-xs" />
-                        </div>
                       </div>
                     </div>
                   </PopoverContent>
@@ -782,9 +720,7 @@ export default function Expenses() {
             )}
           </>
         )}
-
-        {/* Analytics period filter */}
-        {view === 'analytics' && (
+{view === 'analytics' && (
           <Popover open={periodOpen} onOpenChange={setPeriodOpen}>
             <PopoverTrigger asChild>
               <button
@@ -820,9 +756,7 @@ export default function Expenses() {
             </PopoverContent>
           </Popover>
         )}
-
-        {/* Daily P&L filter */}
-        {view === 'daily' && (
+{view === 'daily' && (
           <Popover open={dayFilterOpen} onOpenChange={setDayFilterOpen}>
             <PopoverTrigger asChild>
               <button
@@ -858,9 +792,7 @@ export default function Expenses() {
             </PopoverContent>
           </Popover>
         )}
-
-        {/* Activity severity filter */}
-        {view === 'activity' && (
+{view === 'activity' && (
           <Popover open={sevOpen} onOpenChange={setSevOpen}>
             <PopoverTrigger asChild>
               <button
@@ -896,6 +828,19 @@ export default function Expenses() {
             </PopoverContent>
           </Popover>
         )}
+</SubtabFilters>
+
+        {/* Ledger filters */}
+        
+
+        {/* Analytics period filter */}
+        
+
+        {/* Daily P&L filter */}
+        
+
+        {/* Activity severity filter */}
+        
       </div>
 
       {/* Active View */}
@@ -1024,12 +969,7 @@ export default function Expenses() {
                                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-900 transition-colors hover:bg-red-50"
                                 >
                                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
-                                    src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
-                                    alt=""
-                                    aria-hidden="true"
-                                    className="h-[15px] w-[15px]"
-                                  />
+                                  <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                                 </button>
                               </>
                             )}
@@ -1078,11 +1018,6 @@ export default function Expenses() {
                 <div>
                   <h3 className="text-sm font-semibold text-gray-900">
                     Revenue vs Operating Costs
-                    {analyticsData.chart.length > 1 && (
-                      <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
-                        ({analyticsData.chart[0].day} - {analyticsData.chart[analyticsData.chart.length - 1].day})
-                      </span>
-                    )}
                   </h3>
                   <p className="text-[11px] font-light text-gray-500">
                     Daily net sales compared against total COGS, loss, payroll, and operating expenses
@@ -1144,7 +1079,7 @@ export default function Expenses() {
                       fill="currentColor"
                       radius={[3.2256, 3.2256, 0, 0]}
                       maxBarSize={32}
-                      activeBar={{ fill: 'currentColor' }}
+                      activeBar={false}
                     />
                     <Line
                       yAxisId="costs"
@@ -1154,8 +1089,8 @@ export default function Expenses() {
                       strokeWidth={2.5}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      dot={{ r: 3.5, fill: '#ffffff', stroke: '#dc2626', strokeWidth: 2 }}
-                      activeDot={{ r: 5, fill: '#ffffff', stroke: '#dc2626', strokeWidth: 2 }}
+                      dot={{ r: 3.5, fill: '#ffffff', fillOpacity: 1, stroke: '#dc2626', strokeWidth: 2 }}
+                      activeDot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: '#dc2626', strokeWidth: 2 }}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>
@@ -1181,7 +1116,7 @@ export default function Expenses() {
                     const isLoss = analyticsData.curTotals.net < 0;
 
                     return (
-                      <table role="grid" className="h-full w-full table-fixed border-collapse text-[12px]">
+                      <table role="grid" data-erp-table="true" className="h-full w-full table-fixed border-collapse text-[12px]">
                         <thead className="sticky top-0 z-10">
                           <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[11px] text-white/90 shadow-sm">
                             <th className="w-1/3 whitespace-nowrap px-4 py-2.5 text-left font-normal">
@@ -1285,7 +1220,7 @@ export default function Expenses() {
                 const totalAll = analyticsData.categoriesBreakdown.reduce((s, c) => s + c.total, 0);
                 const maxCat = Math.max(1, analyticsData.categoriesBreakdown[0]?.total ?? 1);
                 return (
-                  <div className="flex min-h-0 flex-1 flex-col items-center gap-8 px-8 py-3 md:flex-row">
+                  <div className="flex min-h-0 flex-1 flex-col items-center gap-8 px-8 py-3 xl:flex-row">
                     {/* Left: Donut Chart */}
                     <div className="relative h-[250px] w-[250px] shrink-0">
                       <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
@@ -1298,8 +1233,8 @@ export default function Expenses() {
                             cy="50%"
                             innerRadius="62%"
                             outerRadius="92%"
-                            paddingAngle={3}
-                            cornerRadius={4}
+                            paddingAngle={2}
+                            cornerRadius={3}
                             strokeWidth={0}
                           >
                             {analyticsData.categoriesBreakdown.map((c, idx) => (
@@ -1569,15 +1504,8 @@ export default function Expenses() {
             <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto rounded-lg border border-gray-200 bg-white">
               {(() => {
                 const dayLines = lines.filter((l) => l.date === inspectDay.day);
-                if (dayLines.length === 0) {
-                  return (
-                    <div className="flex flex-1 items-center justify-center p-8 text-xs text-gray-400">
-                      No cost or expense entries logged on {dayShort(inspectDay.day)}.
-                    </div>
-                  );
-                }
                 return (
-                  <table role="grid" className="w-full border-collapse text-xs">
+                  <table role="grid" data-erp-table="true" className="w-full border-collapse text-xs">
                     <thead className="sticky top-0 z-10">
                       <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm">
                         <th className="px-3 py-2 font-medium">Source</th>
@@ -1588,7 +1516,14 @@ export default function Expenses() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
-                      {dayLines.map((l) => (
+                      {dayLines.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-3 py-0 align-middle">
+                            <EmptyPanel row title={`No cost or expense entries logged on ${dayShort(inspectDay.day)}.`} />
+                          </td>
+                        </tr>
+                      ) : (
+                        dayLines.map((l) => (
                         <tr key={l.id} className="hover:bg-gray-50">
                           <td className="px-3 py-2 font-medium text-gray-800">{l.source}</td>
                           <td className="px-3 py-2 text-gray-600">{l.category}</td>
@@ -1602,7 +1537,8 @@ export default function Expenses() {
                             {formatMoney(l.amount)}
                           </td>
                         </tr>
-                      ))}
+                        ))
+                      )}
                     </tbody>
                   </table>
                 );

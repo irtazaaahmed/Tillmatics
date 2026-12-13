@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Finance ▸ Invoices — Unified Customer Invoice & Supplier Bill Register.
 //
 // Reads live records from:
@@ -44,7 +46,6 @@ import { useSession } from '@/lib/session-store';
 /* ---------------------------------- Types --------------------------------- */
 
 type RegisterFilter = 'all' | 'customer' | 'supplier';
-type StatusFilter = 'All' | 'Paid' | 'Partial' | 'Unpaid' | 'Overdue' | 'On Terms';
 type SortMode = 'newest' | 'overdue' | 'highest-billed' | 'highest-balance';
 
 interface UnifiedInvoice {
@@ -84,7 +85,6 @@ const REGISTER_OPTIONS: { key: RegisterFilter; label: string }[] = [
   { key: 'supplier', label: 'Supplier Bills' },
 ];
 
-const STATUS_OPTIONS: StatusFilter[] = ['All', 'Paid', 'Partial', 'Unpaid', 'Overdue', 'On Terms'];
 
 const STATUS_TONE: Record<UnifiedInvoice['status'], string> = {
   Paid: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15',
@@ -151,7 +151,6 @@ export default function InvoicesScreen({ range }: { range: RangeId }) {
   const [search, setSearch] = useState('');
   const [register, setRegister] = useState<RegisterFilter>('all');
   const [registerOpen, setRegisterOpen] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [statusOpen, setStatusOpen] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>('newest');
   const [sortOpen, setSortOpen] = useState(false);
@@ -228,7 +227,6 @@ export default function InvoicesScreen({ range }: { range: RangeId }) {
     const q = search.trim().toLowerCase();
     const list = activeDocs.filter((d) => {
       if (register !== 'all' && d.side !== register) return false;
-      if (statusFilter !== 'All' && d.status !== statusFilter) return false;
       if (!q) return true;
       return [d.ref, d.counterparty, d.description, d.docType, d.status, d.date].some((v) =>
         (v || '').toLowerCase().includes(q),
@@ -244,7 +242,7 @@ export default function InvoicesScreen({ range }: { range: RangeId }) {
       if (sortMode === 'highest-balance') return (b.balance ?? b.billed) - (a.balance ?? a.billed);
       return b.date.localeCompare(a.date) || b.id.localeCompare(a.id);
     });
-  }, [activeDocs, register, statusFilter, search, sortMode]);
+  }, [activeDocs, register, search, sortMode]);
 
   useEffect(() => {
     return registerExportProvider('fin-invoices', () => ({
@@ -379,7 +377,8 @@ export default function InvoicesScreen({ range }: { range: RangeId }) {
         </div>
 
         {/* Register Dropdown */}
-        <Popover open={registerOpen} onOpenChange={setRegisterOpen}>
+        <SubtabFilters>
+<Popover open={registerOpen} onOpenChange={setRegisterOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -411,10 +410,8 @@ export default function InvoicesScreen({ range }: { range: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
-
-        {/* Compact Filters & Sort Popover */}
-        {(() => {
-          const activeCount = (statusFilter !== 'All' ? 1 : 0) + (sortMode !== 'newest' ? 1 : 0);
+{(() => {
+          const activeCount = sortMode !== 'newest' ? 1 : 0;
           return (
             <Popover open={statusOpen} onOpenChange={setStatusOpen}>
               <PopoverTrigger asChild>
@@ -446,7 +443,6 @@ export default function InvoicesScreen({ range }: { range: RangeId }) {
                     <button
                       type="button"
                       onClick={() => {
-                        setStatusFilter('All');
                         setSortMode('newest');
                       }}
                       className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
@@ -456,20 +452,6 @@ export default function InvoicesScreen({ range }: { range: RangeId }) {
                   )}
                 </div>
                 <div className="space-y-3">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium text-gray-500">Status</label>
-                    <select
-                      value={statusFilter}
-                      onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-                      className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                    >
-                      {STATUS_OPTIONS.map((s) => (
-                        <option key={s} value={s}>
-                          {s === 'All' ? 'All Statuses' : s}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-gray-500">Sort By</label>
                     <select
@@ -489,6 +471,10 @@ export default function InvoicesScreen({ range }: { range: RangeId }) {
             </Popover>
           );
         })()}
+</SubtabFilters>
+
+        {/* Compact Filters & Sort Popover */}
+        
       </div>
 
       {/* Row 3: Unified ERP Table */}

@@ -1,4 +1,6 @@
 'use client';
+
+import { SubtabFilters } from '@/components/shared/subtab-filters';
 import { Input } from '@/components/ui/input';
 
 /**
@@ -265,6 +267,9 @@ export default function EquipmentScreen() {
       </div>
 
       <Toolbar>
+        <label className="sr-only" htmlFor="eq-f-query">Search assets</label>
+        <input id="eq-f-query" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name, serial or location…" className={cn(FIELD, 'w-56')} />
+        <SubtabFilters>
         <label className="sr-only" htmlFor="eq-f-category">Filter by category</label>
         <select id="eq-f-category" value={category} onChange={(e) => setCategory(e.target.value as typeof category)} className={FIELD}>
           <option value="all">All categories</option>
@@ -278,8 +283,7 @@ export default function EquipmentScreen() {
           <option value="out-of-service">Out of service</option>
           <option value="decommissioned">Decommissioned</option>
         </select>
-        <label className="sr-only" htmlFor="eq-f-query">Search assets</label>
-        <input id="eq-f-query" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name, serial or location…" className={cn(FIELD, 'w-56')} />
+        </SubtabFilters>
         <p role="status" aria-live="polite" className="ml-auto min-h-[16px] max-w-[420px] truncate text-[11px]">
           {feedback && (
             <span className={feedback.kind === 'ok' ? 'text-emerald-700 dark:text-emerald-300' : feedback.kind === 'warn' ? 'text-amber-700 dark:text-amber-300' : 'text-red-700 dark:text-red-300'}>
@@ -289,7 +293,7 @@ export default function EquipmentScreen() {
         </p>
       </Toolbar>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="grid min-h-0 flex-1 gap-3 2xl:grid-cols-[minmax(0,1fr)_360px]">
         <Panel
           title="Asset register"
           subtitle="Every physical unit, its service plan and what it backs."

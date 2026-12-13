@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Production & Prep Inventory — rebuilt cleanly from scratch.
 //
 // Converts raw ingredients into prepared inventory (e.g. Raw Chicken -> Marinated Chicken)
@@ -209,7 +211,8 @@ export default function Production() {
           />
         </div>
 
-        <Popover open={recipeOpen} onOpenChange={setRecipeOpen}>
+        <SubtabFilters>
+<Popover open={recipeOpen} onOpenChange={setRecipeOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -257,8 +260,7 @@ export default function Production() {
             ))}
           </PopoverContent>
         </Popover>
-
-        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+<Popover open={statusOpen} onOpenChange={setStatusOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -292,6 +294,9 @@ export default function Production() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        
       </div>
 
       {/* Fixed-height ERP Table */}

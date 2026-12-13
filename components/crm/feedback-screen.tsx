@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // CRM ▸ Feedback & Complaints — Guest Ratings, Replies, and Complaint Resolution Queue.
 
 import { useEffect, useMemo, useState } from 'react';
@@ -512,7 +514,8 @@ export default function FeedbackScreen() {
           />
         </div>
 
-        <Popover open={modeOpen} onOpenChange={setModeOpen}>
+        <SubtabFilters>
+<Popover open={modeOpen} onOpenChange={setModeOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -551,8 +554,7 @@ export default function FeedbackScreen() {
             ))}
           </PopoverContent>
         </Popover>
-
-        {(() => {
+{(() => {
           const activeCount =
             mode === 'feedback'
               ? (fbSentiment !== 'all' ? 1 : 0) + (fbCatFilter !== 'all' ? 1 : 0) + (fbReplyFilter !== 'all' ? 1 : 0)
@@ -699,6 +701,9 @@ export default function FeedbackScreen() {
             </Popover>
           );
         })()}
+</SubtabFilters>
+
+        
 
         <button
           type="button"
@@ -949,7 +954,7 @@ export default function FeedbackScreen() {
                               title="Update complaint status"
                               className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-30"
                             >
-                              <img src="/icons/edit.png" alt="Manage" className="h-4 w-4 object-contain" />
+                              <img src="/icons/edit.png" alt="Manage" className="h-[15px] w-[15px] object-contain" />
                             </button>
                           </div>
                         </td>

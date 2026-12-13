@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Staff ▸ Claims — Out-of-Pocket Expense Claims, Receipt Audit, Category Spend & Batch Payroll Settlement.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
@@ -339,7 +341,8 @@ export default function ExpenseClaimsScreen() {
           />
         </div>
 
-        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+        <SubtabFilters>
+<Popover open={statusOpen} onOpenChange={setStatusOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -367,8 +370,7 @@ export default function ExpenseClaimsScreen() {
             ))}
           </PopoverContent>
         </Popover>
-
-        <Popover open={catOpen} onOpenChange={setCatOpen}>
+<Popover open={catOpen} onOpenChange={setCatOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -396,6 +398,9 @@ export default function ExpenseClaimsScreen() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        
 
         <Button onClick={openFileModal} className="h-9 shrink-0">
           <Plus className="h-3.5 w-3.5" /> File Claim

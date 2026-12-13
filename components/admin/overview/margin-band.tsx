@@ -63,7 +63,7 @@ export function CostOfSalesCard({ inWindow, days, totals, className = "col-span-
           ? `Booked stock cost · ${formatMoney(bookedCost)}`
           : 'No stock draw recorded'
       }
-      className={`min-h-[352px] ${className}`}
+      className={`min-h-[320px] ${className}`}
       bodyClassName="@container grid flex-1 grid-rows-[1fr_auto_1fr] gap-3 p-4"
     >
       <div className="grid auto-rows-fr grid-cols-2 gap-2 @lg:grid-cols-4">
@@ -143,7 +143,7 @@ export function ReductionsCard({ live, inWindow, className }: { live: PosOrder[]
       title={<OverviewTabLink tab="refunds">Money given back</OverviewTabLink>}
       sub={data.ledgerOnly ? 'Lifetime refunds · period reversals' : 'Refunds & reversals'}
       right={<CardLink tab="refunds">Refunds</CardLink>}
-      className={`min-h-[352px] ${className}`}
+      className={`min-h-[320px] ${className}`}
       bodyClassName="@container flex flex-1 flex-col gap-3 px-4 py-3"
     >
       <div className="grid flex-1 auto-rows-fr grid-cols-2 gap-2">

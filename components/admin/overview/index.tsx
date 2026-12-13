@@ -9,6 +9,7 @@ import { rollupByDay, sumRows, windowDays } from '@/lib/finance-rollup';
 import { usedBytes } from '@/lib/backup-store';
 import { RANGE_OPTIONS, type RangeId } from '@/lib/dashboard-filters';
 import { OverviewGrid as Grid } from './layout-editor';
+import './overview-layout.css';
 import { MoneyStrip } from './money-strip';
 import { PerformanceSummary } from './performance-summary';
 import { CashPositionCard, CostOfSalesCard, ReductionsCard } from './margin-band';
@@ -23,7 +24,6 @@ import { NotificationsCard, OrderStatusCard, ReorderQueueCard, ServiceFloorCard,
 import { DeliveryPanel, NeedsYouCard } from './housekeeping-rail';
 import { OverviewDecisionStrip } from '@/components/shared/decision-panels';
 
-const menuCardClassName = 'col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[384px] min-h-[384px] max-h-[384px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-y-auto';
 
 export default function OverviewDashboard({ range = '7d' }: { range?: RangeId }) {
   const orders = usePosOrders();
@@ -56,54 +56,63 @@ export default function OverviewDashboard({ range = '7d' }: { range?: RangeId })
   const lineCount = useMemo(() => expenses.filter((e) => inWindow.has(e.date)).length, [expenses, inWindow]);
 
   return (
-    <div className="overview-dashboard @container mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1680px] flex-col gap-3 overflow-hidden">
+    <div className="overview-dashboard @container mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1680px] flex-col gap-[21px] overflow-hidden">
       <section data-overview-tier="money" aria-label="Key metrics" className="relative grid shrink-0 min-w-0 gap-3">
         <MoneyStrip totals={totals} previous={previous} lineCount={lineCount} rangeLabel={opt.label} />
       </section>
 
-      <div className="overview-scroll-content scrollbar-hide flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pt-1 [&>section]:shrink-0 [&>div]:shrink-0">
+      <div className="overview-scroll-content scrollbar-hide flex min-h-0 flex-1 flex-col gap-4 pb-3 overflow-y-auto pt-1 [&>section]:shrink-0 [&>div]:shrink-0">
+        <section aria-label="Sales and costs" className="min-w-0">
+          <Grid name="overview-sales-costs">
+            <FinancialOverviewCard key="FinancialOverviewCard" rows={rows} rangeLabel={opt.label} className="col-span-12 @3xl:col-span-6 @6xl:col-span-8 h-[352px] min-h-[352px] max-h-[352px]" />
+            <CostOfSalesCard key="CostOfSalesCard" inWindow={inWindow} days={days} totals={totals} className="col-span-12 @3xl:col-span-6 @6xl:col-span-4 h-[352px] min-h-[352px] max-h-[352px]" />
+          </Grid>
+        </section>
 
-      <OverviewDecisionStrip />
+        <section aria-label="Performance" className="min-w-0">
+          <PerformanceSummary orders={orders} days={days} previousDays={previousDays} totals={totals} previous={previous} />
+        </section>
 
-      <section aria-label="Sales and costs" className="min-w-0">
-        <Grid name="overview-sales-costs">
-          <CostOfSalesCard key="CostOfSalesCard" inWindow={inWindow} days={days} totals={totals} className="col-span-12 @3xl:col-span-6" />
-          <FinancialOverviewCard key="FinancialOverviewCard" rows={rows} rangeLabel={opt.label} className="col-span-12 @3xl:col-span-6" />
-        </Grid>
-      </section>
+        <section aria-label="Orders and payments" className="min-w-0">
+          <Grid name="overview-orders">
+            <OrderTrendCard key="OrderTrendCard" rows={rows} rangeLabel={opt.label} className="col-span-12 @3xl:col-span-12 @6xl:col-span-6 h-[352px] min-h-[352px] max-h-[352px]" />
+            <PaymentDistributionCard key="PaymentDistributionCard" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @6xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
+            <ChannelMixCard key="ChannelMixCard" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @6xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
+          </Grid>
+        </section>
 
-      <section aria-label="Performance" className="flex min-w-0 flex-col">
-        <PerformanceSummary orders={orders} days={days} previousDays={previousDays} totals={totals} previous={previous} />
-      </section>
+        <section aria-label="Menu and cash" className="min-w-0">
+          <Grid name="overview-menu">
+            <TopSellingDishesCard key="TopSellingDishesCard" orders={orders} products={products} inWindow={inWindow} rangeLabel={opt.label} className="col-span-12 @3xl:col-span-12 @6xl:col-span-5 h-[320px] min-h-[320px] max-h-[320px]" />
+            <BusinessInsightsCard key="BusinessInsightsCard" orders={orders} inWindow={inWindow} rangeLabel={opt.label} className="col-span-12 @3xl:col-span-6 @6xl:col-span-4 h-[320px] min-h-[320px] max-h-[320px]" />
+            <CashPositionCard key="CashPositionCard" className="col-span-12 @3xl:col-span-6 @6xl:col-span-3 h-[320px] min-h-[320px] max-h-[320px]" />
+          </Grid>
+        </section>
 
-      <section aria-label="Inventory reorder queue" className="min-w-0">
-        <Grid name="overview-alerts">
-          <ReorderQueueCard key="ReorderQueueCard" items={items} className={`col-span-12 @3xl:col-span-6 @5xl:col-span-4 h-[352px] min-h-[352px] max-h-[352px]`} />
-          <NotificationsCard key="NotificationsCard" notifications={notifications} className={`col-span-12 @3xl:col-span-6 @5xl:col-span-4 h-[352px] min-h-[352px] max-h-[352px]`} />
-          <NeedsYouCard key="NeedsYouCard" range={range} className={`col-span-12 @3xl:col-span-6 @5xl:col-span-4 h-[352px] min-h-[352px] max-h-[352px]`} />
-        </Grid>
-      </section>
+        <OverviewDecisionStrip />
 
-      <section data-overview-tier="channels" aria-label="Sales and restaurant priorities" className="min-w-0">
-        <Grid name="overview-main">
-          <DeliveryPanel key="DeliveryPanel" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
-          <OrderStatusCard key="OrderStatusCard" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
-          <ReductionsCard key="ReductionsCard" live={live} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
-          <StorageDial key="StorageDial" used={storageUsed} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
-          <PaymentDistributionCard key="PaymentDistributionCard" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 h-[352px] min-h-[352px] max-h-[352px]" />
-          <OrderTrendCard key="OrderTrendCard" rows={rows} rangeLabel={opt.label} className="col-span-12 @3xl:col-span-6" />
-          <ServiceFloorCard key="ServiceFloorCard" className="col-span-12" />
-        </Grid>
-      </section>
+        <section aria-label="Inventory and alerts" className="min-w-0">
+          <Grid name="overview-alerts">
+            <ReorderQueueCard key="ReorderQueueCard" items={items} className="col-span-12 @3xl:col-span-12 @6xl:col-span-6 h-[352px] min-h-[352px] max-h-[352px]" />
+            <NeedsYouCard key="NeedsYouCard" range={range} className="col-span-12 @3xl:col-span-6 @6xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
+            <NotificationsCard key="NotificationsCard" notifications={notifications} className="col-span-12 @3xl:col-span-6 @6xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
+          </Grid>
+        </section>
 
-      <section data-overview-tier="menu" aria-label="Menu performance" className="min-w-0">
-        <Grid name="overview-menu">
-          <TopSellingDishesCard key="TopSellingDishesCard" orders={orders} products={products} inWindow={inWindow} rangeLabel={opt.label} className={menuCardClassName} />
-          <BusinessInsightsCard key="BusinessInsightsCard" orders={orders} inWindow={inWindow} rangeLabel={opt.label} className={menuCardClassName} />
-          <CashPositionCard key="CashPositionCard" className={menuCardClassName} />
-          <ChannelMixCard key="ChannelMixCard" orders={orders} inWindow={inWindow} className={menuCardClassName} />
-        </Grid>
-      </section>
+        <section aria-label="Service and delivery" className="min-w-0">
+          <Grid name="overview-service">
+            <ServiceFloorCard key="ServiceFloorCard" className="col-span-12 @3xl:col-span-6 @6xl:col-span-8 h-[320px] min-h-[320px] max-h-[320px]" />
+            <DeliveryPanel key="DeliveryPanel" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @6xl:col-span-4 h-[320px] min-h-[320px] max-h-[320px]" />
+          </Grid>
+        </section>
+
+        <section aria-label="Order status and resources" className="min-w-0">
+          <Grid name="overview-main">
+            <OrderStatusCard key="OrderStatusCard" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-12 @6xl:col-span-5 h-[320px] min-h-[320px] max-h-[320px]" />
+            <ReductionsCard key="ReductionsCard" live={live} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @6xl:col-span-4 h-[320px] min-h-[320px] max-h-[320px]" />
+            <StorageDial key="StorageDial" used={storageUsed} className="col-span-12 @3xl:col-span-6 @6xl:col-span-3 h-[320px] min-h-[320px] max-h-[320px]" />
+          </Grid>
+        </section>
 
       </div>
     </div>

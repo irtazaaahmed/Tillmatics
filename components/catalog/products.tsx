@@ -1,8 +1,10 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { registerExportProvider } from '@/lib/csv-export';
-import { Package, LayoutGrid, Tag, FileText, Search, ChevronDown, Pencil, Plus, Trash2, X, ImagePlus, UploadCloud, ChefHat, BadgePercent } from 'lucide-react';
+import { Package, LayoutGrid, Tag, FileText, Search, ChevronDown, Plus, X, ImagePlus, UploadCloud, ChefHat, BadgePercent } from 'lucide-react';
 import { Panel, StatCard, currency } from '@/components/reports/report-ui';
 import { StatusBadge, type BadgeTone } from '@/components/operations/operations-ui';
 import {
@@ -210,7 +212,7 @@ function ProductDialog({
         <div className="flex items-center justify-between bg-black px-6 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
-              {mode === 'create' ? <Plus className="h-5 w-5 text-white" /> : <Pencil className="h-4 w-4 text-white" />}
+              {mode === 'create' ? <Plus className="h-5 w-5 text-white" /> : <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] text-white invert" />}
             </div>
             <div>
               <h3 className="text-base font-bold text-white">{mode === 'create' ? 'New Product' : 'Edit Product'}</h3>
@@ -503,7 +505,7 @@ function ProductDialog({
                         className="rounded-lg p-2 text-gray-400 hover:bg-red-50 hover:text-red-600"
                         aria-label={`Remove variant ${v.label || i + 1}`}
                       >
-                        <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                        <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                       </button>
                     </div>
                   ))}
@@ -746,7 +748,7 @@ export default function Products({
   return (
     <div className="flex h-full flex-col gap-5">
       <div className="sticky top-0 z-20 -mb-5 flex flex-col gap-5 pb-5">
-      <div className="grid w-full grid-cols-4 gap-3">
+      <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
         {kpis.map((c) => (
           <StatCard key={c.label} {...c} />
         ))}
@@ -764,7 +766,8 @@ export default function Products({
           />
         </div>
 
-        <div className="relative">
+        <SubtabFilters>
+<div className="relative">
           <button
             type="button"
             onClick={() => setFilterCategoryOpen((o) => !o)}
@@ -793,6 +796,7 @@ export default function Products({
             </div>
           )}
         </div>
+</SubtabFilters>
       </div>
       </div>
 
@@ -982,7 +986,7 @@ export default function Products({
                             aria-label={`Edit ${p.name}`}
                             className="flex h-8 w-8 items-center justify-center text-neutral-900 transition-transform hover:scale-105 active:scale-95"
                           >
-                            <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-5 w-5" />
+                            <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                           </button>
                           <button
                             type="button"
@@ -990,12 +994,7 @@ export default function Products({
                             aria-label={`Delete ${p.name}`}
                             className="flex h-8 w-8 items-center justify-center transition-transform hover:scale-105 active:scale-95"
                           >
-                            <img
-                              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
-                              alt=""
-                              aria-hidden="true"
-                              className="h-5 w-5"
-                            />
+                            <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                           </button>
                         </div>
                         {/* Name + description grouped in one container */}

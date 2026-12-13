@@ -70,6 +70,31 @@ export function getCumulativeWindow(
   return { start: start.getTime(), end: end.getTime() };
 }
 
+/**
+ * The window a DASHBOARD chart covers: a range option means exactly its named
+ * number of days ending today (`Last 7 Days` = today + the 6 days before it),
+ * so the label on the picker is the number of bars on the chart. This is the
+ * true-N adjustment the Overview and Revenue/Taxes screens already apply
+ * inline (`startOffset - 1` … today); Analytics goes through it too instead
+ * of the non-overlapping period bucket `getRangeWindow` returns. Single-day
+ * options keep their exact day.
+ */
+export function getDashboardWindow(
+  id: RangeId,
+  now: Date = new Date(),
+): { start: number; end: number } {
+  const opt = DATE_FILTERS.find((o) => o.id === id) ?? DATE_FILTERS[0];
+  if (opt.type === 'single') return getRangeWindow(id, now);
+
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - (opt.startOffset - 1));
+  const end = new Date(now);
+  end.setHours(23, 59, 59, 999);
+
+  return { start: start.getTime(), end: end.getTime() };
+}
+
 /** True when `id` is the deepest bucket the ladder offers. The ladder's depth is
  *  derived from the age of the POS ORDERS (getOldestOrderAge), but a list screen
  *  may hold records older than any order — purchase orders, credit transactions,

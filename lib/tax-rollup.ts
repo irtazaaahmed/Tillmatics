@@ -46,10 +46,19 @@ export function checkoutTotals(
   subtotal: number,
   discountAmount: number,
   ratePct: number,
-): { net: number; tax: TaxField; total: number } {
+  servicePct = 0,
+): { net: number; tax: TaxField; service: { rate: number; amount: number }; total: number } {
   const net = Math.max(0, (subtotal || 0) - (discountAmount || 0));
   const amount = round2(net * (ratePct || 0) / 100);
-  return { net, tax: { name: TAX_NAME, rate: ratePct || 0, amount }, total: round2(net + amount) };
+  // Service charge rides on the discounted net alongside tax; default 0 keeps
+  // every existing caller's total byte-identical.
+  const serviceAmount = round2(net * (servicePct || 0) / 100);
+  return {
+    net,
+    tax: { name: TAX_NAME, rate: ratePct || 0, amount },
+    service: { rate: servicePct || 0, amount: serviceAmount },
+    total: round2(net + amount + serviceAmount),
+  };
 }
 
 /** What an order actually carried. Orders written before a rate existed = zero. */

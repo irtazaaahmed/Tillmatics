@@ -22,7 +22,7 @@ import { OverviewGrid } from './layout-editor';
 
 type Totals = Omit<FinanceDayRow, 'day'>;
 
-function StripTile({ tab, label, value, delta, positive, hint }: { tab?: string; label: string; value: string; delta: string; positive: boolean; hint: string }) {
+function StripTile({ tab, label, value, delta, positive, hint, hero = false }: { tab?: string; label: string; value: string; delta: string; positive: boolean; hint: string; hero?: boolean }) {
   const card = (
     <StatCard
       label={label}
@@ -30,7 +30,7 @@ function StripTile({ tab, label, value, delta, positive, hint }: { tab?: string;
       delta={delta}
       positive={positive}
       hint={hint}
-      valueClassName="tabular-nums text-gray-900"
+      valueClassName={hero ? 'tabular-nums text-2xl text-gray-900' : 'tabular-nums text-gray-900'}
       className="h-full"
     />
   );
@@ -65,6 +65,14 @@ export function MoneyStrip({
 
   return (
     <OverviewGrid name="money">
+      <StripTile key="Net position" hero
+        label="Net position"
+        value={formatKpiMoney(totals.net)}
+        delta={pctChange(totals.net, previous.net)}
+        positive={totals.net >= previous.net}
+        hint="Collected less expenses"
+        tab="fin-revenue"
+      />
       <StripTile key="Sales"
         label="Sales"
         value={formatKpiMoney(totals.gross)}
@@ -88,14 +96,6 @@ export function MoneyStrip({
         positive={totals.expenses <= previous.expenses}
         hint={lineCount === 1 ? "1 entry" : `${lineCount} entries`}
         tab="fin-expenses"
-      />
-      <StripTile key="Net position"
-        label="Net position"
-        value={formatKpiMoney(totals.net)}
-        delta={pctChange(totals.net, previous.net)}
-        positive={totals.net >= previous.net}
-        hint="Collected less expenses"
-        tab="fin-revenue"
       />
       <StripTile key="Tickets"
         label="Tickets"

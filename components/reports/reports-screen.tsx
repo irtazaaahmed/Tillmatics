@@ -1,19 +1,15 @@
 'use client';
 
 // Reports ▸ 27 management reports, built fresh from the data the ERP already
-// captures. One generic shell (period selector + stat cards + table); each
-// sub-tab is a small computation over the live stores. Snapshot reports
-// (stock, balance sheet, compliance, stored value) ignore the period and
-// say so, instead of pretending a filter did something.
+// captures. ReportWorkspace owns the fixed-height presentation; each report
+// below computes its own figures from live stores. Snapshot balances are labeled
+// separately from period activity.
 
 import { useMemo, useState } from 'react';
-import { ChevronDown, Download, Search } from 'lucide-react';
 import { REPORT_NAVIGATION } from '@/lib/report-navigation';
-import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { AXIS_TICK, ChartTooltip, TOOLTIP_CURSOR } from '@/components/reports/chart-ui';
-import { Panel, ReportControls, StatCard, type PeriodOption } from '@/components/reports/report-ui';
+import type { PeriodOption } from '@/components/reports/report-ui';
+import ReportWorkspace, { type ReportRow as Row, type ReportColumn as Col, type ReportResult as Result } from '@/components/reports/report-workspace';
 import { balanceSheet, useAccounting } from '@/lib/accounting-store';
-import { downloadCsv } from '@/lib/csv-export';
 import { usePosDeals } from '@/lib/pos-deals';
 import { useActivity } from '@/lib/audit-store';
 import { useCampaigns } from '@/lib/campaigns-store';
@@ -68,10 +64,6 @@ import { useWaitlist } from '@/lib/waitlist-store';
 
 /* ------------------------------- shared bits ------------------------------ */
 
-type Row = Record<string, string | number>;
-type Col = { key: string; label: string; format?: 'money' | 'num' | 'pct' | 'dec'; align?: 'right' };
-type Stat = { label: string; value: string; hint?: string };
-type Result = { stats: Stat[]; columns: Col[]; rows: Row[]; note?: string };
 
 const money = (n: number) => `${getCurrency().symbol} ${Math.round(n).toLocaleString('en-PK')}`;
 const num = (n: number) => Math.round(n).toLocaleString('en-PK');
@@ -161,17 +153,11 @@ const initialFor = (id: string) => {
 
 export default function ReportsScreen({ reportId }: { reportId: string }) {
   const [periodId, setPeriodId] = useState('30d');
-  const [query, setQuery] = useState('');
-  const [tablePage, setTablePage] = useState(0);
   const [selected, setSelected] = useState(() => initialFor(reportId));
-  const [openReportGroup, setOpenReportGroup] = useState<string | null>(null);
   const [prevReportId, setPrevReportId] = useState(reportId);
   if (prevReportId !== reportId) {
     setPrevReportId(reportId);
-    setQuery('');
-    setTablePage(0);
     setSelected(initialFor(reportId));
-    setOpenReportGroup(null);
   }
   const group = GROUPS.find((g) => g.id === reportId) ?? GROUPS.find((g) => g.reports.includes(reportId));
   const effectiveId = group ? selected : reportId;
@@ -1066,206 +1052,18 @@ export default function ReportsScreen({ reportId }: { reportId: string }) {
   const build = builders[effectiveId] ?? builders['rpt-sales'];
   const result = build();
 
-  // Finance-style presentation, derived from the tab's own rows: search
-  // filters the ledger, and the chart plots the first money column (bars)
-  // with the second as the red line — the Revenue screen's grammar.
-  const q = query.trim().toLowerCase();
-  const filteredRows = q ? result.rows.filter((r) => Object.values(r).join(' ').toLowerCase().includes(q)) : result.rows;
-  const pageCount = Math.max(1, Math.ceil(filteredRows.length / 50));
-  const currentPage = Math.min(tablePage, pageCount - 1);
-  const visibleRows = filteredRows.slice(currentPage * 50, (currentPage + 1) * 50);
-  const chartLabelCol = result.columns.find((c) => !c.format) ?? result.columns[0];
-  const chartDaily = chartLabelCol?.key === 'Day' || chartLabelCol?.key === 'Date';
-  const moneyCols = result.columns.filter((c) => c.format === 'money');
-  const valueCols = result.columns.filter((c) => c.format === 'money' || c.format === 'num' || c.format === 'pct' || c.format === 'dec');
-  let barCol: Col | undefined = moneyCols[0] ?? valueCols[0];
-  let lineCol: Col | undefined = chartDaily ? valueCols.find((c) => c !== barCol) : undefined;
-  let chartLabelKey = chartLabelCol?.key ?? '';
-  let chartSeries: { label: string; bar: number; line?: number }[] = [];
-  if (barCol && chartLabelCol) {
-    const bc = barCol;
-    const lc = lineCol;
-    chartSeries = filteredRows.map((r) => ({
-      label: String(r[chartLabelKey] ?? '—').slice(0, 18),
-      bar: Number(r[bc.key]) || 0,
-      ...(lc ? { line: Number(r[lc.key]) || 0 } : {}),
-    }));
-    chartSeries = chartDaily ? chartSeries.slice(-31) : [...chartSeries].sort((a, b) => Math.abs(b.bar) - Math.abs(a.bar)).slice(0, 12);
-  } else if (filteredRows.length) {
-    const keyCol = chartLabelCol?.key === 'Type' ? result.columns[0] : (result.columns[2] ?? result.columns[0]);
-    chartLabelKey = keyCol?.key ?? '';
-    const counts = new Map<string, number>();
-    for (const r of filteredRows) {
-      const k = String(r[chartLabelKey] ?? '—');
-      counts.set(k, (counts.get(k) ?? 0) + 1);
-    }
-    chartSeries = [...counts.entries()].map(([label, bar]) => ({ label: label.slice(0, 18), bar })).sort((a, b) => b.bar - a.bar).slice(0, 12);
-    barCol = { key: 'bar', label: 'Count' };
-    lineCol = undefined;
-  }
-  const fmtFor = (c?: Col) => (c?.format === 'money' ? money : c?.format === 'pct' ? pct : c?.format === 'dec' ? (v: number) => v.toFixed(1) : num);
-  const barLabel = barCol?.label ?? 'Count';
-  const chartTitle = `${barLabel} by ${result.columns.find((c) => c.key === chartLabelKey)?.label ?? ''}`;
-  const barFmt = fmtFor(barCol);
-  const lineFmt = fmtFor(lineCol);
-
   return (
-    <div className="flex flex-col gap-4">
-      {group ? (
-        <nav aria-label="Report categories" className="relative z-20 flex flex-wrap gap-1.5">
-          {REPORT_CATEGORIES.map((category) => {
-            const open = openReportGroup === category.id;
-            const active = category.reports.includes(effectiveId);
-            return (
-              <div
-                key={category.id}
-                className="relative"
-                onMouseEnter={() => setOpenReportGroup(category.id)}
-                onMouseLeave={() => setOpenReportGroup(null)}
-                onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget)) setOpenReportGroup(null);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') {
-                    setOpenReportGroup(null);
-                    event.currentTarget.querySelector('button')?.focus();
-                  }
-                }}
-              >
-                <button
-                  type="button"
-                  aria-expanded={open}
-                  aria-controls={`report-dropdown-${category.id}`}
-                  onClick={() => setOpenReportGroup(open ? null : category.id)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'ArrowDown') {
-                      event.preventDefault();
-                      setOpenReportGroup(category.id);
-                    }
-                  }}
-                  className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${active ? 'bg-black text-white shadow-sm' : 'border border-gray-300 bg-white text-black hover:bg-black/5'}`}
-                >
-                  {category.label}
-                  <ChevronDown className={`h-3.5 w-3.5 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
-                </button>
-                {open && (
-                  <div id={`report-dropdown-${category.id}`} className="absolute left-0 top-full z-30 w-72 max-w-[calc(100vw-2rem)] pt-1.5">
-                    <div className="max-h-80 overflow-y-auto rounded-lg border border-gray-300 bg-white p-1.5 shadow-lg">
-                      {category.reports.map((rid) => (
-                        <button
-                          key={rid}
-                          type="button"
-                          aria-current={rid === effectiveId ? 'page' : undefined}
-                          onClick={() => {
-                            setSelected(rid);
-                            setQuery('');
-                            setTablePage(0);
-                            setOpenReportGroup(null);
-                          }}
-                          className={`block w-full rounded-md px-3 py-2 text-left text-xs font-semibold transition-colors ${rid === effectiveId ? 'bg-black text-white' : 'text-black hover:bg-black/5 focus-visible:bg-black/5'}`}
-                        >
-                          {META[rid]?.title ?? rid}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </nav>
-      ) : null}
-      <ReportControls description={meta.blurb} period={periodId} onPeriodChange={(id) => { setPeriodId(id); setTablePage(0); }} periods={periods} />
-      <p className="text-xs text-gray-500">Current till{meta.snapshot ? ' · Current snapshot; period does not apply to balances and open items.' : ''}</p>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {result.stats.map((s) => (
-          <StatCard key={s.label} label={s.label} value={s.value} delta="" positive hint={s.hint} compact />
-        ))}
-      </div>
-      {chartSeries.length >= 2 && barCol ? (
-        <Panel title={chartTitle} subtitle={chartDaily ? 'Per day in the selected period' : 'Top entries by value'}>
-          <div className="h-[260px] w-full text-black">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
-              <ComposedChart data={chartSeries} margin={{ top: 12, right: 8, left: 8, bottom: 0 }} barCategoryGap="16%">
-                <CartesianGrid yAxisId="left" strokeDasharray="3 5" stroke="currentColor" className="text-gray-100" vertical={false} syncWithTicks />
-                <XAxis dataKey="label" tick={{ ...AXIS_TICK, fontWeight: 400 }} axisLine={false} tickLine={false} dy={8} interval="equidistantPreserveStart" minTickGap={4} />
-                <YAxis yAxisId="left" hide width={0} domain={[0, 'auto']} padding={{ top: 6, bottom: 8 }} />
-                {lineCol ? <YAxis yAxisId="line" hide width={0} domain={['auto', 'auto']} padding={{ top: 6, bottom: 8 }} /> : null}
-                <Tooltip
-                  cursor={TOOLTIP_CURSOR}
-                  content={(p) => (
-                    <ChartTooltip {...p} nameMap={{ bar: barLabel, ...(lineCol ? { line: lineCol?.label ?? '' } : {}) }} valueMap={{ bar: barFmt, ...(lineCol ? { line: lineFmt } : {}) }} />
-                  )}
-                />
-                <Bar yAxisId="left" dataKey="bar" fill="currentColor" radius={[3.2256, 3.2256, 0, 0]} maxBarSize={32} activeBar={false} />
-                {lineCol ? (
-                  <Line yAxisId="line" type="monotone" dataKey="line" stroke="#dc2626" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" dot={{ r: 3.5, fill: '#ffffff', fillOpacity: 1, stroke: '#dc2626', strokeWidth: 2 }} activeDot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: '#dc2626', strokeWidth: 2 }} />
-                ) : null}
-              </ComposedChart>
-            </ResponsiveContainer>
-          </div>
-        </Panel>
-      ) : null}
-      <Panel
-        title={meta.title}
-        subtitle={meta.snapshot ? 'Current snapshot — the period filter does not apply.' : result.note}
-        action={
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => downloadCsv(`${effectiveId}-${periodId}`, result.columns.map((column) => column.label), filteredRows.map((row) => result.columns.map((column) => row[column.key] ?? '')))} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-semibold text-gray-900 hover:bg-gray-50">
-              <Download className="h-3.5 w-3.5" /> Export CSV
-            </button>
-          <div className="relative w-56">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <input type="text" value={query} aria-label="Search report records" onChange={(e) => { setQuery(e.target.value); setTablePage(0); }} placeholder="Search…" className="h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors placeholder:text-gray-400 focus:border-gray-400" />
-          </div>
-          </div>
-        }
-      >
-        {result.rows.length === 0 ? (
-          <p className="py-8 text-center text-sm text-gray-500">No records in this period.</p>
-        ) : filteredRows.length === 0 ? (
-          <p className="py-8 text-center text-sm text-gray-500">No rows match your search.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-sm">
-              <thead>
-                <tr>
-                  {result.columns.map((c) => (
-                    <th key={c.key} className={`border-b border-gray-200 px-3 py-2 text-xs font-semibold text-gray-500 ${c.align === 'right' ? 'text-right' : 'text-left'}`}>
-                      {c.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {visibleRows.map((r, i) => (
-                  <tr key={i} className="border-b border-gray-100 last:border-0">
-                    {result.columns.map((c) => (
-                      <td key={c.key} className={`px-3 py-2 tabular-nums text-gray-800 ${c.align === 'right' ? 'text-right' : ''}`}>
-                        {c.key === 'Code' && ['rpt-ledger', 'rpt-pnl', 'rpt-balance'].includes(effectiveId) ? (
-                          <button type="button" className="font-semibold underline underline-offset-2" onClick={() => window.dispatchEvent(new CustomEvent('pos:acc-open-ledger', { detail: { accountCode: String(r.Code) } }))}>
-                            {fmtCell(r[c.key] ?? '-', c)}
-                          </button>
-                        ) : fmtCell(r[c.key] ?? '-', c)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {filteredRows.length > 0 && (
-          <div className="flex items-center justify-between gap-3 border-t border-gray-200 px-3 py-2 text-xs text-gray-500">
-            <span>{currentPage * 50 + 1}–{Math.min((currentPage + 1) * 50, filteredRows.length)} of {filteredRows.length} records</span>
-            <div className="flex items-center gap-2">
-              <button type="button" disabled={currentPage === 0} onClick={() => setTablePage(currentPage - 1)} className="rounded border border-gray-200 px-2 py-1 disabled:opacity-40">Previous</button>
-              <span>{currentPage + 1} / {pageCount}</span>
-              <button type="button" disabled={currentPage + 1 >= pageCount} onClick={() => setTablePage(currentPage + 1)} className="rounded border border-gray-200 px-2 py-1 disabled:opacity-40">Next</button>
-            </div>
-          </div>
-        )}
-      </Panel>
-    </div>
+    <ReportWorkspace
+      key={effectiveId}
+      reportId={effectiveId}
+      meta={meta}
+      result={result}
+      categories={REPORT_NAVIGATION}
+      onReportChange={setSelected}
+      periodId={periodId}
+      periods={periods}
+      onPeriodChange={setPeriodId}
+      formatCell={fmtCell}
+    />
   );
 }

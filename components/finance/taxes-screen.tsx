@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Finance ▸ Tax — Daily Tax Rollup, Tax Analytics & Filing Summary.
 //
 // Reads the tax stamped on live POS orders via `lib/tax-rollup.ts`.
@@ -290,7 +292,8 @@ export default function TaxesScreen({ range = '7d' }: { range?: RangeId }) {
         </div>
 
         {/* View Dropdown */}
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -324,8 +327,7 @@ export default function TaxesScreen({ range = '7d' }: { range?: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
-
-        {view === 'rollup' && (
+{view === 'rollup' && (
           <Popover open={dayFilterOpen} onOpenChange={setDayFilterOpen}>
             <PopoverTrigger asChild>
               <button
@@ -361,6 +363,9 @@ export default function TaxesScreen({ range = '7d' }: { range?: RangeId }) {
             </PopoverContent>
           </Popover>
         )}
+</SubtabFilters>
+
+        
       </div>
 
       {/* Row 3: Active View */}
@@ -481,11 +486,6 @@ export default function TaxesScreen({ range = '7d' }: { range?: RangeId }) {
                 <div className="flex flex-col">
                   <h3 className="text-sm font-semibold leading-5 text-gray-900">
                     Taxable Sales vs Tax Collected
-                    {chartRows.length > 1 && (
-                      <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
-                        ({chartRows[0].day} - {chartRows[chartRows.length - 1].day})
-                      </span>
-                    )}
                   </h3>
                   <p className="text-[11px] font-light leading-[16.5px] text-gray-500">
                     Daily taxable sales base compared against GST collected
@@ -547,7 +547,7 @@ export default function TaxesScreen({ range = '7d' }: { range?: RangeId }) {
                       fill="currentColor"
                       radius={[3.2256, 3.2256, 0, 0]}
                       maxBarSize={32}
-                      activeBar={{ fill: 'currentColor' }}
+                      activeBar={false}
                     />
                     <Line
                       yAxisId="tax"
@@ -557,8 +557,8 @@ export default function TaxesScreen({ range = '7d' }: { range?: RangeId }) {
                       strokeWidth={2.5}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      dot={{ r: 3.5, fill: '#ffffff', stroke: '#dc2626', strokeWidth: 2 }}
-                      activeDot={{ r: 5, fill: '#ffffff', stroke: '#dc2626', strokeWidth: 2 }}
+                      dot={{ r: 3.5, fill: '#ffffff', fillOpacity: 1, stroke: '#dc2626', strokeWidth: 2 }}
+                      activeDot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: '#dc2626', strokeWidth: 2 }}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>
@@ -584,7 +584,7 @@ export default function TaxesScreen({ range = '7d' }: { range?: RangeId }) {
               </div>
               <div className="flex min-h-0 flex-1 flex-col p-3">
                 <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto rounded-lg border border-gray-200 bg-white">
-                  <table role="grid" className="h-full w-full table-fixed border-collapse text-[12px]">
+                  <table role="grid" data-erp-table="true" className="h-full w-full table-fixed border-collapse text-[12px]">
                     <thead className="sticky top-0 z-10">
                       <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[11px] text-white/90 shadow-sm">
                         <th className="w-1/3 whitespace-nowrap px-4 py-2.5 text-left font-normal">Metric</th>
@@ -660,7 +660,7 @@ export default function TaxesScreen({ range = '7d' }: { range?: RangeId }) {
                 const totalAll = mixBreakdown.reduce((s, x) => s + x.total, 0);
                 const maxVal = Math.max(1, mixBreakdown[0]?.total ?? 1);
                 return (
-                  <div className="flex min-h-0 flex-1 flex-col items-center gap-8 px-8 py-3 md:flex-row">
+                  <div className="flex min-h-0 flex-1 flex-col items-center gap-8 px-8 py-3 xl:flex-row">
                     <div className="relative h-[250px] w-[250px] shrink-0">
                       <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
                         <PieChart>
@@ -672,8 +672,8 @@ export default function TaxesScreen({ range = '7d' }: { range?: RangeId }) {
                             cy="50%"
                             innerRadius="62%"
                             outerRadius="92%"
-                            paddingAngle={3}
-                            cornerRadius={4}
+                            paddingAngle={2}
+                            cornerRadius={3}
                             strokeWidth={0}
                           >
                             {mixBreakdown.map((item, idx) => (

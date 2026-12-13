@@ -15,6 +15,8 @@ interface ProductCatalogPanelProps {
     onSelectCategory: (cat: string) => void;
     onScrollCategories: (dir: 'left' | 'right') => void;
     filteredProducts: Product[];
+    favorites?: Product[];
+    onSearchEnter?: () => void;
     outOfStockProductIds: Set<number>;
     productColumns: number;
     finalScale: number;
@@ -31,6 +33,8 @@ export const ProductCatalogPanel = React.memo(function ProductCatalogPanel({
     onSelectCategory,
     onScrollCategories,
     filteredProducts,
+    favorites,
+    onSearchEnter,
     outOfStockProductIds,
     productColumns,
     finalScale,
@@ -39,10 +43,10 @@ export const ProductCatalogPanel = React.memo(function ProductCatalogPanel({
     const currencySymbol = getCurrency().symbol;
 
     return (
-        <div className="flex-1 min-h-[55vh] lg:min-h-0 flex flex-col bg-white rounded-lg border border-gray-200 overflow-hidden">
+        <div className="flex-1 min-w-0 min-h-[55vh] lg:min-h-0 flex flex-col bg-white rounded-lg border border-gray-200 overflow-hidden">
             {/* Search Bar */}
             <div className="p-3" style={{ zoom: 0.93 }}>
-                <div className="flex gap-1.5 mb-3 items-center border border-gray-300 px-3 py-2 focus-within:ring-1 focus-within:ring-black rounded-lg">
+                <div className="flex gap-1.5 mb-3 items-center border border-gray-300 px-3 py-2 focus-within:border-gray-400 rounded-lg transition-colors">
                     <Search className="w-4 h-4 text-gray-400" />
                     <input
                         ref={searchInputRef}
@@ -50,6 +54,7 @@ export const ProductCatalogPanel = React.memo(function ProductCatalogPanel({
                         placeholder="Search products... (Press '/' to focus)"
                         value={searchQuery}
                         onChange={(e) => onSearchChange(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') onSearchEnter?.(); }}
                         className="flex-1 text-sm focus:outline-none bg-transparent"
                     />
                 </div>
@@ -91,6 +96,17 @@ export const ProductCatalogPanel = React.memo(function ProductCatalogPanel({
                 </div>
             </div>
 
+            {favorites && favorites.length > 0 && (
+                <div className="px-3 pb-1 flex flex-wrap gap-1.5">
+                    <span className="text-[10px] font-bold uppercase text-gray-400 self-center">Favorites</span>
+                    {favorites.map((p) => (
+                        <button key={p.id} type="button" onClick={() => onProductClick(p)} className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition-colors">
+                            {p.name} · {currencySymbol} {p.price}
+                        </button>
+                    ))}
+                </div>
+            )}
+
             {/* Products Grid — counter-scales .access-root zoom so card & content sizes match Catalog Products 1:1 */}
             <div
                 className="flex-1 overflow-y-auto p-3 scrollbar-hide"
@@ -98,7 +114,7 @@ export const ProductCatalogPanel = React.memo(function ProductCatalogPanel({
             >
                 <div
                     className="grid gap-x-[7px] gap-y-11 pt-12"
-                    style={{ gridTemplateColumns: `repeat(${productColumns}, minmax(0, 1fr))` }}
+                    style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}
                 >
                     {filteredProducts.length === 0 && (
                         <div className="col-span-full flex flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-gray-300 bg-white/60 px-6 py-12 text-center">
@@ -160,15 +176,14 @@ export const ProductCatalogPanel = React.memo(function ProductCatalogPanel({
                                         }`}
                                 />
                                 <div className="absolute bottom-3 left-3 right-[44px] flex flex-col gap-1">
-                                    <div className="flex items-center h-[18px]">
+                                    <div className="flex min-h-[18px] items-start">
                                         <span
-                                            className={`w-full truncate text-[13.5px] font-bold leading-tight tracking-tight text-white ${product.name === 'Malai boti' ? '-mt-1' : ''
-                                                }`}
+                                            className="w-full line-clamp-2 text-[14px] font-bold leading-[1.15] tracking-tight text-white"
                                         >
                                             {product.name}
                                         </span>
                                     </div>
-                                    <div className="flex h-[30px]">
+                                    <div className="flex h-[28px]">
                                         <span className="text-[10px] leading-snug text-white/55 line-clamp-2 text-pretty">
                                             {product.description ?? ''}
                                         </span>

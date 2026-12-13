@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Supplier Payment & Credit Control.
 //
 // The financial layer that sits on top of purchasing. Reads the same shared
@@ -187,12 +189,14 @@ export default function PaymentsCredit() {
             className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
-        <FilterSelect
+        <SubtabFilters>
+<FilterSelect
           value={status}
           onChange={setStatus}
           options={STATUS_OPTIONS}
           ariaLabel="Filter suppliers by status"
         />
+</SubtabFilters>
         <span className="ml-auto text-[12px] text-gray-500">
           {visible.length} of {rows.length} supplier{rows.length === 1 ? '' : 's'}
         </span>
@@ -568,7 +572,7 @@ function LedgerDrawer({ supplier, onClose, onPay }: { supplier: Supplier; onClos
 
         <div>
           <FieldLabel>Statement</FieldLabel>
-          <div className="overflow-hidden rounded-xl border border-gray-200">
+          <div className="overflow-x-auto rounded-xl border border-gray-200">
             <table data-erp-table="true" className="w-full border-collapse text-[13px]">
               <thead>
                 <tr className="border-b border-gray-200 bg-gray-50 text-left text-[13px] text-gray-500">

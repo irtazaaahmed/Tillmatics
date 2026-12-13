@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // FOH ▸ Rider Console — rebuilt cleanly from scratch.
 //
 // Live delivery operations board backed directly by `pos:orders`,
@@ -353,7 +355,8 @@ export default function RiderConsole() {
         </div>
 
         {/* View dropdown filter */}
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -396,8 +399,7 @@ export default function RiderConsole() {
             </button>
           </PopoverContent>
         </Popover>
-
-        {view === 'riders' ? (
+{view === 'riders' ? (
           <Popover open={statusOpen} onOpenChange={setStatusOpen}>
             <PopoverTrigger asChild>
               <button
@@ -476,6 +478,9 @@ export default function RiderConsole() {
             </PopoverContent>
           </Popover>
         )}
+</SubtabFilters>
+
+        
       </div>
 
       {/* Active Table */}

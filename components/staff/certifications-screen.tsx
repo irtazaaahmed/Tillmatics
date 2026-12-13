@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Staff ▸ Training — Food Safety Certifications, HACCP Compliance Gaps, Renewal Chains & Cost Tracking.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
@@ -376,7 +378,8 @@ export default function CertificationsScreen() {
           />
         </div>
 
-        <Popover open={stateOpen} onOpenChange={setStateOpen}>
+        <SubtabFilters>
+<Popover open={stateOpen} onOpenChange={setStateOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -404,8 +407,7 @@ export default function CertificationsScreen() {
             ))}
           </PopoverContent>
         </Popover>
-
-        <Popover open={kindOpen} onOpenChange={setKindOpen}>
+<Popover open={kindOpen} onOpenChange={setKindOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -433,6 +435,9 @@ export default function CertificationsScreen() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        
 
         <Button onClick={() => openNew()} className="h-9 shrink-0">
           <Plus className="h-3.5 w-3.5" /> Add Certificate
@@ -536,7 +541,7 @@ export default function CertificationsScreen() {
                               title="Edit certificate"
                               className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100"
                             >
-                              <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                              <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                             </button>
                             {canRenew && (
                               <button

@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Catalog ▸ Menu — menu engineering on live data.
 //
 // Every row is something the till actually rang up in the period the banner is
@@ -40,8 +42,6 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
 
   const [query, setQuery] = useState('');
   const [verdict, setVerdict] = useState('');
-  const [category, setCategory] = useState('');
-
   const report = useMemo(
     () =>
       computeMenuEngineering(ordersInRange(orders, range), { products, recipes, items, batches }),
@@ -50,26 +50,17 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
 
   const rangeLabel = RANGES.find((r) => r.id === range)?.label ?? '';
 
-  const categories = useMemo(
-    () =>
-      [...new Set(report.rows.map((r) => r.category).filter(Boolean))]
-        .sort((a, b) => a.localeCompare(b))
-        .map((c) => ({ value: c, label: c })),
-    [report],
-  );
-
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return report.rows.filter((r) => {
       if (q && !r.name.toLowerCase().includes(q)) return false;
-      if (category && r.category !== category) return false;
       if (verdict === 'unlabelled') return r.verdict === null;
       if (verdict) return r.verdict === verdict;
       return true;
     });
-  }, [report, query, category, verdict]);
+  }, [report, query, verdict]);
 
-  const isFiltered = query.trim() !== '' || category !== '' || verdict !== '';
+  const isFiltered = query.trim() !== '' || verdict !== '';
 
 
   useEffect(
@@ -189,7 +180,8 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
           className="min-w-[200px] flex-1"
           inputClassName="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
         />
-        <FilterSelect
+        <SubtabFilters>
+<FilterSelect
           label="Verdict"
           hideLabel
           value={verdict}
@@ -201,14 +193,7 @@ export default function MenuEngineering({ range }: { range: RangeId }) {
             { value: 'unlabelled', label: 'No verdict' },
           ]}
         />
-        <FilterSelect
-          label="Category"
-          hideLabel
-          value={category}
-          onChange={setCategory}
-          selectClassName="w-44 shrink-0"
-          options={[{ value: '', label: 'All categories' }, ...categories]}
-        />
+</SubtabFilters>
       </div>
 
       <div className="flex min-h-[200px] flex-1 basis-0 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">

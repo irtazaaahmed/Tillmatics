@@ -1,16 +1,16 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Accounting ▸ Cost Centres — Department / Cost-Centre Rollup & Label Management.
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertCircle,
+import { AlertCircle,
   Building2,
   ChevronDown,
   LayoutGrid,
   RotateCcw,
-  Search,
-} from 'lucide-react';
+  Search } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
@@ -209,7 +209,8 @@ export default function CostCentresScreen({ range = '7d' }: { range?: RangeId })
           />
         </div>
 
-        <Popover open={scopeOpen} onOpenChange={setScopeOpen}>
+        <SubtabFilters>
+<Popover open={scopeOpen} onOpenChange={setScopeOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -243,6 +244,7 @@ export default function CostCentresScreen({ range = '7d' }: { range?: RangeId })
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
@@ -340,7 +342,7 @@ export default function CostCentresScreen({ range = '7d' }: { range?: RangeId })
                             }`}
                           >
                             {r.active ? (
-                              <img src="/delete.png" alt="Retire" className="h-4 w-4 object-contain" />
+                              <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] object-contain" />
                             ) : (
                               <RotateCcw className="h-4 w-4" />
                             )}

@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 /*
  * STAFF MANAGEMENT — RMS admin module
  * -----------------------------------
@@ -23,7 +25,7 @@
  */
 
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {Clock, Search, Plus, Phone, Mail, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Pencil, CalendarDays, MessageSquare, UserX, Wallet, CheckCircle2, Check as Check2, X, ShieldCheck, Users, Trash2, AlertTriangle, TrendingUp, Ban, Lock, History, Eye, EyeOff, Copy, Layers, SlidersHorizontal} from 'lucide-react';
+import { Clock, Search, Plus, Phone, Mail, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, CalendarDays, MessageSquare, UserX, Wallet, CheckCircle2, Check as Check2, X, ShieldCheck, Users, AlertTriangle, TrendingUp, Ban, Lock, History, Eye, EyeOff, Copy, Layers, SlidersHorizontal } from 'lucide-react';
 import {ROLE_META, ROLE_ORDER, STATUS_META, ATT_STATUS_META, FALLBACK_ROLE_META, PERMISSIONS, WEEK_DAYS, PAY_TYPE_LABEL, rateDisplay, ROLE_TAG_META, ROLE_TAG_LIST, roleTagOf, roleTagKeyOf, roleDescriptionOf, roleDefaultPayOf, type RoleTagKey, type RoleTagMeta, type RoleOverride, SHIFT_BANDS, SHIFT_BAND_MAP, SHIFT_SECTIONS, ROLE_COLOR_LIST, bandForTimes, type ShiftBand, type ShiftBandKey, fullName, initials, rupees, todayISO, weekdayOf, periodOf, periodLabel, validateStaffForm, roleUsesPin, staffShiftIds, STANDARD_DAY_HOURS, QUOTA_LEAVE_TYPES, LEAVE_TYPE_META, LEAVE_STATUS_META, type StaffMember, type RoleKey, type StaffStatus, type EmploymentType, type Shift, type ShiftTemplate, type AttendanceRecord, type AttendanceStatus, type CustomRole, type RoleMeta, type Permission, type StaffErrors, type LatenessRule, type LateSlab, type AttendancePolicy, type QuotaLeaveType, type LeaveRequest, type LeaveType, type PayrollRun, isDeleteProtected} from './staff-data';
 
 
@@ -928,7 +930,7 @@ function AllStaffTab({
   return (
     <Screen>
       <div className="flex h-full min-h-0 flex-col gap-5">
-        <div className="grid w-full shrink-0 grid-cols-4 gap-3">
+        <div className="grid w-full shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
           {listSummary.map((c) => (
             <div key={c.label} className="flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between">
@@ -952,7 +954,8 @@ function AllStaffTab({
             />
           </div>
 
-          <Dropdown label={roleFilter === 'all' ? undefined : 'Role'} value={roleFilter === 'all' ? 'All Roles' : metaFor(roleFilter).label} triggerClassName={LIVE_ORDERS_TRIGGER} chevronClassName={LIVE_ORDERS_CHEVRON} menuClassName={LIVE_ORDERS_MENU}>
+          <SubtabFilters>
+<Dropdown label={roleFilter === 'all' ? undefined : 'Role'} value={roleFilter === 'all' ? 'All Roles' : metaFor(roleFilter).label} triggerClassName={LIVE_ORDERS_TRIGGER} chevronClassName={LIVE_ORDERS_CHEVRON} menuClassName={LIVE_ORDERS_MENU}>
             {(close) => (
               <>
                 <MenuOption active={roleFilter === 'all'} onClick={() => { setRoleFilter('all'); close(); }}>
@@ -966,8 +969,7 @@ function AllStaffTab({
               </>
             )}
           </Dropdown>
-
-          <Dropdown label={statusFilter === 'all' ? undefined : 'Status'} width="w-44" value={statusFilter === 'all' ? 'All Status' : STATUS_META[statusFilter].label} triggerClassName={LIVE_ORDERS_TRIGGER} chevronClassName={LIVE_ORDERS_CHEVRON} menuClassName={LIVE_ORDERS_MENU}>
+<Dropdown label={statusFilter === 'all' ? undefined : 'Status'} width="w-44" value={statusFilter === 'all' ? 'All Status' : STATUS_META[statusFilter].label} triggerClassName={LIVE_ORDERS_TRIGGER} chevronClassName={LIVE_ORDERS_CHEVRON} menuClassName={LIVE_ORDERS_MENU}>
             {(close) => (
               <>
                 <MenuOption active={statusFilter === 'all'} onClick={() => { setStatusFilter('all'); close(); }}>
@@ -981,8 +983,7 @@ function AllStaffTab({
               </>
             )}
           </Dropdown>
-
-          <Dropdown label={payFilter === 'all' ? undefined : 'Pay type'} width="w-44" value={payFilter === 'all' ? 'All Pay Types' : PAY_TYPE_LABEL[payFilter]} triggerClassName={LIVE_ORDERS_TRIGGER} chevronClassName={LIVE_ORDERS_CHEVRON} menuClassName={LIVE_ORDERS_MENU}>
+<Dropdown label={payFilter === 'all' ? undefined : 'Pay type'} width="w-44" value={payFilter === 'all' ? 'All Pay Types' : PAY_TYPE_LABEL[payFilter]} triggerClassName={LIVE_ORDERS_TRIGGER} chevronClassName={LIVE_ORDERS_CHEVRON} menuClassName={LIVE_ORDERS_MENU}>
             {(close) => (
               <>
                 <MenuOption active={payFilter === 'all'} onClick={() => { setPayFilter('all'); close(); }}>
@@ -996,6 +997,11 @@ function AllStaffTab({
               </>
             )}
           </Dropdown>
+</SubtabFilters>
+
+          
+
+          
 
         </div>
 
@@ -1033,7 +1039,7 @@ function AllStaffTab({
               }}
               className="rounded-[7px] bg-red-600 px-5 text-white hover:bg-red-600/90"
             >
-              <Trash2 className="h-4 w-4" /> Delete permanently
+              <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /> Delete permanently
             </Button>
           </>
         }
@@ -1215,7 +1221,7 @@ function RoleCard({
           </IconBtn>
           {onDelete && (
             <IconBtn label={`Delete ${label}`} danger onClick={onDelete}>
-              <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+              <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
             </IconBtn>
           )}
         </div>
@@ -1844,7 +1850,7 @@ function RoleDetailModal({
           <Button variant="outline" onClick={onClose} className="rounded-[7px]">Close</Button>
           {canManage && (
             <Button onClick={onEdit} className="rounded-[7px] bg-black px-6 text-white hover:bg-black/90">
-              <Pencil className="mr-1.5 h-3.5 w-3.5" /> Edit Role
+              <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] mr-1.5" /> Edit Role
             </Button>
           )}
         </>
@@ -2079,7 +2085,7 @@ function TemplateDialog({
               onClick={() => onDelete(editing.id)}
               className="mr-auto rounded-[7px] border-red-200 text-red-600 hover:bg-red-50 hover:text-red-600"
             >
-              <Trash2 className="h-4 w-4" /> Delete
+              <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /> Delete
             </Button>
           )}
           <Button variant="outline" onClick={onClose} className="rounded-[7px]">Cancel</Button>
@@ -2331,7 +2337,7 @@ function AttendanceTab({
   return (
     <Screen>
       <div className="flex h-full min-h-0 flex-col gap-4">
-        <div className="grid w-full shrink-0 grid-cols-4 gap-2">
+        <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
           {summary.map((c) => (
             <div key={c.label} className="flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
               <p className="text-xs font-bold text-gray-900">{c.label}</p>
@@ -2362,7 +2368,8 @@ function AttendanceTab({
             />
           </div>
 
-          <Dropdown value={roleFilter === 'all' ? 'All Roles' : metaFor(roleFilter).label}>
+          <SubtabFilters>
+<Dropdown value={roleFilter === 'all' ? 'All Roles' : metaFor(roleFilter).label}>
             {(close) => (
               <>
                 <MenuOption active={roleFilter === 'all'} onClick={() => { setRoleFilter('all'); close(); }}>All Roles</MenuOption>
@@ -2372,6 +2379,7 @@ function AttendanceTab({
               </>
             )}
           </Dropdown>
+</SubtabFilters>
 
           <button
             type="button"
@@ -2657,7 +2665,7 @@ function AttendanceDayPanel({
         <>
           {record && (
             <Button variant="outline" onClick={clear} className="mr-auto rounded-[7px] text-red-600 hover:bg-red-50 hover:text-red-700">
-              <Trash2 className="h-4 w-4" /> Clear this day
+              <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /> Clear this day
             </Button>
           )}
           <Button variant="outline" onClick={onClose} className="rounded-[7px]">Cancel</Button>
@@ -3199,7 +3207,7 @@ function AttendanceRulesDialog({ open, onClose, staff }: { open: boolean; onClos
                   % of a day
                 </label>
                 <button type="button" onClick={() => removeSlab(i)} title="Remove this band" aria-label="Remove this band" className="ml-auto flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50">
-                  <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                  <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                 </button>
               </div>
             ))}
@@ -3497,7 +3505,7 @@ function PayrollTab({
   return (
     <Screen>
       <div className="flex h-full min-h-0 flex-col gap-4">
-        <div className="grid w-full shrink-0 grid-cols-4 gap-2">
+        <div className="grid w-full shrink-0 grid-cols-2 gap-2 lg:grid-cols-4">
           {kpis.map((c) => (
             <div key={c.label} className="flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
               <p className="text-xs font-bold text-gray-900">{c.label}</p>
@@ -3528,7 +3536,8 @@ function PayrollTab({
             />
           </div>
 
-          <Dropdown value={roleFilter === 'all' ? 'All Roles' : metaFor(roleFilter).label}>
+          <SubtabFilters>
+<Dropdown value={roleFilter === 'all' ? 'All Roles' : metaFor(roleFilter).label}>
             {(close) => (
               <>
                 <MenuOption active={roleFilter === 'all'} onClick={() => { setRoleFilter('all'); close(); }}>All Roles</MenuOption>
@@ -3538,6 +3547,7 @@ function PayrollTab({
               </>
             )}
           </Dropdown>
+</SubtabFilters>
         </div>
 
         {run && (
@@ -4131,7 +4141,7 @@ function ShiftDialog({
               onClick={() => onDelete(editing.id)}
               className="mr-auto rounded-[7px] border-red-200 text-red-600 hover:bg-red-50 hover:text-red-600"
             >
-              <Trash2 className="h-4 w-4" /> Delete
+              <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /> Delete
             </Button>
           )}
           <Button variant="outline" onClick={onClose} className="rounded-[7px]">Cancel</Button>
@@ -4723,7 +4733,7 @@ function StaffDrawer({
 
         <div className="flex items-center gap-2 p-5">
           <Btn className="flex-1" onClick={() => { onEdit(staff); onClose(); }}>
-            <Pencil className="h-4 w-4" />Edit
+            <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />Edit
           </Btn>
           <Btn variant="ghost" onClick={() => setMessaging(true)}><MessageSquare className="h-4 w-4" />Message</Btn>
           {canManage && (
@@ -4758,7 +4768,7 @@ function StaffDrawer({
               onClick={() => onDelete(staff.id)}
               className="rounded-[7px] bg-red-600 px-5 text-white hover:bg-red-600/90"
             >
-              <Trash2 className="h-4 w-4" /> Delete permanently
+              <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /> Delete permanently
             </Button>
           </>
         }
@@ -5256,7 +5266,7 @@ function StaffDialog({
         <div className="flex items-center justify-between bg-black px-6 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
-              {editing ? <Pencil className="h-4 w-4 text-white" /> : <Plus className="h-5 w-5 text-white" />}
+              {editing ? <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] text-white invert" /> : <Plus className="h-5 w-5 text-white" />}
             </div>
             <div>
               <h3 className="text-[12px] font-normal text-white">{editing ? 'Edit Staff Member' : 'Add New Staff'}</h3>

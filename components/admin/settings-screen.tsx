@@ -604,7 +604,7 @@ function ReceiptSection({ profile, onLogoChange }: {
           the same width as a Brand identity upload tile: the card's 2rem of panel
           padding + 2px of border are the difference between the two. Replica-measured:
           tile 231.2px, slip 231.2px. */}
-      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[calc((100%_-_3*1rem)/4)_minmax(320px,1fr)_calc((100%_-_3*1rem)/4)]">
+      <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[calc((100%_-_3*1rem)/4)_minmax(320px,1fr)_calc((100%_-_3*1rem)/4)]">
         {/* FAR LEFT — the two images the slip's footer prints: the payment-method
             mark first, the QR scanner image below it. Same tiles and chrome as the
             Brand identity uploads; only the field each one writes differs. */}
@@ -932,6 +932,7 @@ function OrderTypesSection() {
             <Switch
               checked={settings[field]}
               disabled={locked}
+              title={locked ? 'At least one order type must stay on' : undefined}
               onCheckedChange={(on) => {
                 if (locked && !on) return;
                 set({ [field]: on } as Partial<BusinessSettings>);

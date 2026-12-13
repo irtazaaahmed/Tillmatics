@@ -1,10 +1,11 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // CRM ▸ Advanced Enterprise Segments, 360° Customers, and FIFO Credit Ledger (Udhaar).
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
+import { AlertTriangle,
   Cake,
   ChevronDown,
   Coins,
@@ -25,12 +26,10 @@ import {
   SlidersHorizontal,
   Sparkles,
   Tag,
-  Trash2,
   UserCheck,
   Users,
   Utensils,
-  Wallet,
-} from 'lucide-react';
+  Wallet } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { DateField } from '@/components/ui/date-field';
@@ -774,7 +773,7 @@ function CustomerProfileModal({
                 No POS orders linked to {customer.phone || 'this customer'}.
               </div>
             ) : (
-              <table role="grid" className="w-full border-collapse text-xs">
+              <table role="grid" data-erp-table="true" className="w-full border-collapse text-xs">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm">
                     <th className="px-3 py-2 font-medium">Invoice</th>
@@ -859,7 +858,7 @@ function CustomerProfileModal({
                   No credit transactions for this customer.
                 </div>
               ) : (
-                <table role="grid" className="w-full border-collapse text-xs">
+                <table role="grid" data-erp-table="true" className="w-full border-collapse text-xs">
                   <thead className="sticky top-0 z-10">
                     <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm">
                       <th className="px-3 py-2 font-medium">Invoice</th>
@@ -1180,7 +1179,8 @@ function SegmentsView() {
           />
         </div>
 
-        <Popover open={modeOpen} onOpenChange={setModeOpen}>
+        <SubtabFilters>
+<Popover open={modeOpen} onOpenChange={setModeOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -1226,6 +1226,7 @@ function SegmentsView() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
 
         <button
           type="button"
@@ -1338,7 +1339,7 @@ function SegmentsView() {
                           title="Edit segment"
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100"
                         >
-                          <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                          <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                         </button>
                         <button
                           type="button"
@@ -1349,7 +1350,7 @@ function SegmentsView() {
                           title="Delete segment"
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-600 transition-colors hover:bg-red-50"
                         >
-                          <img src="/delete.png" alt="Delete" className="h-4 w-4 object-contain" />
+                          <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] object-contain" />
                         </button>
                       </div>
                     </td>
@@ -1519,10 +1520,12 @@ function SegmentsView() {
                     <button
                       type="button"
                       disabled={rules.length <= 1}
+                      title={rules.length <= 1 ? 'At least one rule is required' : 'Delete rule'}
+                      aria-label="Delete rule"
                       onClick={() => setRules((prev) => prev.filter((_, i) => i !== idx))}
                       className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
                     >
-                      <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                      <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                     </button>
                   </div>
                 ))}
@@ -1658,7 +1661,7 @@ function SegmentsView() {
                 );
               })()}
             <div className="max-h-72 overflow-y-auto rounded-lg border border-gray-200">
-              <table role="grid" className="w-full border-collapse text-xs">
+              <table role="grid" data-erp-table="true" className="w-full border-collapse text-xs">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm">
                     <th className="px-3 py-2 font-medium">Customer</th>
@@ -1737,9 +1740,6 @@ function CustomersView() {
 
   const [search, setSearch] = useState('');
   const [segFilter, setSegFilter] = useState<'all' | SegmentType>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | CustomerStatus>('all');
-  const [healthFilter, setHealthFilter] = useState<'all' | 'Healthy' | 'Cooling' | 'At Risk' | 'Dormant' | 'New'>('all');
-  const [creditFilter, setCreditFilter] = useState<'all' | 'debt' | 'prepaid' | 'occasions'>('all');
   const [sortBy, setSortBy] = useState<CustSort>('spent');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
@@ -1821,16 +1821,6 @@ function CustomersView() {
     const q = search.trim().toLowerCase();
     const list = customers.filter((c) => {
       if (segFilter !== 'all' && c.segment !== segFilter) return false;
-      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
-      if (healthFilter !== 'all' && healthOf(c).label !== healthFilter) return false;
-      if (creditFilter === 'debt' && c.creditBalance >= 0) return false;
-      if (creditFilter === 'prepaid' && c.creditBalance <= 0) return false;
-      if (creditFilter === 'occasions') {
-        const b = daysUntilAnnualDate(c.dateOfBirth);
-        const a = daysUntilAnnualDate(c.anniversary);
-        const upcoming = (b !== null && b <= 14) || (a !== null && a <= 14);
-        if (!upcoming) return false;
-      }
       if (!q) return true;
       return [
         c.name,
@@ -1854,7 +1844,7 @@ function CustomersView() {
       if (sortBy === 'recent') return (b.lastOrderDate ?? '').localeCompare(a.lastOrderDate ?? '');
       return b.totalSpent - a.totalSpent;
     });
-  }, [customers, segFilter, statusFilter, healthFilter, creditFilter, sortBy, search]);
+  }, [customers, segFilter, sortBy, search]);
 
   useEffect(() => {
     return registerExportProvider('customers', () => ({
@@ -1981,9 +1971,6 @@ function CustomersView() {
         {(() => {
           const activeCount =
             (segFilter !== 'all' ? 1 : 0) +
-            (statusFilter !== 'all' ? 1 : 0) +
-            (healthFilter !== 'all' ? 1 : 0) +
-            (creditFilter !== 'all' ? 1 : 0) +
             (sortBy !== 'spent' ? 1 : 0);
           return (
             <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
@@ -2017,9 +2004,6 @@ function CustomersView() {
                       type="button"
                       onClick={() => {
                         setSegFilter('all');
-                        setStatusFilter('all');
-                        setHealthFilter('all');
-                        setCreditFilter('all');
                         setSortBy('spent');
                       }}
                       className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
@@ -2043,51 +2027,6 @@ function CustomersView() {
                             {s}
                           </option>
                         ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-medium text-gray-500">Status</label>
-                      <select
-                        value={statusFilter}
-                        onChange={(e) => setStatusFilter(e.target.value as 'all' | CustomerStatus)}
-                        className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                      >
-                        <option value="all">All Statuses</option>
-                        {CUSTOMER_STATUSES.map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="mb-1 block text-[11px] font-medium text-gray-500">Retention Health</label>
-                      <select
-                        value={healthFilter}
-                        onChange={(e) => setHealthFilter(e.target.value as typeof healthFilter)}
-                        className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                      >
-                        <option value="all">All Health</option>
-                        <option value="Healthy">Healthy</option>
-                        <option value="Cooling">Cooling</option>
-                        <option value="At Risk">At Risk</option>
-                        <option value="Dormant">Dormant</option>
-                        <option value="New">New</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-medium text-gray-500">Focus / Occasions</label>
-                      <select
-                        value={creditFilter}
-                        onChange={(e) => setCreditFilter(e.target.value as typeof creditFilter)}
-                        className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                      >
-                        <option value="all">All Guests</option>
-                        <option value="occasions">Upcoming Birthdays (14d)</option>
-                        <option value="debt">With Credit Debt</option>
-                        <option value="prepaid">Prepaid Wallet</option>
                       </select>
                     </div>
                   </div>
@@ -2237,7 +2176,7 @@ function CustomersView() {
                             title="Edit customer"
                             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100"
                           >
-                            <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                            <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                           </button>
                           <button
                             type="button"
@@ -2245,7 +2184,7 @@ function CustomersView() {
                             title="Delete customer"
                             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-600 transition-colors hover:bg-red-50"
                           >
-                            <img src="/delete.png" alt="Delete" className="h-4 w-4 object-contain" />
+                            <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] object-contain" />
                           </button>
                         </div>
                       </td>
@@ -2723,7 +2662,8 @@ function CreditLedgerView() {
           />
         </div>
 
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -2762,8 +2702,7 @@ function CreditLedgerView() {
             ))}
           </PopoverContent>
         </Popover>
-
-        {view === 'accounts' && (
+{view === 'accounts' && (
           <Popover open={accFilterOpen} onOpenChange={setAccFilterOpen}>
             <PopoverTrigger asChild>
               <button
@@ -2819,8 +2758,7 @@ function CreditLedgerView() {
             </PopoverContent>
           </Popover>
         )}
-
-        {view === 'transactions' && (
+{view === 'transactions' && (
           <Popover open={typeOpen} onOpenChange={setTypeOpen}>
             <PopoverTrigger asChild>
               <button
@@ -2856,6 +2794,11 @@ function CreditLedgerView() {
             </PopoverContent>
           </Popover>
         )}
+</SubtabFilters>
+
+        
+
+        
       </div>
 
       {/* Row 3: ERP Table with Pinned Bottom Total */}

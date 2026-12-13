@@ -1,10 +1,11 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Front of House ▸ Tables — Live Dining Room Table Directory, Occupancy, Held Checks & Table Management.
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  CalendarClock,
+import { CalendarClock,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -14,8 +15,7 @@ import {
   SlidersHorizontal,
   Table2,
   Users,
-  UtensilsCrossed,
-} from 'lucide-react';
+  UtensilsCrossed } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
@@ -109,7 +109,6 @@ export default function Tables() {
   const [viewOpen, setViewOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [areaFilter, setAreaFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | TableLiveStatus>('all');
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   // Add / Edit Table Modal
@@ -223,13 +222,12 @@ export default function Tables() {
     const q = search.trim().toLowerCase();
     return enriched.filter((r) => {
       if (areaFilter !== 'all' && r.table.area !== areaFilter) return false;
-      if (statusFilter !== 'all' && r.status !== statusFilter) return false;
       if (!q) return true;
       return [r.table.name, r.table.area, r.status, r.serverName, r.nextBooking?.guestName ?? ''].some((v) =>
         v.toLowerCase().includes(q),
       );
     });
-  }, [enriched, areaFilter, statusFilter, search]);
+  }, [enriched, areaFilter, search]);
 
   const kpis = useMemo(() => {
     const active = enriched.filter((r) => r.table.isActive);
@@ -328,7 +326,7 @@ export default function Tables() {
     window.dispatchEvent(new CustomEvent('pos:launch-cashier', { detail: { tableNumber: tableName } }));
   };
 
-  const activeFilters = (areaFilter !== 'all' ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0);
+  const activeFilters = areaFilter !== 'all' ? 1 : 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
@@ -381,7 +379,8 @@ export default function Tables() {
           />
         </div>
 
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -418,8 +417,7 @@ export default function Tables() {
             ))}
           </PopoverContent>
         </Popover>
-
-        <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+<Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -450,7 +448,6 @@ export default function Tables() {
                   type="button"
                   onClick={() => {
                     setAreaFilter('all');
-                    setStatusFilter('all');
                   }}
                   className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
                 >
@@ -474,23 +471,12 @@ export default function Tables() {
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-gray-500">Live Status</label>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as 'all' | TableLiveStatus)}
-                  className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                >
-                  <option value="all">All Statuses</option>
-                  <option value="Available">Available</option>
-                  <option value="Occupied">Occupied</option>
-                  <option value="Reserved">Reserved</option>
-                  <option value="Inactive">Inactive</option>
-                </select>
-              </div>
             </div>
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        
       </div>
 
       {/* Row 3: Active View */}
@@ -636,7 +622,7 @@ export default function Tables() {
                             title="Edit table"
                             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100"
                           >
-                            <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                            <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                           </button>
                           <button
                             type="button"
@@ -644,7 +630,7 @@ export default function Tables() {
                             title="Delete table"
                             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-600 transition-colors hover:bg-red-50"
                           >
-                            <img src="/delete.png" alt="Delete" className="h-4 w-4 object-contain" />
+                            <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] object-contain" />
                           </button>
                         </div>
                       </td>

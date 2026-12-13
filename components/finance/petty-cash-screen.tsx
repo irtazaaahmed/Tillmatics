@@ -1,17 +1,17 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Finance ▸ Petty Cash — Float Register, Top-ups & Expense-Linked Payouts.
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  ArrowDownLeft,
+import { ArrowDownLeft,
   ArrowUpRight,
   ChevronDown,
   Scale,
   Search,
   SlidersHorizontal,
-  WalletCards,
-} from 'lucide-react';
+  WalletCards } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { DateField } from '@/components/ui/date-field';
@@ -94,7 +94,6 @@ export default function PettyCashScreen({ range }: { range: RangeId }) {
   const [viewOpen, setViewOpen] = useState(false);
   const [scope, setScope] = useState<ScopeFilter>('all');
   const [scopeOpen, setScopeOpen] = useState(false);
-  const [catFilter, setCatFilter] = useState<string>('All');
   const [catOpen, setCatOpen] = useState(false);
 
   // Box count / float reconciliation modal
@@ -153,12 +152,6 @@ export default function PettyCashScreen({ range }: { range: RangeId }) {
   // than silently substituting all-time movements under a period-labelled board.
   const activeSet = periodMovements;
 
-  const categoryOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const m of movements) if (m.category) set.add(m.category);
-    return ['All', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
-  }, [movements]);
-
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...activeSet]
@@ -166,13 +159,12 @@ export default function PettyCashScreen({ range }: { range: RangeId }) {
       .filter(({ movement: m }) => {
         if (scope === 'in' && m.kind === 'Payout') return false;
         if (scope === 'out' && m.kind !== 'Payout') return false;
-        if (catFilter !== 'All' && (m.category ?? '') !== catFilter) return false;
         if (!q) return true;
         return [m.description, m.category ?? '', m.vendor ?? '', m.kind, m.date].some((v) =>
           v.toLowerCase().includes(q),
         );
       });
-  }, [activeSet, scope, catFilter, search]);
+  }, [activeSet, scope, search]);
 
   const categoryBreakdown = useMemo(() => {
     const map = new Map<string, { name: string; count: number; total: number }>();
@@ -333,7 +325,8 @@ export default function PettyCashScreen({ range }: { range: RangeId }) {
           />
         </div>
 
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -372,9 +365,8 @@ export default function PettyCashScreen({ range }: { range: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
-
-        {view === 'movements' && (() => {
-          const activeCount = (scope !== 'all' ? 1 : 0) + (catFilter !== 'All' ? 1 : 0);
+{view === 'movements' && (() => {
+          const activeCount = scope !== 'all' ? 1 : 0;
           return (
             <Popover open={scopeOpen} onOpenChange={setScopeOpen}>
               <PopoverTrigger asChild>
@@ -407,7 +399,6 @@ export default function PettyCashScreen({ range }: { range: RangeId }) {
                       type="button"
                       onClick={() => {
                         setScope('all');
-                        setCatFilter('All');
                       }}
                       className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
                     >
@@ -430,25 +421,14 @@ export default function PettyCashScreen({ range }: { range: RangeId }) {
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium text-gray-500">Category</label>
-                    <select
-                      value={catFilter}
-                      onChange={(e) => setCatFilter(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                    >
-                      {categoryOptions.map((c) => (
-                        <option key={c} value={c}>
-                          {c === 'All' ? 'All Categories' : c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                 </div>
               </PopoverContent>
             </Popover>
           );
         })()}
+</SubtabFilters>
+
+        
 
         <button
           type="button"
@@ -590,7 +570,7 @@ export default function PettyCashScreen({ range }: { range: RangeId }) {
                         aria-label={`Delete ${m.description}`}
                         className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-600 transition-colors hover:bg-red-50"
                       >
-                        <img src="/delete.png" alt="Delete" className="h-4 w-4 object-contain" />
+                        <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] object-contain" />
                       </button>
                     </td>
                   </tr>

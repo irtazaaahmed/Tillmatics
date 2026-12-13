@@ -1,8 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import {
-  AlertCircle,
+import { AlertCircle,
   Banknote,
   MapPin,
   Pencil,
@@ -11,9 +10,7 @@ import {
   Power,
   Radar,
   Search,
-  Trash2,
-  X,
-} from 'lucide-react';
+  X } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { ActionIconBtn } from '@/components/inventory/inventory-ui';
 import DeliveryMap from '@/components/fleet/delivery-map-lazy';
@@ -324,7 +321,7 @@ export default function ZoneMapScreen() {
       {/* Row 3: Split Zones List + Interactive Geofence Map (matching Live Map) */}
       <div
         className={`grid min-h-0 flex-1 gap-4 overflow-hidden ${
-          expanded ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-[400px_1fr]'
+          expanded ? 'grid-cols-1' : 'grid-cols-1 xl:grid-cols-[400px_1fr]'
         }`}
       >
         {!expanded && (
@@ -439,7 +436,7 @@ export default function ZoneMapScreen() {
                             tone="danger"
                             onClick={() => setConfirmDeleteId(row.zone.id)}
                           >
-                            <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                            <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                           </ActionIconBtn>
                         )}
                       </div>

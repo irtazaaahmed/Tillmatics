@@ -1,20 +1,20 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Finance ▸ Categories — Managed Expense Categories Register.
 //
 // Add, rename (migrating existing expense lines safely), or retire/restore
 // expense categories without breaking historical P&L reporting.
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
+import { AlertTriangle,
   ChevronDown,
   Layers3,
   RotateCcw,
   Scale,
   Search,
-  TrendingUp,
-} from 'lucide-react';
+  TrendingUp } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
@@ -307,7 +307,8 @@ export default function ExpenseCategoriesScreen({ range }: { range: RangeId }) {
           />
         </div>
 
-        <Popover open={scopeOpen} onOpenChange={setScopeOpen}>
+        <SubtabFilters>
+<Popover open={scopeOpen} onOpenChange={setScopeOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -341,6 +342,7 @@ export default function ExpenseCategoriesScreen({ range }: { range: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
@@ -443,7 +445,7 @@ export default function ExpenseCategoriesScreen({ range }: { range: RangeId }) {
                           aria-label={`Rename ${r.name}`}
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
                         >
-                          <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                          <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                         </button>
                         <button
                           type="button"
@@ -457,7 +459,7 @@ export default function ExpenseCategoriesScreen({ range }: { range: RangeId }) {
                           }`}
                         >
                           {r.active ? (
-                            <img src="/delete.png" alt="Retire" className="h-4 w-4 object-contain" />
+                            <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] object-contain" />
                           ) : (
                             <RotateCcw className="h-4 w-4" />
                           )}
@@ -541,7 +543,7 @@ export default function ExpenseCategoriesScreen({ range }: { range: RangeId }) {
                   No expenses logged under {inspectCat.name} yet.
                 </div>
               ) : (
-                <table role="grid" className="w-full border-collapse text-xs">
+                <table role="grid" data-erp-table="true" className="w-full border-collapse text-xs">
                   <thead className="sticky top-0 z-10">
                     <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm">
                       <th className="px-3 py-2 font-medium">Date</th>

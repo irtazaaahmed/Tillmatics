@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useMemo, useState } from 'react';
 import {
   Banknote,
@@ -399,7 +401,8 @@ export default function RiderPayoutsScreen() {
           />
         </div>
 
-        {tab === 'statements' && (
+        <SubtabFilters>
+{tab === 'statements' && (
           <FilterSelect
             value={statusFilter}
             onChange={setStatusFilter}
@@ -412,6 +415,7 @@ export default function RiderPayoutsScreen() {
             ]}
           />
         )}
+</SubtabFilters>
 
         <Button variant="secondary" onClick={handleExportCsv} className="h-9 shrink-0">
           <Download className="h-3.5 w-3.5" />
@@ -503,6 +507,7 @@ export default function RiderPayoutsScreen() {
                               type="button"
                               onClick={() => handleRecord(row)}
                               disabled={row.rider.ratePaisa <= 0}
+                              title={row.rider.ratePaisa <= 0 ? 'Set a per-drop or per-order rate for this rider first' : undefined}
                               className="inline-flex h-8 items-center gap-1.5 rounded-md bg-gray-900 px-3 text-xs font-semibold text-white transition-colors hover:bg-black disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               Record Statement
@@ -634,7 +639,7 @@ export default function RiderPayoutsScreen() {
                 <Button variant="secondary" onClick={() => setInspectPending(null)}>
                   Close
                 </Button>
-                <Button onClick={() => handleRecord(inspectPending)} disabled={inspectPending.rider.ratePaisa <= 0}>
+                <Button onClick={() => handleRecord(inspectPending)} disabled={inspectPending.rider.ratePaisa <= 0} title={inspectPending.rider.ratePaisa <= 0 ? 'Set a per-drop or per-order rate for this rider first' : undefined}>
                   Record Statement
                 </Button>
               </div>

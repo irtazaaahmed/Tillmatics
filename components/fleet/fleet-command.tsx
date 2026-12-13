@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Front of House ▸ Delivery — Live Delivery Dispatch Queue, Real Fleet Rider Assignment, ETA Alerts & Order Inspector.
 
 import { useEffect, useMemo, useState } from 'react';
@@ -91,7 +93,6 @@ export default function FleetCommand({ heightClass = 'h-full' }: { heightClass?:
   const [viewOpen, setViewOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState<'all' | 'active' | DispatchStage>('active');
-  const [riderFilter, setRiderFilter] = useState('all');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [inspectOrder, setInspectOrder] = useState<PosOrder | null>(null);
 
@@ -139,7 +140,6 @@ export default function FleetCommand({ heightClass = 'h-full' }: { heightClass?:
       const st = stageOf(o);
       if (stageFilter === 'active' && st === 'Delivered') return false;
       if (stageFilter !== 'all' && stageFilter !== 'active' && st !== stageFilter) return false;
-      if (riderFilter !== 'all' && (o.riderName || 'Unassigned') !== riderFilter) return false;
       if (!q) return true;
       return [
         invoiceLabel(o.orderNumber),
@@ -149,7 +149,7 @@ export default function FleetCommand({ heightClass = 'h-full' }: { heightClass?:
         o.riderName ?? '',
       ].some((v) => v.toLowerCase().includes(q));
     });
-  }, [deliveryOrders, stageFilter, riderFilter, search]);
+  }, [deliveryOrders, stageFilter, search]);
 
   const kpis = useMemo(() => {
     const active = deliveryOrders.filter((o) => stageOf(o) !== 'Delivered');
@@ -216,7 +216,7 @@ export default function FleetCommand({ heightClass = 'h-full' }: { heightClass?:
     setAddRiderOpen(false);
   };
 
-  const activeFilters = (stageFilter !== 'active' ? 1 : 0) + (riderFilter !== 'all' ? 1 : 0);
+  const activeFilters = stageFilter !== 'active' ? 1 : 0;
 
   return (
     <div className={`flex ${heightClass} min-h-0 flex-col gap-4 overflow-hidden`}>
@@ -269,7 +269,8 @@ export default function FleetCommand({ heightClass = 'h-full' }: { heightClass?:
           />
         </div>
 
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -306,8 +307,7 @@ export default function FleetCommand({ heightClass = 'h-full' }: { heightClass?:
             ))}
           </PopoverContent>
         </Popover>
-
-        {view === 'dispatch' && (
+{view === 'dispatch' && (
           <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
             <PopoverTrigger asChild>
               <button
@@ -339,7 +339,6 @@ export default function FleetCommand({ heightClass = 'h-full' }: { heightClass?:
                     type="button"
                     onClick={() => {
                       setStageFilter('active');
-                      setRiderFilter('all');
                     }}
                     className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
                   >
@@ -362,26 +361,13 @@ export default function FleetCommand({ heightClass = 'h-full' }: { heightClass?:
                     <option value="Delivered">Delivered</option>
                   </select>
                 </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-gray-500">Rider</label>
-                  <select
-                    value={riderFilter}
-                    onChange={(e) => setRiderFilter(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                  >
-                    <option value="all">All Riders</option>
-                    <option value="Unassigned">Unassigned</option>
-                    {activeRiderNames.map((r) => (
-                      <option key={r.id} value={r.name}>
-                        {r.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
               </div>
             </PopoverContent>
           </Popover>
         )}
+</SubtabFilters>
+
+        
       </div>
 
       {/* Row 3: Active View */}

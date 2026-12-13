@@ -3,15 +3,13 @@
 // Finance ▸ Settlement — Bank Batch Settlement & MDR Variance Register.
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
+import { AlertTriangle,
   Banknote,
   ChevronDown,
   Landmark,
   Scale,
   Search,
-  SlidersHorizontal,
-} from 'lucide-react';
+  SlidersHorizontal } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { DateField } from '@/components/ui/date-field';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -38,15 +36,6 @@ import { registerExportProvider } from '@/lib/csv-export';
 /* -------------------------------- Constants ------------------------------- */
 
 const SETTLEMENT_EXCLUDED = new Set(['CANCELLED', 'REVERSED']);
-
-type VarianceFilter = 'all' | 'matched' | 'short' | 'over';
-
-const VARIANCE_OPTIONS: { key: VarianceFilter; label: string }[] = [
-  { key: 'all', label: 'All Variances' },
-  { key: 'matched', label: 'Matched (0)' },
-  { key: 'short', label: 'Short-Paid' },
-  { key: 'over', label: 'Over-Paid' },
-];
 
 const COL_WIDTHS = [165, 140, 125, 115, 76, 105, 120, 120, 115, 114];
 const TABLE_MIN_W = COL_WIDTHS.reduce((a, b) => a + b, 0);
@@ -106,7 +95,6 @@ export default function SettlementScreen({ range: _range }: { range: RangeId }) 
   const [search, setSearch] = useState('');
   const [bankFilter, setBankFilter] = useState('All');
   const [bankOpen, setBankOpen] = useState(false);
-  const [varFilter, setVarFilter] = useState<VarianceFilter>('all');
   const [varOpen, setVarOpen] = useState(false);
   const [inspectRow, setInspectRow] = useState<SettlementRow | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -176,15 +164,12 @@ export default function SettlementScreen({ range: _range }: { range: RangeId }) 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
-      const { settlement: s, variance } = r;
+      const { settlement: s } = r;
       if (bankFilter !== 'All' && s.bank !== bankFilter) return false;
-      if (varFilter === 'matched' && variance !== 0) return false;
-      if (varFilter === 'short' && variance >= 0) return false;
-      if (varFilter === 'over' && variance <= 0) return false;
       if (!q) return true;
       return [s.bank, s.reference, s.note ?? '', s.from, s.to].some((v) => v.toLowerCase().includes(q));
     });
-  }, [rows, bankFilter, varFilter, search]);
+  }, [rows, bankFilter, search]);
 
   useEffect(() => {
     return registerExportProvider('bank-settlement', () => ({
@@ -340,7 +325,7 @@ export default function SettlementScreen({ range: _range }: { range: RangeId }) 
         </div>
 
         {(() => {
-          const activeCount = (bankFilter !== 'All' ? 1 : 0) + (varFilter !== 'all' ? 1 : 0);
+          const activeCount = bankFilter !== 'All' ? 1 : 0;
           return (
             <Popover open={bankOpen} onOpenChange={setBankOpen}>
               <PopoverTrigger asChild>
@@ -373,7 +358,6 @@ export default function SettlementScreen({ range: _range }: { range: RangeId }) 
                       type="button"
                       onClick={() => {
                         setBankFilter('All');
-                        setVarFilter('all');
                       }}
                       className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
                     >
@@ -392,20 +376,6 @@ export default function SettlementScreen({ range: _range }: { range: RangeId }) 
                       {bankOptions.map((b) => (
                         <option key={b} value={b}>
                           {b === 'All' ? 'All Banks' : b}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium text-gray-500">Variance Status</label>
-                    <select
-                      value={varFilter}
-                      onChange={(e) => setVarFilter(e.target.value as VarianceFilter)}
-                      className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                    >
-                      {VARIANCE_OPTIONS.map((v) => (
-                        <option key={v.key} value={v.key}>
-                          {v.label}
                         </option>
                       ))}
                     </select>
@@ -539,7 +509,7 @@ export default function SettlementScreen({ range: _range }: { range: RangeId }) 
                           aria-label={`Edit settlement ${s.reference || s.bank}`}
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
                         >
-                          <img src="/icons/edit.png" alt="Edit" className="h-4 w-4 object-contain" />
+                          <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                         </button>
                         <button
                           type="button"
@@ -548,7 +518,7 @@ export default function SettlementScreen({ range: _range }: { range: RangeId }) 
                           aria-label={`Delete settlement ${s.reference || s.bank}`}
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-600 transition-colors hover:bg-red-50"
                         >
-                          <img src="/delete.png" alt="Delete" className="h-4 w-4 object-contain" />
+                          <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] object-contain" />
                         </button>
                       </div>
                     </td>
@@ -622,7 +592,7 @@ export default function SettlementScreen({ range: _range }: { range: RangeId }) 
                   No card or online POS orders found in this settlement window ({inspectRow.settlement.from} to {inspectRow.settlement.to}).
                 </div>
               ) : (
-                <table role="grid" className="w-full border-collapse text-xs">
+                <table role="grid" data-erp-table="true" className="w-full border-collapse text-xs">
                   <thead className="sticky top-0 z-10">
                     <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-left text-[11px] text-white/90 shadow-sm">
                       <th className="px-3 py-2 font-medium">Business Date</th>

@@ -41,11 +41,6 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
         <div className="grid gap-1">
           <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white">
             <OverviewTabLink tab="fin-revenue">Financial Overview</OverviewTabLink>
-            {rows.length > 1 && (
-              <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
-                ({dayShort(rows[0].day)} - {dayShort(rows[rows.length - 1].day)})
-              </span>
-            )}
           </CardTitle>
           <span className="text-xs text-muted-foreground">Daily totals · {rangeLabel}</span>
         </div>
@@ -89,7 +84,6 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
                   />
                 )}
               />
-              <Bar yAxisId="left" dataKey="revenue" fill="currentColor" radius={[3.2256, 3.2256, 0, 0]} maxBarSize={32} activeBar={{ fill: 'currentColor' }} />
               <Line
                 yAxisId="expenses"
                 type="monotone"
@@ -98,9 +92,10 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
                 strokeWidth={2.5}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                dot={{ r: 3.5, fill: '#ffffff', stroke: FO_LINE_INK, strokeWidth: 2 }}
-                activeDot={{ r: 5, fill: '#ffffff', stroke: FO_LINE_INK, strokeWidth: 2 }}
+                dot={{ r: 3.5, fill: '#ffffff', fillOpacity: 1, stroke: FO_LINE_INK, strokeWidth: 2 }}
+                activeDot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: FO_LINE_INK, strokeWidth: 2 }}
               />
+              <Bar yAxisId="left" dataKey="revenue" fill="currentColor" radius={[3.2256, 3.2256, 0, 0]} maxBarSize={32} activeBar={false} />
             </ComposedChart>
           </ResponsiveContainer>
         </div>
@@ -132,11 +127,6 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
         <div className="grid gap-1">
           <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white">
             <OverviewTabLink tab="analytics">Order Trend</OverviewTabLink>
-            {rows.length > 1 && (
-              <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
-                ({dayShort(rows[0].day)} - {dayShort(rows[rows.length - 1].day)})
-              </span>
-            )}
           </CardTitle>
           <span title="Cancelled orders excluded" className="text-xs text-muted-foreground">
             Daily orders · {rangeLabel}
@@ -153,7 +143,7 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
           </span>
           {rows.length > 1 && (
             <span className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-500 dark:text-gray-400">
-              <span className="h-[2px] w-5" style={{ backgroundImage: `repeating-linear-gradient(90deg, ${FO_LINE_INK} 0 4px, transparent 4px 7px)` }} />
+              <span className="w-5 border-t-2 border-dashed" style={{ borderColor: FO_LINE_INK }} />
               Average
             </span>
           )}
@@ -164,14 +154,6 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
         <div className="h-full w-full text-black dark:text-white">
           <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
             <ComposedChart data={data} margin={{ top: 12, right: 8, left: 8, bottom: 0 }}>
-              <defs>
-                {/* currentColor, so the wash follows the card's ink in both themes instead of
-                    carrying a second palette of its own. */}
-                <linearGradient id="overview-order-trend-fill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="currentColor" stopOpacity={0.16} />
-                  <stop offset="100%" stopColor="currentColor" stopOpacity={0} />
-                </linearGradient>
-              </defs>
               <CartesianGrid strokeDasharray="3 5" stroke="currentColor" className="text-gray-100 dark:text-neutral-800" vertical={false} syncWithTicks />
               {/* Band, not point: the money chart beside this card draws bars on band centres, so sharing
                   the scale lines the two time axes up column for column — and gives a lone
@@ -197,9 +179,9 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
                   strokeWidth={2.5}
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  fill="url(#overview-order-trend-fill)"
-                  dot={{ r: 3.5, fill: '#ffffff', stroke: 'currentColor', strokeWidth: 2 }}
-                  activeDot={{ r: 5, fill: '#ffffff', stroke: 'currentColor', strokeWidth: 2 }}
+                  fill="currentColor" fillOpacity={0.06}
+                  dot={{ r: 3.5, fill: '#ffffff', fillOpacity: 1, stroke: 'currentColor', strokeWidth: 2 }}
+                  activeDot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: 'currentColor', strokeWidth: 2 }}
                 />
               )}
               {data.length > 1 && (

@@ -3,23 +3,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { registerExportProvider } from '@/lib/csv-export';
 import { getCurrency } from '@/lib/pos-store';
-import {
-  Gift,
+import { Gift,
   CheckCircle2,
   Package,
   Percent,
   Search,
   Plus,
-  Pencil,
-  Trash2,
   X,
   UploadCloud,
   ImagePlus,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
-  Eye,
-} from 'lucide-react';
+  Eye } from 'lucide-react';
 import { Panel, StatCard, currency } from '@/components/reports/report-ui';
 import { StatusBadge } from '@/components/operations/operations-ui';
 import {
@@ -218,7 +214,7 @@ export default function Combos() {
                           className="flex h-8 w-8 items-center justify-center rounded-md border border-gray-200 bg-white text-red-600 transition-colors hover:border-red-300 hover:bg-red-50"
                           aria-label={`Delete ${d.name}`}
                         >
-                          <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                          <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                         </button>
                       </div>
                     </td>
@@ -286,7 +282,7 @@ export default function Combos() {
                       aria-label={`Edit ${d.name}`}
                       className="flex h-8 w-8 items-center justify-center text-neutral-900 transition-transform hover:scale-105 active:scale-95"
                     >
-                      <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-5 w-5" />
+                      <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                     </button>
                     <button
                       type="button"
@@ -294,12 +290,7 @@ export default function Combos() {
                       aria-label={`Delete ${d.name}`}
                       className="flex h-8 w-8 items-center justify-center transition-transform hover:scale-105 active:scale-95"
                     >
-                      <img
-                        src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
-                        alt=""
-                        aria-hidden="true"
-                        className="h-5 w-5"
-                      />
+                      <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                     </button>
                   </div>
                   {/* Name + description grouped in one container */}
@@ -523,7 +514,7 @@ function DealEditor({ deal, onClose }: { deal: PosDeal | null; onClose: () => vo
         <div className="flex shrink-0 items-center justify-between bg-black px-6 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
-              {isEdit ? <Pencil className="h-4 w-4 text-white" /> : <Plus className="h-5 w-5 text-white" />}
+              {isEdit ? <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] text-white invert" /> : <Plus className="h-5 w-5 text-white" />}
             </div>
             <div>
               <h3 className="text-base font-bold text-white">{isEdit ? name || deal?.name : 'New Deal'}</h3>
@@ -709,7 +700,7 @@ function DealEditor({ deal, onClose }: { deal: PosDeal | null; onClose: () => vo
                     className="p-1 hover:bg-gray-200 rounded-[7px]"
                     aria-label="Remove item"
                   >
-                    <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="Delete" className="w-4 h-4" />
+                    <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                   </button>
 
                   {/* Choice configuration — option source + optional size */}

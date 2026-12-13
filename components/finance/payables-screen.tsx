@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Finance ▸ Payables — Supplier Accounts Payable Register & Statement Drill-Down.
 
 import { useEffect, useMemo, useState } from 'react';
@@ -325,7 +327,8 @@ export default function PayablesScreen({ range: _range }: { range: RangeId }) {
           />
         </div>
 
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -364,8 +367,7 @@ export default function PayablesScreen({ range: _range }: { range: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
-
-        <Popover open={scopeOpen} onOpenChange={setScopeOpen}>
+<Popover open={scopeOpen} onOpenChange={setScopeOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -399,6 +401,9 @@ export default function PayablesScreen({ range: _range }: { range: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        
       </div>
 
       {/* Row 3: Clean ERP Table with Pinned Bottom Total */}
@@ -724,7 +729,7 @@ export default function PayablesScreen({ range: _range }: { range: RangeId }) {
             )}
 
             <div className="inv-no-scrollbar max-h-72 overflow-auto rounded-lg border border-gray-200">
-              <table role="grid" className="w-full border-collapse text-[12px]">
+              <table role="grid" data-erp-table="true" className="w-full border-collapse text-[12px]">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[11px] text-white/90">
                     <th className="px-3 py-2.5 text-left font-normal">Date</th>

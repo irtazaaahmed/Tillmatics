@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ShoppingBag,
@@ -9,11 +11,11 @@ import {
   CheckCircle2,
   TrendingDown,
   ShieldAlert,
-  ArrowRight,
   Search,
   ChevronDown,
 } from 'lucide-react';
 import { Panel, StatCard, currency } from '@/components/reports/report-ui';
+import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   useInventoryItems,
   useBatches,
@@ -198,7 +200,8 @@ export default function SmartBuying() {
         </div>
 
         {/* Priority Filter */}
-        <div className="relative w-36 shrink-0" ref={priorityRef}>
+        <SubtabFilters>
+<div className="relative w-36 shrink-0" ref={priorityRef}>
           <button
             type="button"
             aria-label="Filter by priority"
@@ -246,9 +249,7 @@ export default function SmartBuying() {
             </div>
           )}
         </div>
-
-        {/* Supplier Filter */}
-        <div className="relative w-44 shrink-0" ref={supplierRef}>
+<div className="relative w-44 shrink-0" ref={supplierRef}>
           <button
             type="button"
             aria-label="Filter by supplier"
@@ -283,32 +284,16 @@ export default function SmartBuying() {
             </div>
           )}
         </div>
+</SubtabFilters>
+
+        {/* Supplier Filter */}
+        
       </div>
 
       {/* Demand-based purchase quantities table — fixed viewport height like Stock Levels */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[4px] border border-gray-200 bg-white shadow-sm">
-        {report.recommendations.length === 0 ? (
-          <div className="flex flex-1 items-center justify-center p-10 text-center text-sm text-gray-500">
-            All tracked items have healthy stock cover for the next {coverDays} days.
-          </div>
-        ) : filteredRecommendations.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-10 text-center">
-            <p className="text-sm text-gray-500">No ingredients match your current search or filters.</p>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery('');
-                setPriorityFilter('all');
-                setSupplierFilter('all');
-              }}
-              className="rounded-sm border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-900 hover:border-black"
-            >
-              Clear filters
-            </button>
-          </div>
-        ) : (
-          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
-            <table data-erp-table="true" className="w-full min-w-[920px] border-collapse text-left text-[12px]">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+            <table data-erp-table="true" className={`w-full min-w-[920px] border-collapse text-left text-[12px]${filteredRecommendations.length === 0 ? ' h-full' : ''}`}>
               <thead className="sticky top-0 z-10">
                 <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-white/90 shadow-sm">
                   <th className="px-4 py-3 font-normal">Ingredient</th>
@@ -324,7 +309,31 @@ export default function SmartBuying() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {filteredRecommendations.map((r) => (
+                {filteredRecommendations.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="px-3 py-0 align-middle">
+                      {report.recommendations.length === 0 ? (
+                        <EmptyPanel row title={`All tracked items have healthy stock cover for the next ${coverDays} days.`} />
+                      ) : (
+                        <div className="flex flex-col items-center gap-2 py-6">
+                          <EmptyPanel row title="No ingredients match your current search or filters." />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery('');
+                              setPriorityFilter('all');
+                              setSupplierFilter('all');
+                            }}
+                            className="rounded-sm border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-900 hover:border-black"
+                          >
+                            Clear filters
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRecommendations.map((r) => (
                     <tr key={r.itemId} className="group transition-colors hover:bg-gray-50">
                       <td className="px-4 py-3">
                         <div className="font-medium text-gray-900">{r.name}</div>
@@ -367,11 +376,11 @@ export default function SmartBuying() {
                         </button>
                       </td>
                     </tr>
-                ))}
+                  ))
+                )}
               </tbody>
             </table>
-          </div>
-        )}
+        </div>
       </div>
     </div>
   );
@@ -552,7 +561,7 @@ export function SmartBuyingInsightsPanel() {
               }
               className="inline-flex h-10 items-center justify-center gap-2 rounded-[4px] bg-black px-4 text-xs font-semibold text-white transition-colors hover:bg-gray-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Create Draft POs ({budgetRows.length}) <ArrowRight className="h-3.5 w-3.5" />
+              Create Draft POs
             </button>
           </div>
         </div>

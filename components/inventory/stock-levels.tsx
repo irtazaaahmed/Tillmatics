@@ -1,12 +1,11 @@
 'use client';
 
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { isDayInListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { registerExportProvider } from '@/lib/csv-export';
-import {
-  Package,
+import { Package,
   Search,
-  Pencil,
   Sparkles,
   ChefHat,
   X,
@@ -19,10 +18,8 @@ import {
   Layers,
   History,
   AlertTriangle,
-  ScanLine,
   CalendarDays,
-  MapPin,
-} from 'lucide-react';
+  MapPin } from 'lucide-react';
 import {
   useInventoryItems,
   useSuppliers,
@@ -32,8 +29,6 @@ import {
   useSupplierReturns,
   useInventoryLocations,
   useStockTransfers,
-  itemStockAtLocation,
-  computeLocationStockSummary,
   batchAvailableQty,
   batchQuarantinedQty,
   deriveStockBalance,
@@ -78,9 +73,8 @@ import { ReturnActionButton } from '@/components/inventory/return-to-supplier-sh
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
-/* Shared column widths so the fixed header and the scrollable body stay aligned.
-   Using table-fixed with an identical colgroup keeps the two tables in lockstep. */
-const STOCK_COL_WIDTHS = [160, 110, 90, 64, 120, 80, 96, 110, 150];
+// Allow room for badge widths, cell padding and the action buttons.
+const STOCK_COL_WIDTHS = [176, 132, 128, 64, 132, 86, 110, 144, 184];
 const STOCK_TABLE_MIN_WIDTH = STOCK_COL_WIDTHS.reduce((a, b) => a + b, 0);
 function StockColGroup() {
   return (
@@ -189,16 +183,7 @@ export default function StockLevels({ range }: { range?: RangeId }) {
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [typeDropdownOpen, setTypeDropdownOpen] = useState(false);
   const typeDropdownRef = useRef<HTMLDivElement>(null);
-  const [category, setCategory] = useState('All');
-  const [categoryDropdownOpen, setCategoryDropdownOpen] = useState(false);
-  const categoryDropdownRef = useRef<HTMLDivElement>(null);
-  // Multi-location filter. 'all' aggregates every location (default, backward
-  // compatible); a specific id scopes the list + metrics to that location.
-  const [locationFilter, setLocationFilter] = useState<string>('all');
-  const [locationDropdownOpen, setLocationDropdownOpen] = useState(false);
-  const locationDropdownRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
-  const [scanMode, setScanMode] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
   // Which detail view is shown inside the expanded row. Only one table renders
   // at a time (segmented toggle) so the drill-down stays compact.
@@ -208,18 +193,6 @@ export default function StockLevels({ range }: { range?: RangeId }) {
   // active card again to clear the filter. Reset whenever a different row expands.
   const [metricFilter, setMetricFilter] = useState<'onHand' | 'available' | 'reserved' | 'allocated' | 'quarantined' | null>(null);
 
-
-  // Close the category dropdown when clicking outside of it.
-  useEffect(() => {
-    if (!categoryDropdownOpen) return;
-    function onClick(e: MouseEvent) {
-      if (categoryDropdownRef.current && !categoryDropdownRef.current.contains(e.target as Node)) {
-        setCategoryDropdownOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', onClick);
-    return () => document.removeEventListener('mousedown', onClick);
-  }, [categoryDropdownOpen]);
 
   // Close the type dropdown when clicking outside of it.
   useEffect(() => {
@@ -232,18 +205,6 @@ export default function StockLevels({ range }: { range?: RangeId }) {
     document.addEventListener('mousedown', onClick);
     return () => document.removeEventListener('mousedown', onClick);
   }, [typeDropdownOpen]);
-
-  // Close the location dropdown when clicking outside of it.
-  useEffect(() => {
-    if (!locationDropdownOpen) return;
-    function onClick(e: MouseEvent) {
-      if (locationDropdownRef.current && !locationDropdownRef.current.contains(e.target as Node)) {
-        setLocationDropdownOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', onClick);
-    return () => document.removeEventListener('mousedown', onClick);
-  }, [locationDropdownOpen]);
 
   // Modals
   const [addOpen, setAddOpen] = useState(false);
@@ -308,26 +269,17 @@ export default function StockLevels({ range }: { range?: RangeId }) {
     };
   };
 
-  const categories = useMemo(
-    () => Array.from(new Set<string>([...ITEM_CATEGORIES, ...items.map((i) => i.category)])),
-    [items],
-  );
-
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return items
       .filter((i) => {
         if (typeFilter === 'ingredient' && i.itemType !== 'Ingredient') return false;
         if (typeFilter === 'direct' && i.itemType !== 'Purchasable') return false;
-        if (category !== 'All' && i.category !== category) return false;
         // The header's day window bounds by the item's own last-touched date.
         // Stock itself is a live figure, so this answers "which items moved in the
         // period", not "what was in the store then" — the location headline metrics
         // below deliberately stay whole-store, since they are current balances.
         if (!isDayInListWindow(i.lastUpdated, range)) return false;
-        // When scoped to a specific location, only show items that hold stock there.
-        if (locationFilter !== 'all' && itemStockAtLocation(i, locationFilter, transfers) <= 0)
-          return false;
         if (
           q &&
           !i.name.toLowerCase().includes(q) &&
@@ -339,7 +291,7 @@ export default function StockLevels({ range }: { range?: RangeId }) {
       })
       .map((i) => ({ item: i, view: viewOf(i) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, typeFilter, category, query, batches, locationFilter, transfers, range]);
+  }, [items, typeFilter, query, batches, transfers, range]);
 
   // The banner's Export writes the rows the Period window and the
   // location/type/category/search filters leave visible. Value is the RAW number
@@ -364,20 +316,6 @@ export default function StockLevels({ range }: { range?: RangeId }) {
     [rows],
   );
 
-  // Four headline metrics for the active location scope (see the Multi-Location
-  // module): Total Stock across the business, the scoped Location Stock, and the
-  // in-flight Incoming / Outgoing transfer quantities for that location.
-  const locationSummary = useMemo(() => {
-    if (locationFilter === 'all') return null;
-    return computeLocationStockSummary(items, transfers, locationFilter);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, transfers, locationFilter, batches]);
-
-  const activeLocationName = useMemo(
-    () => locations.find((l) => l.id === locationFilter)?.name ?? '',
-    [locations, locationFilter],
-  );
-
   const summary = useMemo(() => {
     const views = items.map(viewOf);
     return {
@@ -392,32 +330,6 @@ export default function StockLevels({ range }: { range?: RangeId }) {
   const recipesUsing = (itemId: number): InventoryRecipe[] =>
     recipes.filter((r) => r.lines.some((l) => l.itemId === itemId));
 
-  /**
-   * Resolve a scanned/typed barcode to an item. Hardware scanners behave like a
-   * keyboard that types the code and emits Enter, so we treat Enter as a scan:
-   * an exact SKU/barcode match wins, otherwise fall back to the first item whose
-   * SKU contains the code. On a hit we expand and reveal that row.
-   */
-  const handleScan = () => {
-    const code = query.trim();
-    if (!code) return;
-    const lc = code.toLowerCase();
-    const hit =
-      items.find((i) => i.sku.toLowerCase() === lc) ??
-      items.find((i) => i.sku.toLowerCase().includes(lc));
-    if (hit) {
-      setExpanded(hit.id);
-      setQuery('');
-      requestAnimationFrame(() => {
-        document
-          .getElementById(`stock-row-${hit.id}`)
-          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
-      toast.push(`Scanned ${hit.name}`);
-    } else {
-      toast.push(`No item with barcode "${code}"`);
-    }
-  };
 
   const openRecipe = (r: InventoryRecipe) =>
     setRecipeSeed({ name: r.linkedProduct?.trim() || r.name, price: r.sellingPrice });
@@ -445,46 +357,16 @@ export default function StockLevels({ range }: { range?: RangeId }) {
       </div>
 
 
-      {/* Location scope metrics — only when a specific location is selected. */}
-      {locationSummary && (
-        <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-4">
-          <StatCard label="Total Stock" value={String(locationSummary.totalStock)} delta="" positive hint="Across all locations" />
-          <StatCard label="Location Stock" value={String(locationSummary.locationStock)} delta="" positive hint={`On hand at ${activeLocationName}`} />
-          <StatCard label="Incoming Transfer" value={String(locationSummary.incoming)} delta="" positive hint="In-flight, arriving here" />
-          <StatCard label="Outgoing Transfer" value={String(locationSummary.outgoing)} delta="" positive hint="In-flight, leaving here" />
-        </div>
-      )}
-
-      {/* Toolbar — unified card, matching the Categories screen: flexing search on
-          the left, segmented filter groups on the right. */}
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
         {/* Search — flexes to fill, on the left */}
         <div className="relative min-w-[200px] flex-1">
-          {scanMode ? (
-            <ScanLine className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-500" />
-          ) : (
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-          )}
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              // Enter triggers a scan lookup. Ignore while an IME is composing.
-              if (
-                e.key === 'Enter' &&
-                !e.nativeEvent.isComposing &&
-                e.keyCode !== 229 &&
-                (scanMode || query.trim().length > 0)
-              ) {
-                e.preventDefault();
-                if (scanMode) handleScan();
-              }
-            }}
-            placeholder={scanMode ? 'Scan or type a barcode, then Enter...' : 'Search name, category or barcode...'}
-            className={`w-full rounded-lg border bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400 ${
-              scanMode ? 'border-emerald-300 ring-2 ring-emerald-200' : 'border-gray-200'
-            }`}
+            placeholder="Search name, category or barcode..."
+            className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
           />
         </div>
 
@@ -521,132 +403,21 @@ export default function StockLevels({ range }: { range?: RangeId }) {
             </div>
           )}
         </div>
-
-        {/* Category dropdown — detached custom dropdown, matching the Categories page */}
-        <div className="relative" ref={categoryDropdownRef}>
-          <button
-            type="button"
-            onClick={() => setCategoryDropdownOpen((o) => !o)}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
-          >
-            {category === 'All' ? 'All Categories' : category}
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
-          </button>
-          {categoryDropdownOpen && (
-            <div className="scrollbar-hide absolute top-full left-0 right-0 z-50 mt-1 min-w-[9rem] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
-              <button
-                type="button"
-                onClick={() => {
-                  setCategory('All');
-                  setCategoryDropdownOpen(false);
-                }}
-                className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
-                  category === 'All' ? 'font-semibold text-gray-900' : 'text-gray-700'
-                }`}
-              >
-                All Categories
-              </button>
-              {categories.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => {
-                    setCategory(c);
-                    setCategoryDropdownOpen(false);
-                  }}
-                  className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
-                    category === c ? 'font-semibold text-gray-900' : 'text-gray-700'
-                  }`}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-
-        {/* Location filter — scopes the list, the metrics and the table to one
-            storage location. 'all' keeps the aggregate view. */}
-        <div className="relative" ref={locationDropdownRef}>
-          <button
-            type="button"
-            onClick={() => setLocationDropdownOpen((o) => !o)}
-            className="w-auto min-w-[9rem] rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-9 text-left text-[13px] text-gray-900 outline-none transition-colors hover:border-gray-400 focus:ring-2 focus:ring-gray-900/10"
-          >
-            {locationFilter === 'all' ? 'All Locations' : activeLocationName || 'All Locations'}
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
-          </button>
-          {locationDropdownOpen && (
-            <div className="scrollbar-hide absolute top-full left-0 right-0 z-50 mt-1 max-h-60 min-w-[9rem] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
-              <button
-                type="button"
-                onClick={() => {
-                  setLocationFilter('all');
-                  setLocationDropdownOpen(false);
-                }}
-                className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
-                  locationFilter === 'all' ? 'font-semibold text-gray-900' : 'text-gray-700'
-                }`}
-              >
-                All Locations
-              </button>
-              {locations.map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  onClick={() => {
-                    setLocationFilter(l.id);
-                    setLocationDropdownOpen(false);
-                  }}
-                  className={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 ${
-                    locationFilter === l.id ? 'font-semibold text-gray-900' : 'text-gray-700'
-                  }`}
-                >
-                  {l.name}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-
-        {/* Scan toggle — matches the categories action button */}
-        <button
-          type="button"
-          onClick={() => setScanMode((s) => !s)}
-          aria-pressed={scanMode}
-          title="Toggle barcode scan mode"
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-[13px] transition-colors ${
-            scanMode
-              ? 'border-black bg-black text-white hover:bg-gray-800'
-              : 'border-gray-300 bg-white text-gray-900 hover:border-gray-400 hover:bg-gray-100'
-          }`}
-        >
-          <ScanLine className="h-4 w-4" />
-          {scanMode ? 'Scanning' : 'Scan'}
-        </button>
       </div>
 
       {/* Table */}
-        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div className="inv-no-scrollbar flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-hidden">
-          {/* Fixed header — the vertical scrollbar below affects only the item rows */}
-          <table data-erp-table="true" className="w-full table-fixed border-collapse text-[12px]" style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
+      <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto">
+          <table data-erp-table="true" aria-label="Stock levels" className={`w-full table-fixed border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`} style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
             <StockColGroup />
-            <thead>
-              <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[12px] text-white/90 shadow-sm">
-                {['Item', 'Category', 'Type', 'Unit', 'Stock Level', 'Reorder', 'Value', 'Status', 'Actions'].map((h, idx) => (
-                  <th key={`${h}-${idx}`} className={`text-[12px] whitespace-nowrap px-3 py-3 font-normal ${h === 'Item' ? 'pl-6! text-left text-white' : h === 'Actions' ? 'pr-6! text-left!' : 'text-center'}`}>{h === 'Actions' ? <span className="ml-auto block w-[131px] text-left">{h}</span> : h}</th>
+            <thead className="sticky top-0 z-10">
+              <tr className="bg-black text-white dark:bg-white dark:text-black">
+                {['Item', 'Category', 'Type', 'Unit', 'Stock Level', 'Reorder', 'Value', 'Status', 'Actions'].map((label) => (
+                  <th key={label} scope="col" className="whitespace-nowrap px-3 py-3 text-left font-normal">{label}</th>
                 ))}
               </tr>
             </thead>
-          </table>
-          {/* Scrollable body — vertical scrollbar starts here, below the header */}
-          <div className="inv-no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto" style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
-            <table data-erp-table="true" className={`w-full table-fixed border-collapse text-[12px]${rows.length === 0 ? ' h-full' : ''}`} style={{ minWidth: STOCK_TABLE_MIN_WIDTH }}>
-              <StockColGroup />
-              <tbody>
+            <tbody>
                 {rows.length === 0 && (
                   <tr>
                     <td colSpan={9} className="px-3 py-0 align-middle">
@@ -695,8 +466,8 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                       <td className="text-[12px] font-normal px-3 py-3 pl-6!">
                         <div className="flex items-center gap-3">
                           <div className="min-w-0">
-                            <div className="truncate font-normal text-gray-900">{item.name}</div>
-                            <div className="font-mono text-[12px] text-gray-400">{item.sku}</div>
+                            <div title={item.name} className="truncate font-medium text-gray-900">{item.name}</div>
+                            <div title={item.sku} className="truncate font-mono text-[11px] text-gray-500">{item.sku}</div>
                           </div>
                         </div>
                       </td>
@@ -736,7 +507,7 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                             title="Restock via procurement"
                             className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-emerald-50"
                           >
-                            <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/image-zlG3aKRFzSIOsZzCnIBeXLINB8m4wA.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                            <img src="/icons/restock.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                           </button>
                           <button
                             onClick={() => setAdjustTarget(item)}
@@ -762,7 +533,7 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                             className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"
                           />
                           <button onClick={() => setEditItem(item)} aria-label={`Edit ${item.name}`} title="Edit" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-gray-100"><img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
-                          <button onClick={() => setDeleteTarget(item)} aria-label={`Delete ${item.name}`} title="Delete" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50"><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
+                          <button onClick={() => setDeleteTarget(item)} aria-label={`Delete ${item.name}`} title="Delete" className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50"><img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
                         </div>
                       </td>
                     </tr>
@@ -1007,9 +778,8 @@ export default function StockLevels({ range }: { range?: RangeId }) {
                   </FragmentRow>
                 );
               })}
-              </tbody>
-            </table>
-          </div>
+            </tbody>
+          </table>
         </div>
       </Card>
 
@@ -1257,7 +1027,7 @@ function ItemModal({ item, onClose }: { item?: InventoryItem; onClose: () => voi
       subtitle={isEdit ? 'Update this inventory item' : 'Add a new item to your inventory and recipes'}
       panelClassName="mt-12"
       bodyClassName="overflow-hidden"
-      icon={isEdit ? <Pencil className="h-4 w-4" /> : <PackagePlus className="h-5 w-5" />}
+      icon={isEdit ? <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /> : <PackagePlus className="h-5 w-5" />}
       footer={
         <>
           <button

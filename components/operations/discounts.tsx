@@ -8,7 +8,6 @@ import {
   Tag,
   Gift,
   Plus,
-  Pencil,
   Trash2,
   X,
   BarChart3,
@@ -497,7 +496,7 @@ function DeleteDialog({
     >
       <div className="w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2.5 bg-black px-5 py-4 text-white">
-          <Trash2 className="h-5 w-5" aria-hidden />
+          <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
           <h2 className="text-base font-bold">{used ? 'Archive Discount' : 'Delete Discount'}</h2>
         </div>
         <div className="space-y-4 p-5">
@@ -544,7 +543,6 @@ export default function Discounts() {
   const discounts = usePosDiscounts();
 
   const [statusFilter, setStatusFilter] = useState('active');
-  const [typeFilter, setTypeFilter] = useState('all');
   const [query, setQuery] = useState('');
 
   const [formFor, setFormFor] = useState<DraftDiscount | null>(null);
@@ -559,12 +557,11 @@ export default function Discounts() {
         if (statusFilter === 'inactive' && (d.active || d.archived)) return false;
         if (statusFilter === 'archived' && !d.archived) return false;
         // 'all' shows everything
-        if (typeFilter !== 'all' && d.type !== typeFilter) return false;
         if (q && !d.name.toLowerCase().includes(q)) return false;
         return true;
       })
       .sort((a, b) => b.createdAt - a.createdAt);
-  }, [discounts, statusFilter, typeFilter, query]);
+  }, [discounts, statusFilter, query]);
 
   const stats = useMemo(() => {
     const live = discounts.filter((d) => isDiscountAvailable(d)).length;
@@ -648,17 +645,6 @@ export default function Discounts() {
             { value: 'inactive', label: 'Inactive' },
             { value: 'archived', label: 'Archived' },
             { value: 'all', label: 'All' },
-          ]}
-        />
-        <FilterSelect
-          label="Type"
-          value={typeFilter}
-          onChange={setTypeFilter}
-          options={[
-            { value: 'all', label: 'All Types' },
-            { value: 'percentage', label: 'Percentage' },
-            { value: 'fixed', label: 'Fixed Amount' },
-            { value: 'bogo', label: 'BOGO' },
           ]}
         />
         <SearchInput value={query} onChange={setQuery} placeholder="Search discounts" className="ml-auto" />
@@ -785,7 +771,7 @@ export default function Discounts() {
                             className="rounded-md p-1.5 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600"
                             title="Delete"
                           >
-                            <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                            <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                           </button>
                         </div>
                       </td>

@@ -330,12 +330,7 @@ export const ReservationPanel = React.memo(function ReservationPanel({
               aria-label={`Delete ${r.guestName}`}
               className="rounded-md bg-white px-1 py-1 text-red-600 transition-colors hover:bg-red-50"
             >
-              <img
-                src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
-                alt=""
-                aria-hidden="true"
-                className="h-[15px] w-[15px]"
-              />
+              <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
             </button>
           </div>
         )}

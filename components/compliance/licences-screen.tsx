@@ -217,7 +217,7 @@ export default function LicencesScreen() {
         />
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="grid min-h-0 flex-1 gap-3 2xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="flex min-h-0 flex-col gap-3">
           <Panel title="Renew in this order" subtitle="Most urgent first. An expired licence outranks everything on this list." className="shrink-0">
             {docs.length === 0 ? (

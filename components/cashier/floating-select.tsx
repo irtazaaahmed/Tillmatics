@@ -40,6 +40,8 @@ interface FloatingSelectProps {
   autoPanelWidth?: boolean;
   /** Live Orders' own filter-bar trigger: 13px/1.5 text, gray chevron, no plate shadow. */
   liveOrdersTrigger?: boolean;
+  /** Drop the trigger's plate shadow (cashier ticket fields). */
+  noShadow?: boolean;
   className?: string;
 }
 
@@ -71,6 +73,7 @@ export function FloatingSelect({
   ariaLabel,
   autoPanelWidth = false,
   liveOrdersTrigger = false,
+  noShadow = false,
   className,
 }: FloatingSelectProps) {
   const [open, setOpen] = useState(false);
@@ -144,8 +147,8 @@ export function FloatingSelect({
     ? 'flex w-full items-center justify-between rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-2.5 text-left text-[13px] leading-[1.5] text-gray-900 transition-colors hover:border-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900/10'
     : `flex w-full items-center justify-between gap-2 rounded-lg border bg-white px-3 ${filterTrigger ? 'py-[8px]' : 'py-2'} text-left ${textSize} ${
         weightless || filterTrigger ? 'font-normal' : 'font-semibold'
-      } ${filterTrigger ? 'text-gray-900' : 'text-black'} shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-black/20 ${
-        open ? 'border-black ring-2 ring-black/10' : 'border-gray-300 hover:border-gray-400'
+      } ${filterTrigger ? 'text-gray-900' : 'text-black'} ${noShadow ? 'shadow-none' : 'shadow-sm'} transition-colors focus:outline-none ${noShadow ? 'focus:border-gray-400' : 'focus:ring-2 focus:ring-black/20'} ${
+        open ? (noShadow ? 'border-gray-400' : 'border-black ring-2 ring-black/10') : 'border-gray-300 hover:border-gray-400'
       }`;
 
   const chevronClass = liveOrdersTrigger

@@ -20,8 +20,12 @@ const {
 assert.deepEqual(checkoutTotals(2000, 0, 0), {
   net: 2000,
   tax: { name: 'GST', rate: 0, amount: 0 },
+  service: { rate: 0, amount: 0 },
   total: 2000,
 });
+// Service charge rides the same discounted net and defaults to inert.
+assert.deepEqual(checkoutTotals(2000, 200, 5, 10).service, { rate: 10, amount: 180 }, '10% of the discounted 1800');
+assert.equal(checkoutTotals(2000, 200, 5, 10).total, 2070, 'net 1800 + tax 90 + service 180');
 assert.equal(checkoutTotals(1747, 174.7, 0).total, 1572.3, 'a 0% total is still subtotal minus discount');
 
 /* ----------------------------- rate arithmetic ----------------------------- */

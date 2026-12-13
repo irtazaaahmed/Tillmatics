@@ -4,13 +4,10 @@ import { SelectField } from '@/components/ui/select-field';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
-import {
-  LayoutDashboard, ShoppingCart, Armchair, BookOpen, Users, Package, BarChart3, Settings,
-  Menu, Search, Plus, User, Bell, ChevronLeft, ChevronRight, ChevronDown, X, Pencil, Trash2,
-  LogIn, LogOut, Clock, Calendar, DollarSign, ShieldCheck, Check, Phone, Mail, Hash, MapPin,
+import { LayoutDashboard, ShoppingCart, Armchair, BookOpen, Users, Package, BarChart3, Settings,
+  Menu, Search, Plus, User, Bell, ChevronLeft, ChevronRight, ChevronDown, X, LogIn, LogOut, Clock, Calendar, DollarSign, ShieldCheck, Check, Phone, Mail, Hash, MapPin,
   Bike, Car, Truck, UtensilsCrossed, Timer, TrendingUp, Grid3X3, List, Banknote, Send, Route,
-  PackageCheck, AlertCircle, Eye, Copy, MessageSquare, PhoneCall, Navigation,
-} from 'lucide-react';
+  PackageCheck, AlertCircle, Eye, Copy, MessageSquare, PhoneCall, Navigation } from 'lucide-react';
 import {
   ROLES, PERMISSIONS, DAYS, roleBadgeStyle,
   INITIAL_STAFF, INITIAL_SHIFTS, INITIAL_ATTENDANCE, INITIAL_ORDERS, INITIAL_RIDER_LOCATIONS, INITIAL_ROLE_PERMISSIONS,
@@ -684,7 +681,7 @@ export default function RmsDashboard() {
                 <div className="absolute right-3 top-3 flex gap-1 opacity-0 transition group-hover:opacity-100">
                   <button onClick={(e) => { e.stopPropagation(); setStaffModal({ open: true, edit: s }); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900"><img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
                   <button onClick={(e) => { e.stopPropagation(); toggleClock(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900">{s.clockedIn ? <LogOut className="h-3.5 w-3.5" /> : <LogIn className="h-3.5 w-3.5" />}</button>
-                  <button onClick={(e) => { e.stopPropagation(); deleteStaff(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
+                  <button onClick={(e) => { e.stopPropagation(); deleteStaff(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"><img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
                 </div>
                 <div className="flex items-center gap-3">
                   <Avatar initials={s.avatar} size={44} role={s.role} />
@@ -728,7 +725,7 @@ export default function RmsDashboard() {
                     <td className="py-3"><div className="flex gap-1 opacity-0 transition group-hover:opacity-100">
                       <button onClick={(e) => { e.stopPropagation(); setStaffModal({ open: true, edit: s }); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900"><img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
                       <button onClick={(e) => { e.stopPropagation(); toggleClock(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900">{s.clockedIn ? <LogOut className="h-3.5 w-3.5" /> : <LogIn className="h-3.5 w-3.5" />}</button>
-                      <button onClick={(e) => { e.stopPropagation(); deleteStaff(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
+                      <button onClick={(e) => { e.stopPropagation(); deleteStaff(s.id); }} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"><img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" /></button>
                     </div></td>
                   </tr>
                 ))

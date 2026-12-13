@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // FOH ▸ Waiter Console — rebuilt cleanly from scratch.
 //
 // Live floor-service board backed directly by `pos:tables`, `pos:held-orders`,
@@ -384,7 +386,8 @@ export default function WaiterConsole() {
         </div>
 
         {/* Area filter */}
-        <Popover open={areaOpen} onOpenChange={setAreaOpen}>
+        <SubtabFilters>
+<Popover open={areaOpen} onOpenChange={setAreaOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -430,9 +433,7 @@ export default function WaiterConsole() {
             ))}
           </PopoverContent>
         </Popover>
-
-        {/* Status filter */}
-        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+<Popover open={statusOpen} onOpenChange={setStatusOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -466,6 +467,10 @@ export default function WaiterConsole() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        {/* Status filter */}
+        
       </div>
 
       {/* Floor Service Table */}

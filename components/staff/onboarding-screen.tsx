@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Staff ▸ Onboarding — Hospitality Induction Checklists, Overdue Alerts & Auto-Verified Readiness.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
@@ -259,7 +261,8 @@ export default function OnboardingScreen() {
           />
         </div>
 
-        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+        <SubtabFilters>
+<Popover open={statusOpen} onOpenChange={setStatusOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -287,8 +290,9 @@ export default function OnboardingScreen() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
 
-        <Button onClick={() => openStartModal()} disabled={eligibleStaff.length === 0} className="h-9 shrink-0">
+        <Button onClick={() => openStartModal()} disabled={eligibleStaff.length === 0} title={eligibleStaff.length === 0 ? 'No staff are currently eligible to start onboarding' : undefined} className="h-9 shrink-0">
           <Plus className="h-3.5 w-3.5" /> Start Onboarding
         </Button>
       </div>

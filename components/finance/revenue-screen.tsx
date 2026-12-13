@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Finance ▸ Revenue — Daily Revenue Ledger, Analytics & Tender Mix, Channel Breakdown.
 //
 // Reads live data from `pos-store`, `inventory-store` (expenses), and `reservation-store`,
@@ -419,7 +421,8 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
         </div>
 
         {/* View Switcher Dropdown */}
-        <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <SubtabFilters>
+<Popover open={viewOpen} onOpenChange={setViewOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -451,8 +454,7 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
             ))}
           </PopoverContent>
         </Popover>
-
-        {view === 'ledger' && (() => {
+{view === 'ledger' && (() => {
           const activeCount = (sort !== 'desc' ? 1 : 0) + (from ? 1 : 0) + (to ? 1 : 0);
           return (
             <Popover open={sortOpen} onOpenChange={setSortOpen}>
@@ -524,6 +526,9 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
             </Popover>
           );
         })()}
+</SubtabFilters>
+
+        
       </div>
 
       {/* Row 3: Active View */}
@@ -650,11 +655,6 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
                 <div className="flex flex-col">
                   <h3 className="text-sm font-semibold leading-5 text-gray-900">
                     Revenue vs Net Trend
-                    {chartRows.length > 1 && (
-                      <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
-                        ({chartRows[0].day} - {chartRows[chartRows.length - 1].day})
-                      </span>
-                    )}
                   </h3>
                   <p className="text-[11px] font-light leading-[16.5px] text-gray-500">
                     Daily gross sales compared against net collected after costs
@@ -716,7 +716,7 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
                       fill="currentColor"
                       radius={[3.2256, 3.2256, 0, 0]}
                       maxBarSize={32}
-                      activeBar={{ fill: 'currentColor' }}
+                      activeBar={false}
                     />
                     <Line
                       yAxisId="net"
@@ -726,8 +726,8 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
                       strokeWidth={2.5}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      dot={{ r: 3.5, fill: '#ffffff', stroke: '#dc2626', strokeWidth: 2 }}
-                      activeDot={{ r: 5, fill: '#ffffff', stroke: '#dc2626', strokeWidth: 2 }}
+                      dot={{ r: 3.5, fill: '#ffffff', fillOpacity: 1, stroke: '#dc2626', strokeWidth: 2 }}
+                      activeDot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: '#dc2626', strokeWidth: 2 }}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>
@@ -744,7 +744,7 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
               </div>
               <div className="flex min-h-0 flex-1 flex-col p-3">
                 <div className="inv-no-scrollbar min-h-0 flex-1 overflow-auto rounded-lg border border-gray-200 bg-white">
-                  <table role="grid" className="h-full w-full table-fixed border-collapse text-[12px]">
+                  <table role="grid" data-erp-table="true" className="h-full w-full table-fixed border-collapse text-[12px]">
                     <thead className="sticky top-0 z-10">
                       <tr className="border-b border-white/10 bg-gradient-to-b from-neutral-900 to-black text-[11px] text-white/90 shadow-sm">
                         <th className="w-1/3 whitespace-nowrap px-4 py-2.5 text-left font-normal">Metric</th>
@@ -828,7 +828,7 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
                 const totalAll = tenderMix.reduce((s, t) => s + t.total, 0);
                 const maxVal = Math.max(1, tenderMix[0]?.total ?? 1);
                 return (
-                  <div className="flex min-h-0 flex-1 flex-col items-center gap-8 px-8 py-3 md:flex-row">
+                  <div className="flex min-h-0 flex-1 flex-col items-center gap-8 px-8 py-3 xl:flex-row">
                     {/* Left: Donut Chart */}
                     <div className="relative h-[250px] w-[250px] shrink-0">
                       <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
@@ -841,8 +841,8 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
                             cy="50%"
                             innerRadius="62%"
                             outerRadius="92%"
-                            paddingAngle={3}
-                            cornerRadius={4}
+                            paddingAngle={2}
+                            cornerRadius={3}
                             strokeWidth={0}
                           >
                             {tenderMix.map((t, idx) => (
@@ -933,11 +933,6 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
                   <div className="flex flex-col">
                     <h3 className="text-sm font-semibold leading-5 text-gray-900">
                       {c.label}
-                      {c.daily.length > 1 && (
-                        <span className="ml-1.5 inline-block text-[11px] font-medium text-red-600">
-                          ({c.daily[0].day} - {c.daily[c.daily.length - 1].day})
-                        </span>
-                      )}
                     </h3>
                     <p className="text-[11px] font-light leading-[16.5px] text-gray-500">
                       {formatMoney(c.gross)} ({c.share}%) · {c.tickets} {c.unit} · Avg {formatMoney(c.avg)}
@@ -1004,7 +999,7 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
                           fill="currentColor"
                           radius={[3.2256, 3.2256, 0, 0]}
                           maxBarSize={28}
-                          activeBar={{ fill: 'currentColor' }}
+                          activeBar={false}
                         />
                         <Line
                           yAxisId="tickets"
@@ -1014,8 +1009,8 @@ export default function RevenueScreen({ range }: { range: RangeId }) {
                           strokeWidth={2.5}
                           strokeLinecap="round"
                           strokeLinejoin="round"
-                          dot={{ r: 3.5, fill: '#ffffff', stroke: '#dc2626', strokeWidth: 2 }}
-                          activeDot={{ r: 5, fill: '#ffffff', stroke: '#dc2626', strokeWidth: 2 }}
+                          dot={{ r: 3.5, fill: '#ffffff', fillOpacity: 1, stroke: '#dc2626', strokeWidth: 2 }}
+                          activeDot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: '#dc2626', strokeWidth: 2 }}
                         />
                       </ComposedChart>
                     </ResponsiveContainer>

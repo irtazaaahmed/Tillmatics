@@ -1,15 +1,15 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useEffect, useMemo, useState } from 'react';
 import { getListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { registerExportProvider } from '@/lib/csv-export';
-import {
-  AlertTriangle,
+import { AlertTriangle,
   Bell,
   Check,
   ScrollText,
-  Search,
-} from 'lucide-react';
+  Search } from 'lucide-react';
 import { Badge } from '@/components/inventory/inventory-ui';
 import { FloatingSelect } from '@/components/cashier/floating-select';
 import { LiveEmptyState } from '@/components/operations/live-orders';
@@ -24,7 +24,6 @@ import {
   loadDisabledModules,
   resolveKind,
   saveDisabledModules,
-  type NotificationCategory,
   type NotificationModule,
 } from '@/lib/notifications';
 import { getCurrency,
@@ -73,16 +72,6 @@ function dayLabel(ts: number): string {
   return 'Earlier';
 }
 
-const FILTERS: { id: 'all' | 'unread' | NotificationCategory; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'unread', label: 'Unread' },
-  { id: 'reorder', label: 'Reorder' },
-  { id: 'paid', label: 'Paid' },
-  { id: 'partial', label: 'Partial' },
-  { id: 'unpaid', label: 'Unpaid' },
-  { id: 'refund', label: 'Refunds' },
-];
-
 /* ------------------------------- Component -------------------------------- */
 
 export default function NotificationsScreen({
@@ -95,10 +84,8 @@ export default function NotificationsScreen({
 }) {
   // Live, real-time feed straight from the cashier screen via the shared store.
   const [raw, setStoreNotifications] = usePosNotificationsState();
-  const [filter, setFilter] = useState<'all' | 'unread' | NotificationCategory>('all');
   const [moduleFilter, setModuleFilter] = useState<NotificationModule | 'all'>('all');
   const [query, setQuery] = useState('');
-  const [priority, setPriority] = useState('all');
   const [disabled, setDisabled] = useState<NotificationModule[]>([]);
 
   // Preferences are per device and per user store, so read them after mount.
@@ -166,16 +153,12 @@ export default function NotificationsScreen({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return feedable.filter((i) => {
-      if (filter === 'unread') {
-        if (i.read) return false;
-      } else if (filter !== 'all' && i.category !== filter) return false;
       if (moduleFilter !== 'all' && i.module !== moduleFilter) return false;
-      if (priority !== 'all' && i.priority !== priority) return false;
       if (!q) return true;
       return [i.title, i.fullBody, i.meta?.orderNoLabel, i.meta?.methodLabel, i.meta?.orderTypeLabel]
         .some((field) => field?.toLowerCase().includes(q));
     });
-  }, [feedable, filter, moduleFilter, query, priority]);
+  }, [feedable, moduleFilter, query]);
 
   const groups = useMemo(() => {
     const map = new Map<string, typeof filtered>();
@@ -271,8 +254,8 @@ export default function NotificationsScreen({
       </div><div className="flex min-h-0 flex-1 flex-col gap-3 xl:flex-row">
         {/* ---------------------------- Feed column ---------------------------- */}
         <div className="flex min-h-0 flex-1 flex-col gap-4">
-          {/* Filter card — the house toolbar: flexing search on the left, then the two
-              dropdowns, Module then Status, and Mark all as read on the right */}
+          {/* Filter card — the house toolbar: flexing search on the left, then the one
+              dropdown (Module), and Mark all as read on the right */}
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
             <div className="relative min-w-0 basis-56 flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
@@ -284,7 +267,8 @@ export default function NotificationsScreen({
                 className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 outline-none transition-colors focus:border-gray-400"
               />
             </div>
-            <span className="inline-flex w-full sm:w-40 shrink-0">
+            <SubtabFilters>
+<span className="inline-flex w-full sm:w-40 shrink-0">
               <FloatingSelect
                 value={moduleFilter}
                 placeholder="All Modules"
@@ -298,34 +282,7 @@ export default function NotificationsScreen({
                 onChange={(v) => setModuleFilter(v as NotificationModule | 'all')}
               />
             </span>
-            <span className="inline-flex w-full sm:w-40 shrink-0">
-              <FloatingSelect
-                value={filter}
-                placeholder="All activity"
-                ariaLabel="Filter by activity"
-                liveOrdersTrigger
-                hideCheck
-                options={FILTERS.map((f) => ({ value: f.id, label: f.label }))}
-                onChange={(v) => setFilter(v as 'all' | 'unread' | NotificationCategory)}
-              />
-            </span>
-            <span className="inline-flex w-full sm:w-40 shrink-0">
-              <FloatingSelect
-                value={priority}
-                ariaLabel="Filter by priority"
-                placeholder="All priorities"
-                liveOrdersTrigger
-                hideCheck
-                options={[
-                  { value: 'all', label: 'All priorities' },
-                  { value: 'critical', label: 'Critical' },
-                  { value: 'warning', label: 'Warning' },
-                  { value: 'info', label: 'Information' },
-                  { value: 'success', label: 'Success' },
-                ]}
-                onChange={setPriority}
-              />
-            </span>
+</SubtabFilters>
           </div>
 
           {/* The feed — one card per alert, grouped by day. */}
@@ -337,7 +294,7 @@ export default function NotificationsScreen({
                   title="No activity yet"
                   filteredTitle="No matching notifications"
                   body="Completed orders from the cashier will appear here in real time."
-                  filteredBody="Try a different search term, module or activity filter."
+                  filteredBody="Try a different search term or module filter."
                   glyph={<Bell className="h-7 w-7" />}
                 />
               ) : (
@@ -409,7 +366,7 @@ export default function NotificationsScreen({
                                   aria-label="Delete notification"
                                   className="flex h-8 w-8 items-center justify-center rounded-md text-gray-900 transition-colors hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-500"
                                 >
-                                  <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-4 w-4" />
+                                  <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                                 </button>
                               </div>
                           </li>

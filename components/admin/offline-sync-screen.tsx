@@ -3,14 +3,15 @@
 /** Local storage and backup audit. Cloud persistence has been disconnected. */
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
+import { AlertTriangle,
   Database,
+  Download,
   RefreshCw,
+  Save,
   ShieldAlert,
   ShieldCheck,
   TriangleAlert,
-} from 'lucide-react';
+  Upload } from 'lucide-react';
 import { EmptyPanel } from '@/components/inventory/inventory-ui';
 import {
   BTN_GHOST,
@@ -34,9 +35,20 @@ import {
   tabLocalPresent,
   type KeyAudit,
 } from '@/lib/storage-audit';
-import { ALL_KEYS } from '@/lib/backup-manifest';
-import { localStorageStore, QUOTA_ESTIMATE_BYTES } from '@/lib/backup-store';
-import { rpoStatus, scanHealth, type Finding, type HealthStatus } from '@/lib/backup-core';
+import { ALL_KEYS, DOMAINS } from '@/lib/backup-manifest';
+import { browserSnapshots, downloadDestination, localStorageStore, QUOTA_ESTIMATE_BYTES } from '@/lib/backup-store';
+import {
+  applyStaged,
+  backupFileName,
+  buildBackup,
+  createWebCrypto,
+  planRestore,
+  rpoStatus,
+  scanHealth,
+  validateBackup,
+  type Finding,
+  type HealthStatus,
+} from '@/lib/backup-core';
 import { cn } from '@/lib/utils';
 
 const RECORDS_KEY = ['pos', 'backup', 'records'].join('-');
@@ -161,6 +173,122 @@ export default function OfflineSyncScreen() {
     [entries],
   );
 
+  /* ------------------------- Backup & restore ------------------------- */
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupMsg, setBackupMsg] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
+  const [snapshots, setSnapshots] = useState<Array<{ ref: string; name: string; bytes: number; createdAt: string }>>([]);
+  const [pendingRestore, setPendingRestore] = useState<{ label: string; entries: Record<string, string> } | null>(null);
+
+  const loadSnapshots = async () => {
+    try {
+      setSnapshots(await browserSnapshots().list());
+    } catch {
+      setSnapshots([]);
+    }
+  };
+
+  useEffect(() => { void loadSnapshots(); }, []);
+
+  const appendBackupHistory = (name: string, bytes: number, keys: number) => {
+    try {
+      const raw = window.localStorage.getItem(RECORDS_KEY);
+      const rows = raw ? (JSON.parse(raw) as unknown[]) : [];
+      const now = Date.now();
+      rows.push({ createdAt: new Date(now).toISOString(), verifiedAt: now, name, bytes, keys });
+      window.localStorage.setItem(RECORDS_KEY, JSON.stringify(rows.slice(-50)));
+    } catch {
+      /* the recency panel re-measures from history; a refused write leaves it unchanged */
+    }
+  };
+
+  const buildFullBackup = async () => {
+    const countMap = new Map((entries ?? []).map((e) => [e.key, e.rows]));
+    const excluded = DOMAINS.flatMap((d) => d.keys.filter((k) => k.sensitive).map((k) => k.key));
+    const { file } = await buildBackup({
+      keys: ALL_KEYS,
+      store: localStorageStore(),
+      crypto: createWebCrypto(window.crypto.subtle),
+      type: 'full',
+      id: window.crypto.randomUUID?.() ?? `backup-${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      origin: window.location.origin,
+      excluded,
+      countOf: (key) => countMap.get(key) ?? 0,
+    });
+    return file;
+  };
+
+  const runBackup = async (kind: 'download' | 'snapshot') => {
+    setBackupBusy(true);
+    setBackupMsg(null);
+    try {
+      const file = await buildFullBackup();
+      const name = backupFileName({ type: 'full', createdAt: file.manifest.createdAt, encrypted: false });
+      const dest = kind === 'download' ? downloadDestination() : browserSnapshots();
+      const res = await dest.write(file, name);
+      appendBackupHistory(name, res.bytes, file.manifest.keyCount);
+      setBackupMsg({ tone: 'good', text: `Backup saved · ${name} · ${formatBytes(res.bytes)} · ${file.manifest.keyCount} keys` });
+      if (kind === 'snapshot') await loadSnapshots();
+      measure();
+    } catch (err) {
+      setBackupMsg({ tone: 'bad', text: err instanceof Error ? err.message : 'Backup failed.' });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const stageRestore = async (raw: unknown, label: string) => {
+    setBackupBusy(true);
+    setBackupMsg(null);
+    try {
+      const valid = await validateBackup(raw, createWebCrypto(window.crypto.subtle));
+      if (!valid.ok || !valid.file) {
+        setBackupMsg({ tone: 'bad', text: valid.problems[0] ?? 'That file is not a valid backup.' });
+        return;
+      }
+      if (valid.file.manifest.encrypted) {
+        setBackupMsg({ tone: 'bad', text: 'Encrypted backup — restore it from a build that asks for the passphrase.' });
+        return;
+      }
+      if (valid.file.manifest.type !== 'full') {
+        setBackupMsg({ tone: 'bad', text: 'Differential backup — restore a full backup file instead.' });
+        return;
+      }
+      setPendingRestore({ label, entries: valid.file.entries });
+    } catch (err) {
+      setBackupMsg({ tone: 'bad', text: err instanceof Error ? err.message : 'Restore could not be read.' });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const applyPendingRestore = () => {
+    if (!pendingRestore) return;
+    const result = applyStaged(planRestore(pendingRestore.entries, localStorageStore(), 'replace'), localStorageStore());
+    if (result.rolledBack) {
+      setBackupMsg({ tone: 'bad', text: `Restore failed and was rolled back: ${result.error ?? 'write error'}` });
+    } else {
+      appendBackupHistory(pendingRestore.label, 0, result.applied.length);
+      setBackupMsg({ tone: 'good', text: `Restored ${result.applied.length} keys from ${pendingRestore.label}.` });
+      setPendingRestore(null);
+      measure();
+    }
+  };
+
+  const restoreSnapshot = async (ref: string, name: string) => {
+    setBackupBusy(true);
+    try {
+      const file = await browserSnapshots().read(ref);
+      if (!file) {
+        setBackupMsg({ tone: 'bad', text: 'That snapshot could not be read.' });
+        return;
+      }
+      await stageRestore(file, name);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   const quotaPct = fp ? Math.min(100, Math.round((fp.bytes / QUOTA_ESTIMATE_BYTES) * 100)) : 0;
   const meterTone = quotaPct > 95 ? 'red' : quotaPct > 80 ? 'amber' : 'emerald';
 
@@ -170,7 +298,7 @@ export default function OfflineSyncScreen() {
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        Cloud database disconnected. ERP records are stored on this device. Use Backup to protect your data.
+        Cloud database disconnected. ERP records are stored on this device. Use Backup & restore below to protect your data.
       </div>
       <Toolbar>
         <button type="button" onClick={measure} className={BTN_GHOST}>
@@ -253,6 +381,82 @@ export default function OfflineSyncScreen() {
         </div>
 
         <Scroll className="flex min-h-0 flex-col gap-3 xl:overflow-y-auto">
+          <Panel title="Backup & restore" subtitle="Full backup of every registered store. Credential keys (staff PINs, sessions, API keys) are excluded and named in the file manifest.">
+            <div className="flex flex-col gap-3 p-4 text-[11.5px] leading-relaxed">
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={backupBusy} onClick={() => void runBackup('download')} className={BTN_GHOST}>
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" /> Download full backup
+                </button>
+                <button type="button" disabled={backupBusy} onClick={() => void runBackup('snapshot')} className={BTN_GHOST}>
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" /> Save browser snapshot
+                </button>
+                <label className={cn(BTN_GHOST, backupBusy && 'pointer-events-none opacity-50')}>
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" /> Restore from file…
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    disabled={backupBusy}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      void f.text().then((text) => {
+                        try {
+                          return stageRestore(JSON.parse(text), f.name);
+                        } catch {
+                          setBackupMsg({ tone: 'bad', text: 'That file is not readable JSON.' });
+                        }
+                      });
+                    }}
+                  />
+                </label>
+              </div>
+              {backupMsg && (
+                <p role="status" className={backupMsg.tone === 'good' ? 'text-emerald-700' : 'text-red-600'}>{backupMsg.text}</p>
+              )}
+              {pendingRestore && (
+                <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                  <p className="text-amber-900">
+                    Restore <strong>{pendingRestore.label}</strong> over this device? {Object.keys(pendingRestore.entries).length} keys will be replaced.
+                  </p>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={applyPendingRestore} className={BTN_GHOST}>Apply restore</button>
+                    <button type="button" onClick={() => setPendingRestore(null)} className={BTN_GHOST}>Cancel</button>
+                  </div>
+                </div>
+              )}
+              {snapshots.length > 0 && (
+                <ul className="flex flex-col gap-1.5">
+                  {snapshots.map((s) => (
+                    <li key={s.ref} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/60 px-3 py-2">
+                      <span className="min-w-0">
+                        <span className="block truncate font-mono text-[11px] text-foreground" title={s.name}>{s.name}</span>
+                        <span className="text-[10.5px] tabular-nums text-muted-foreground">{s.createdAt ? fmtTs(Date.parse(s.createdAt)) : ''} · {formatBytes(s.bytes)}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1">
+                        <button type="button" disabled={backupBusy} onClick={() => void restoreSnapshot(s.ref, s.name)} className={BTN_GHOST} title="Stage this snapshot for restore">Restore</button>
+                        <button
+                          type="button"
+                          disabled={backupBusy}
+                          title="Delete snapshot"
+                          aria-label={`Delete snapshot ${s.name}`}
+                          onClick={() => void browserSnapshots().remove(s.ref).then(() => void loadSnapshots())}
+                          className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-600"
+                        >
+                          <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="text-muted-foreground">
+                Restoring replaces the keys in the file and leaves everything else untouched. A failed write rolls every key back.
+              </p>
+            </div>
+          </Panel>
+
           <Panel title="Capacity headroom" subtitle="Bytes measured against the ~5 MB per-origin figure the Backup screen warns with.">
             {fp && (
               <div className="flex flex-col gap-3 p-4">

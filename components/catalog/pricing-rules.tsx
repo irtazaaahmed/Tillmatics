@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useMemo, useState, useTransition, type ReactNode } from 'react';
 import { FloatingSelect } from '@/components/cashier/floating-select';
 import { Percent, Tag, Package, Gift, RefreshCw, Edit3, Plus, Search } from 'lucide-react';
@@ -155,7 +157,9 @@ function ProductPrices({ products, pricingFilter }: { products: ReturnType<typeo
               className="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
             />
           </div>
-          {pricingFilter}
+          <SubtabFilters>
+{pricingFilter}
+</SubtabFilters>
           <span className="text-xs font-semibold text-gray-500">
             {visible.length} of {products.length} products
           </span>
@@ -321,7 +325,9 @@ function VariantPrices({ products, pricingFilter }: { products: ReturnType<typeo
               className="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
             />
           </div>
-          {pricingFilter}
+          <SubtabFilters>
+{pricingFilter}
+</SubtabFilters>
           <span className="text-xs font-semibold text-gray-500">
             {rows.length} variant prices
           </span>
@@ -435,7 +441,9 @@ function DealPrices({ deals, pricingFilter }: { deals: ReturnType<typeof usePosD
               className="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors focus:border-gray-400"
             />
           </div>
-          {pricingFilter}
+          <SubtabFilters>
+{pricingFilter}
+</SubtabFilters>
           <span className="text-xs font-semibold text-gray-500">
             {visible.length} of {deals.length} deals
           </span>

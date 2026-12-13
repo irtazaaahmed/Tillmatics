@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // CRM ▸ Gift Cards — Issued Gift Cards backed by the CRM Credit Ledger.
 
 import { useEffect, useMemo, useState } from 'react';
@@ -216,7 +218,8 @@ export default function GiftCardsScreen() {
           />
         </div>
 
-        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+        <SubtabFilters>
+<Popover open={statusOpen} onOpenChange={setStatusOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -258,6 +261,7 @@ export default function GiftCardsScreen() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {/* Row 3: ERP Table with Pinned Bottom Total */}

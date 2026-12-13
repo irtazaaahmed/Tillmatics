@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Inventory ▸ Batches — rebuilt cleanly from scratch.
 //
 // Shows every open stock lot in FIFO consumption order with expiry horizon,
@@ -277,7 +279,8 @@ export default function Batches() {
         </div>
 
         {/* Item filter */}
-        <Popover open={itemOpen} onOpenChange={setItemOpen}>
+        <SubtabFilters>
+<Popover open={itemOpen} onOpenChange={setItemOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -325,9 +328,7 @@ export default function Batches() {
             ))}
           </PopoverContent>
         </Popover>
-
-        {/* Shelf-life filter */}
-        <Popover open={bucketOpen} onOpenChange={setBucketOpen}>
+<Popover open={bucketOpen} onOpenChange={setBucketOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -373,9 +374,7 @@ export default function Batches() {
             ))}
           </PopoverContent>
         </Popover>
-
-        {/* Location filter */}
-        <Popover open={locationOpen} onOpenChange={setLocationOpen}>
+<Popover open={locationOpen} onOpenChange={setLocationOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -421,6 +420,13 @@ export default function Batches() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        {/* Shelf-life filter */}
+        
+
+        {/* Location filter */}
+        
       </div>
 
       {/* Lots Table */}

@@ -1,8 +1,7 @@
 'use client';
 
-import { useState, useEffect, useMemo, useTransition, useSyncExternalStore } from 'react';
+import { useState, useEffect, useMemo, useTransition } from 'react';
 import dynamic from 'next/dynamic';
-import { useLeave, usePayrollActions } from '@/lib/staff-store';
 import { DashboardSkeleton, TableSkeleton, FleetSkeleton, InventorySkeleton } from '@/components/shared/LoadingStates';
 import { ErpTableTagWidthSync } from '@/components/erp-table-tag-width-sync';
 import {
@@ -47,10 +46,6 @@ import {
   PauseCircle,
   HandCoins,
   Gauge,
-  ChevronDown,
-  Download,
-  Lock,
-  Unlock,
   ClipboardList,
   ArrowLeftRight,
   PackageCheck,
@@ -74,67 +69,20 @@ import {
 } from 'lucide-react';
 import AdminSidebar, { type AdminNavItem } from '@/components/admin/admin-sidebar';
 import { REPORT_NAVIGATION } from '@/lib/report-navigation';
-import { SettingsGearIcon } from '@/components/admin/settings-gear-icon';
 import { unreadByTab } from '@/lib/notifications';
 import { syncOutstandingAlerts } from '@/lib/notification-sync';
 import { usePosHeldOrders, usePosNotifications, usePosOrders, usePosRefunds } from '@/lib/pos-store';
 import type { RecipeSeed } from '@/components/catalog/recipes';
 import { useAdminSidebarPreference } from '@/hooks/useAdminSidebarPreference';
-import ThemeToggle from '@/components/admin/theme-toggle';
 import { RANGES, type RangeId } from '@/lib/dashboard-filters';
-import { hasExport, runExport, subscribeToExports } from '@/lib/csv-export';
 import { FloatingSelect } from '@/components/cashier/floating-select';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
-function SplitHeaderAddButton({
-  label,
-  onPrimary,
-  extras,
-}: {
-  label: string;
-  onPrimary: () => void;
-  extras: { label: string; active?: boolean; onClick: () => void }[];
-}) {
-  const [open, setOpen] = useState(false);
+function SplitHeaderAddButton({ label, onPrimary }: { label: string; onPrimary: () => void }) {
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <div className="inline-flex shrink-0 items-stretch overflow-hidden rounded-lg bg-white text-black shadow-sm">
-        <button
-          type="button"
-          onClick={onPrimary}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-semibold transition-colors hover:bg-gray-100"
-        >
-          <Plus className="h-4 w-4" />
-          {label}
-        </button>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            aria-label={`More ${label} actions`}
-            className="inline-flex items-center justify-center border-l border-gray-200 px-2 py-2 transition-colors hover:bg-gray-100"
-          >
-            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
-          </button>
-        </PopoverTrigger>
-      </div>
-      <PopoverContent align="end" sideOffset={6} className="w-48 rounded-lg border border-gray-200 bg-white p-1 shadow-xl">
-        {extras.map((item) => (
-          <button
-            key={item.label}
-            type="button"
-            onClick={() => {
-              setOpen(false);
-              item.onClick();
-            }}
-            className={`flex w-full items-center rounded-md px-3 py-2 text-left text-xs transition-colors ${
-              item.active ? 'bg-gray-100 font-semibold text-black' : 'font-medium text-gray-800 hover:bg-gray-100'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </PopoverContent>
-    </Popover>
+    <button type="button" onClick={onPrimary} className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100">
+      <Plus className="h-4 w-4" />
+      {label}
+    </button>
   );
 }
 
@@ -235,7 +183,6 @@ const LiveDeliveryMapScreen = dynamic(() => import('@/components/fleet/live-deli
 const ZoneMapScreen = dynamic(() => import('@/components/fleet/zone-map-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const ActionsScreen = dynamic(() => import('@/components/admin/actions-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const ReprintLogScreen = dynamic(() => import('@/components/admin/reprint-log-screen'), { ssr: false, loading: () => <TableSkeleton /> });
-const ReportsScreen = dynamic(() => import('@/components/reports/reports-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -506,63 +453,6 @@ const RANGE_TABS = [
   'catering',
 ];
 
-/**
- * Tabs whose body is a row set the owner hands to somebody else — an accountant,
- * a supplier, a staff review — so they get the banner's Export. The file is built
- * by the screen itself (see lib/csv-export.ts), which means it always contains the
- * rows the Period filter left on screen, not the whole store.
- * Deliberately absent: Kitchen Display and Held-order boards are operational views,
- * not records to hand on; Settings/Integrations have no row set; the banner button only appears for a screen that registers one.
- */
-const EXPORT_TABS = [
-  'order-history',
-  'held-orders',
-  'purchase-orders',
-  'credit-ledger',
-  'customers',
-  'reservations',
-  'audit-log',
-  'stock-levels',
-  'stock-count',
-  'stock-transfer',
-  'production',
-  'suppliers',
-  'wastage',
-  'products',
-  'live-orders',
-  'notifications',
-  'tables',
-  'waiter-console',
-  'rider-console',
-  'categories',
-  'combos',
-  'menu-engineering',
-  'stock-movements',
-  'segments',
-  'delivery',
-  'team',
-  'attendance',
-  'payroll',
-  'batches-expiry',
-  'par-levels',
-  'fin-expenses',
-  'fin-revenue',
-  'fin-invoices',
-  'payables',
-  'receivables',
-  'fin-categories',
-  'fin-tax-summary',
-  'register-cashup',
-  'petty-cash',
-  'bank-settlement',
-  'loyalty',
-  'gift-cards',
-  'coupons',
-  'feedback',
-  'waitlist',
-  'floor-plan',
-  'catering',
-];
 
 const TAB_CAPTIONS: Record<string, string> = {
   team: 'Everyone on payroll — role, shift assignment and pay basis.',
@@ -632,7 +522,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   const [attendanceView, setAttendanceView] = useState<'roll' | 'leave'>('roll');
   const [attendanceMenuOpen, setAttendanceMenuOpen] = useState(false);
   const [ledgerAccountCode, setLedgerAccountCode] = useState<string>('');
-  const pendingLeave = useLeave().filter((l) => l.status === 'pending').length;
   const [isNavigating, startTransition] = useTransition();
 
   useEffect(() => {
@@ -660,20 +549,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
   );
 
   const activeItem = findNavItem(activeTab);
-  const activeParent = NAV_ITEMS.find((item) => item.children && findNavItem(activeTab, item.children));
   const showsRangeFilter = RANGE_TABS.includes(activeTab);
-  // A screen publishes its rows when it mounts, so the button appears with the
-  // table it writes. Unconditional hook; the list test is applied to the result.
-  const hasExportProvider = useSyncExternalStore(
-    subscribeToExports,
-    () => hasExport(activeTab),
-    () => false,
-  );
-  const showsExport = EXPORT_TABS.includes(activeTab) && hasExportProvider;
-  // Payroll publishes the close action its current month offers, so the banner
-  // shows Finalize while it is open and Re-open once it is locked.
-  const payrollActions = usePayrollActions();
-
   const handleNavigate = (id: string) => {
     startTransition(() => {
       setActiveTab(id);
@@ -791,14 +667,13 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             </div>
             <div className="flex flex-col">
                 <h1 className="text-lg font-bold leading-tight text-white text-balance">
-                  {activeParent ? `${activeParent.label} › ${activeItem?.label ?? 'Dashboard'}` : (activeItem?.label ?? 'Dashboard')}
+                  {activeItem?.label ?? 'Dashboard'}
                 </h1>
               <p className="text-xs text-white/60">{TAB_CAPTIONS[activeTab] ?? ''}</p>
             </div>
           </div>
 
           <div className="ml-auto flex items-center gap-2">
-            <ThemeToggle />
             <label className="inline-flex items-center gap-2 text-xs font-semibold text-white/70">
               <span className="relative inline-flex">
                 <FloatingSelect
@@ -812,47 +687,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                 />
               </span>
             </label>
-            {payrollActions?.finalize && (
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('pos:payroll-finalize'))}
-                aria-label="Finalize this month's payroll"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
-              >
-                <Lock className="h-4 w-4" />
-                Finalize
-              </button>
-            )}
-            {payrollActions?.reopen && (
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('pos:payroll-reopen'))}
-                aria-label="Re-open this month's payroll"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
-              >
-                <Unlock className="h-4 w-4" />
-                Re-open
-              </button>
-            )}
-            {activeTab === 'kds-settings' && (
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('pos:kds-settings'))}
-                aria-label="Settings"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:bg-gray-100"
-              >
-                <SettingsGearIcon className="h-4 w-4" />
-              </button>
-            )}
-            {activeTab === 'waiter-console' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('tables')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:border-gray-400 hover:bg-gray-100"
-              >
-                Floor Plan
-              </button>
-            )}
             {activeTab === 'categories' && (
               <button
                 type="button"
@@ -940,14 +774,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                   setAttendanceView('leave');
                   setTimeout(() => window.dispatchEvent(new CustomEvent('pos:new-leave-request')), 0);
                 }}
-                extras={[
-                  { label: 'Muster Roll', active: attendanceView === 'roll', onClick: () => setAttendanceView('roll') },
-                  {
-                    label: `Leave Queue${pendingLeave ? ` (${pendingLeave})` : ''}`,
-                    active: attendanceView === 'leave',
-                    onClick: () => setAttendanceView('leave'),
-                  },
-                ]}
               />
             )}
             {activeTab === 'team' && (
@@ -1025,12 +851,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
               <SplitHeaderAddButton
                 label="Log Feedback"
                 onPrimary={() => window.dispatchEvent(new CustomEvent('pos:crm-log-feedback'))}
-                extras={[
-                  {
-                    label: 'Log Complaint',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:crm-log-complaint')),
-                  },
-                ]}
               />
             )}
             {activeTab === 'campaigns' && (
@@ -1057,12 +877,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
               <SplitHeaderAddButton
                 label="Add Item"
                 onPrimary={() => window.dispatchEvent(new CustomEvent('pos:stock-add-item'))}
-                extras={[
-                  {
-                    label: 'Bulk Import',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:stock-bulk-import')),
-                  },
-                ]}
               />
             )}
             {activeTab === 'purchase-orders' && (
@@ -1079,36 +893,18 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
               <SplitHeaderAddButton
                 label="Direct Receive"
                 onPrimary={() => window.dispatchEvent(new CustomEvent('pos:receiving-direct'))}
-                extras={[
-                  {
-                    label: 'Delivery Attempts',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:receiving-attempts')),
-                  },
-                ]}
               />
             )}
             {activeTab === 'stock-count' && (
               <SplitHeaderAddButton
                 label="New Count"
                 onPrimary={() => window.dispatchEvent(new CustomEvent('pos:new-count'))}
-                extras={[
-                  {
-                    label: 'Thresholds',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:count-thresholds')),
-                  },
-                ]}
               />
             )}
             {activeTab === 'stock-transfer' && (
               <SplitHeaderAddButton
                 label="New Transfer"
                 onPrimary={() => window.dispatchEvent(new CustomEvent('pos:new-transfer'))}
-                extras={[
-                  {
-                    label: 'Locations',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:transfer-locations')),
-                  },
-                ]}
               />
             )}
             {activeTab === 'production' && (
@@ -1121,34 +917,10 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
                 New Batch
               </button>
             )}
-            {activeTab === 'batches-expiry' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('wastage')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:border-gray-400 hover:bg-gray-100"
-              >
-                Wastage
-              </button>
-            )}
-            {activeTab === 'par-levels' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('smart-buying')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-semibold text-black shadow-sm transition-colors hover:border-gray-400 hover:bg-gray-100"
-              >
-                Smart Buying
-              </button>
-            )}
             {activeTab === 'suppliers' && (
               <SplitHeaderAddButton
                 label="New Supplier"
                 onPrimary={() => window.dispatchEvent(new CustomEvent('pos:new-supplier'))}
-                extras={[
-                  {
-                    label: 'Reliability',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:supplier-reliability')),
-                  },
-                ]}
               />
             )}
             {activeTab === 'fin-expenses' && (
@@ -1175,16 +947,6 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
               <SplitHeaderAddButton
                 label="Open Shift"
                 onPrimary={() => window.dispatchEvent(new CustomEvent('pos:cashup-open'))}
-                extras={[
-                  {
-                    label: 'Cash Movement',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:cashup-movement')),
-                  },
-                  {
-                    label: 'Close Shift',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:cashup-close')),
-                  },
-                ]}
               />
             )}
             {activeTab === 'petty-cash' && (
@@ -1211,24 +973,12 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
               <SplitHeaderAddButton
                 label="Add Account"
                 onPrimary={() => window.dispatchEvent(new CustomEvent('pos:acc-new-account'))}
-                extras={[
-                  {
-                    label: 'Accounting Periods',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:acc-periods')),
-                  },
-                ]}
               />
             )}
             {activeTab === 'journal' && (
               <SplitHeaderAddButton
                 label="New Entry"
                 onPrimary={() => window.dispatchEvent(new CustomEvent('pos:acc-new-entry'))}
-                extras={[
-                  {
-                    label: 'Review Proposals',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:acc-proposals')),
-                  },
-                ]}
               />
             )}
             {activeTab === 'fixed-assets' && (
@@ -1255,19 +1005,13 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
               <SplitHeaderAddButton
                 label="Log Wastage"
                 onPrimary={() => window.dispatchEvent(new CustomEvent('pos:log-wastage'))}
-                extras={[
-                  {
-                    label: 'Variance',
-                    onClick: () => window.dispatchEvent(new CustomEvent('pos:wastage-variance')),
-                  },
-                ]}
               />
             )}
           </div>
         </header>
 
         {/* Content */}
-        <main className={`scrollbar-hide min-h-0 flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${activeTab !== 'overview' ? 'admin-subtabs-sm ' : ''}${['stock-levels', 'smart-buying', 'purchase-orders', 'receiving', 'stock-count', 'stock-transfer', 'production', 'batches-expiry', 'par-levels', 'suppliers', 'payments', 'taxes', 'reconciliation', 'wastage', 'fin-expenses', 'fin-revenue', 'fin-invoices', 'fin-categories', 'fin-tax-summary', 'payables', 'receivables', 'register-cashup', 'petty-cash', 'bank-settlement', 'chart-of-accounts', 'journal', 'general-ledger', 'trial-balance', 'pnl', 'balance-sheet', 'fixed-assets', 'cost-centres', 'segments', 'customers', 'credit-ledger', 'loyalty', 'gift-cards', 'coupons', 'feedback', 'campaigns', 'offers', 'channels', 'commissions', 'whatsapp-orders', 'attendance', 'payroll', 'tables', 'reservations', 'delivery', 'waitlist', 'floor-plan', 'catering', 'waiter-console', 'rider-console', 'menu-engineering', 'stock-movements'].includes(activeTab) ? 'inv-tables ' : ''}${activeTab === 'kds-settings' ? 'overflow-hidden p-0' : ['products', 'combos', 'smart-buying', 'purchase-orders', 'receiving', 'stock-count', 'stock-transfer', 'production', 'batches-expiry', 'par-levels', 'suppliers', 'wastage', 'fin-expenses', 'fin-revenue', 'fin-invoices', 'fin-categories', 'fin-tax-summary', 'taxes', 'payables', 'receivables', 'register-cashup', 'petty-cash', 'bank-settlement', 'chart-of-accounts', 'journal', 'general-ledger', 'trial-balance', 'pnl', 'balance-sheet', 'fixed-assets', 'cost-centres', 'segments', 'customers', 'credit-ledger', 'loyalty', 'gift-cards', 'coupons', 'feedback', 'campaigns', 'offers', 'channels', 'commissions', 'whatsapp-orders', 'tables', 'reservations', 'delivery', 'waitlist', 'floor-plan', 'catering', 'waiter-console', 'rider-console'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-4 pb-4' : ['menu-engineering', 'stock-levels'].includes(activeTab) ? 'overflow-y-auto pl-0 pr-4 pt-4 pb-4' : activeTab === 'analytics' ? 'overflow-hidden pl-0 pr-4 pt-4 pb-4' : activeTab === 'overview' ? 'overflow-y-auto pl-0 pr-4 pt-4 pb-4' : 'overflow-y-auto pl-0 pr-4 pt-4 pb-6'}`}>
+        <main className={`scrollbar-hide min-h-0 flex-1 transition-opacity duration-150 ${isNavigating ? 'opacity-60' : 'opacity-100'} ${activeTab !== 'overview' ? 'admin-subtabs-sm ' : ''}${['stock-levels', 'smart-buying', 'purchase-orders', 'receiving', 'stock-count', 'stock-transfer', 'production', 'batches-expiry', 'par-levels', 'suppliers', 'payments', 'taxes', 'reconciliation', 'wastage', 'fin-expenses', 'fin-revenue', 'fin-invoices', 'fin-categories', 'fin-tax-summary', 'payables', 'receivables', 'register-cashup', 'petty-cash', 'bank-settlement', 'chart-of-accounts', 'journal', 'general-ledger', 'trial-balance', 'pnl', 'balance-sheet', 'fixed-assets', 'cost-centres', 'segments', 'customers', 'credit-ledger', 'loyalty', 'gift-cards', 'coupons', 'feedback', 'campaigns', 'offers', 'channels', 'commissions', 'whatsapp-orders', 'attendance', 'payroll', 'tables', 'reservations', 'delivery', 'waitlist', 'floor-plan', 'catering', 'waiter-console', 'rider-console', 'menu-engineering', 'stock-movements'].includes(activeTab) ? 'inv-tables ' : ''}${/^(rpt|rptg|rptgrp)-/.test(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-4 pb-4' : activeTab === 'kds-settings' ? 'overflow-hidden p-0' : ['products', 'combos', 'smart-buying', 'purchase-orders', 'receiving', 'stock-count', 'stock-transfer', 'production', 'batches-expiry', 'par-levels', 'suppliers', 'wastage', 'fin-expenses', 'fin-revenue', 'fin-invoices', 'fin-categories', 'fin-tax-summary', 'taxes', 'payables', 'receivables', 'register-cashup', 'petty-cash', 'bank-settlement', 'chart-of-accounts', 'journal', 'general-ledger', 'trial-balance', 'pnl', 'balance-sheet', 'fixed-assets', 'cost-centres', 'segments', 'customers', 'credit-ledger', 'loyalty', 'gift-cards', 'coupons', 'feedback', 'campaigns', 'offers', 'channels', 'commissions', 'whatsapp-orders', 'tables', 'reservations', 'delivery', 'waitlist', 'floor-plan', 'catering', 'waiter-console', 'rider-console'].includes(activeTab) ? 'overflow-hidden pl-0 pr-4 pt-4 pb-4' : ['menu-engineering', 'stock-levels'].includes(activeTab) ? 'overflow-y-auto pl-0 pr-4 pt-4 pb-4' : activeTab === 'analytics' ? 'overflow-hidden pl-0 pr-4 pt-4 pb-4' : activeTab === 'overview' ? 'overflow-y-auto pl-0 pr-4 pt-4 pb-4' : 'overflow-y-auto pl-0 pr-4 pt-4 pb-6'}`}>
           {activeTab === 'overview' ? (
             <OverviewDashboard range={range} />
           ) : activeTab === 'live-orders' ? (
@@ -1465,9 +1209,7 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <WaiterConsole />
           ) : activeTab === 'rider-console' ? (
             <RiderConsole />
-          ) : /^(rpt|rptg|rptgrp)-/.test(activeTab) ? (
-            <ReportsScreen reportId={activeTab} />
-          ) : activeItem ? (
+          ) : /^(rpt|rptg|rptgrp)-/.test(activeTab) ? null : activeItem ? (
             <TabSlot label={activeItem.label} />
           ) : null}
         </main>

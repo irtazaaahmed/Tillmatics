@@ -32,7 +32,6 @@ import {
   useCreditTransactions,
   useCustomers,
   type Customer,
-  type SegmentType,
 } from '@/lib/crm-store';
 import { formatMoney, getCurrency } from '@/lib/pos-store';
 import { actorName } from '@/lib/session-store';
@@ -84,17 +83,6 @@ function tierOf(spend: number, rules: LoyaltyRules): LoyaltyTier {
   return 'Bronze';
 }
 
-const SEGMENTS: SegmentType[] = [
-  'VIP',
-  'Regular',
-  'New',
-  'At Risk',
-  'Lost',
-  'Corporate',
-  'Family',
-  'Custom',
-];
-
 const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: 'points', label: 'Points' },
   { key: 'spend', label: 'Lifetime Spend' },
@@ -127,7 +115,6 @@ export default function LoyaltyScreen() {
   const [rulesDraft, setRulesDraft] = useState<LoyaltyRules>(rules);
 
   const [query, setQuery] = useState('');
-  const [segment, setSegment] = useState<'all' | SegmentType>('all');
   const [tierFilter, setTierFilter] = useState<'all' | LoyaltyTier>('all');
   const [sort, setSort] = useState<SortKey>('points');
   const [dir, setDir] = useState<'asc' | 'desc'>('desc');
@@ -177,7 +164,6 @@ export default function LoyaltyScreen() {
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const filtered = customers.filter((c) => {
-      if (segment !== 'all' && c.segment !== segment) return false;
       if (tierFilter !== 'all' && tierOf(c.totalSpent || 0, rules) !== tierFilter) return false;
       if (!q) return true;
       return c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q);
@@ -189,7 +175,7 @@ export default function LoyaltyScreen() {
       const bv = sort === 'points' ? b.loyaltyPoints : sort === 'spend' ? b.totalSpent : b.totalOrders;
       return (av - bv) * factor;
     });
-  }, [customers, query, segment, tierFilter, rules, sort, dir]);
+  }, [customers, query, tierFilter, rules, sort, dir]);
 
   useEffect(() => {
     return registerExportProvider('loyalty', () => ({
@@ -315,7 +301,6 @@ export default function LoyaltyScreen() {
 
         {(() => {
           const activeCount =
-            (segment !== 'all' ? 1 : 0) +
             (tierFilter !== 'all' ? 1 : 0) +
             (sort !== 'points' || dir !== 'desc' ? 1 : 0);
           return (
@@ -349,7 +334,6 @@ export default function LoyaltyScreen() {
                     <button
                       type="button"
                       onClick={() => {
-                        setSegment('all');
                         setTierFilter('all');
                         setSort('points');
                         setDir('desc');
@@ -374,21 +358,6 @@ export default function LoyaltyScreen() {
                         <option value="Gold">Gold</option>
                         <option value="Silver">Silver</option>
                         <option value="Bronze">Bronze</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-medium text-gray-500">Segment</label>
-                      <select
-                        value={segment}
-                        onChange={(e) => setSegment(e.target.value as 'all' | SegmentType)}
-                        className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                      >
-                        <option value="all">All Segments</option>
-                        {SEGMENTS.map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
                       </select>
                     </div>
                   </div>

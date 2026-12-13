@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChefHat, Boxes, Percent, DollarSign, Search, ChevronDown, Plus, Check, Save } from 'lucide-react';
 import { Panel, StatCard } from '@/components/reports/report-ui';
@@ -341,7 +343,8 @@ export default function Recipes({
                 className="w-full rounded-lg border border-gray-200 bg-gray-50 py-2.5 pl-10 pr-3 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-gray-400 focus:bg-white"
               />
             </div>
-            <div className="relative">
+            <SubtabFilters>
+<div className="relative">
               <button
                 type="button"
                 onClick={() => setCategoryOpen((o) => !o)}
@@ -373,9 +376,10 @@ export default function Recipes({
                 </>
               )}
             </div>
+</SubtabFilters>
           </div>
 
-          <div className={`scrollbar-hide mt-4 space-y-2 overflow-y-auto pr-1${fillHeight ? ' min-h-0 flex-1' : ' h-[520px]'}`}>
+          <div className={`scrollbar-hide mt-4 space-y-2 overflow-y-auto pr-1${fillHeight ? ' min-h-0 flex-1' : ' h-[520px] max-h-[70vh]'}`}>
             {visible.map((item) => {
               const { recipeUnit } = measureFor(item, batches);
               const nextLotCost = fifoNextUnitCost(batches, item.id, item.unitCost);
@@ -449,7 +453,7 @@ export default function Recipes({
             </div>
           }
         >
-          <div className={`flex flex-col gap-2${fillHeight ? ' min-h-0 flex-1' : ' h-[584px]'}`}>
+          <div className={`flex flex-col gap-2${fillHeight ? ' min-h-0 flex-1' : ' h-[584px] max-h-[70vh]'}`}>
               {seedVariants.length > 0 && (
                 <div className="shrink-0 rounded-lg border border-gray-200 bg-gray-50 p-2">
                   <p className="mb-1.5 text-center text-[9px] font-semibold uppercase tracking-wide text-gray-500">
@@ -546,11 +550,7 @@ export default function Recipes({
                       className="shrink-0 rounded-md p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600"
                       aria-label={`Remove ${l.item.name}`}
                     >
-                      <img
-                        src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
-                        alt=""
-                        className="h-4 w-4"
-                      />
+                      <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                     </button>
                   </div>
                   ))

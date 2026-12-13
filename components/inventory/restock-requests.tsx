@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Restock Requests tab.
 //
 // The FRONT of the procurement chain: demand signals raised before any Purchase
@@ -154,7 +156,8 @@ export default function RestockRequests() {
             aria-label="Search restock requests"
           />
         </div>
-        <Select
+        <SubtabFilters>
+<Select
           value={status}
           onChange={(e) => setStatus(e.target.value as RestockStatus | 'All')}
           aria-label="Filter by status"
@@ -166,6 +169,7 @@ export default function RestockRequests() {
             </option>
           ))}
         </Select>
+</SubtabFilters>
         <TabLink onClick={() => goToInventoryTab('procurement')}>
           Procurement
           <ArrowRight className="h-3.5 w-3.5" />

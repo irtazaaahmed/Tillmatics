@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Accounting ▸ General Ledger — Per-Account Running Balance Ledger.
 
 import { useEffect, useMemo, useState } from 'react';
@@ -139,7 +141,8 @@ export default function GeneralLedgerScreen({
         </div>
 
         {/* Account Selector Dropdown */}
-        <Popover open={accountOpen} onOpenChange={setAccountOpen}>
+        <SubtabFilters>
+<Popover open={accountOpen} onOpenChange={setAccountOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -176,6 +179,7 @@ export default function GeneralLedgerScreen({
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {/* Row 3: Clean ERP Table with Pinned Bottom Total */}

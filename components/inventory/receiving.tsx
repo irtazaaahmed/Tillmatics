@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
@@ -14,7 +16,6 @@ import {
   FileText,
   Boxes,
   RotateCcw,
-  Pencil,
   Undo2,
   Scissors,
   X,
@@ -292,7 +293,8 @@ export default function Receiving() {
           />
         </div>
 
-        <Popover open={tabOpen} onOpenChange={setTabOpen}>
+        <SubtabFilters>
+<Popover open={tabOpen} onOpenChange={setTabOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -335,6 +337,7 @@ export default function Receiving() {
             </button>
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {tab === 'receive' ? (() => {
@@ -977,7 +980,7 @@ function CorrectReceiptModal({ receipt, onClose }: { receipt: ReceivingLog; onCl
       onClose={onClose}
       title="Correct Receipt"
       subtitle={receipt.receiptNumber}
-      icon={<Pencil className="h-5 w-5" />}
+      icon={<img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />}
       panelClassName="w-[620px]"
       bodyClassName="overflow-y-auto"
       footer={
@@ -1698,7 +1701,7 @@ function ReceiptDrawer({
         title={<div className="flex items-center gap-2"><span className="font-mono text-[13px]">{receipt.receiptNumber}</span><Badge className={CONDITION_BADGE[receipt.condition]}>{receipt.condition}</Badge>{receipt.corrected && <Badge className="bg-blue-100 text-blue-700">Corrected</Badge>}{isFullyReturned && <Badge className="bg-amber-100 text-amber-700">Returned</Badge>}</div>}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setCorrect(true)}><Pencil className="h-3.5 w-3.5" />Correct</Button>
+            <Button variant="secondary" onClick={() => setCorrect(true)}><img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />Correct</Button>
             <Button
               variant="secondary"
               disabled={isFullyReturned}

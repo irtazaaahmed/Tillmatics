@@ -135,10 +135,39 @@ export interface CatalogProduct {
    * ingredient list. Defaults to false — a normal made-to-order product.
    */
   purchasable: boolean;
+  /** Till availability window "HH:MM"–"HH:MM" (may cross midnight). Absent = always available. */
+  availableFrom?: string;
+  availableTo?: string;
+  /** Happy-hour window + override price. Happy price with no window applies all day. */
+  happyFrom?: string;
+  happyTo?: string;
+  happyPrice?: number;
 }
 
 // An empty till by design: nothing is sold until the owner enters their menu.
 const DEFAULT_CATALOG_PRODUCTS: CatalogProduct[] = [];
+
+/**
+ * Dummy menu seeded once per device (marker-guarded in hydrateProducts, the
+ * same one-time pattern pos-store uses for shift windows): appended by id
+ * only when absent, so admin edits to these records always win and deleting
+ * one in Catalog → Products sticks. Fresh installs start sellable.
+ */
+const DUMMY_PRODUCTS_SEED_KEY = 'pos:catalog-dummy-seeded-v1';
+const DUMMY_CATALOG_PRODUCTS: CatalogProduct[] = [
+  { id: 'P-D01', name: 'Chicken Tikka', category: 'Starters', price: 450, cost: 180, stock: 'In Stock', status: 'Active', description: 'Char-grilled chicken cubes with mint raita', variants: [], image: '/products/malai-boti.png', purchasable: false },
+  { id: 'P-D02', name: 'Seekh Kebab (4 pcs)', category: 'Starters', price: 650, cost: 260, stock: 'In Stock', status: 'Active', description: 'Hand-minced beef kebabs, grilled', variants: [], image: '/products/p12.png?v=11', purchasable: false },
+  { id: 'P-D03', name: 'Chicken Shawarma', category: 'Fast Food', price: 350, cost: 140, stock: 'In Stock', status: 'Active', description: 'Spit-roasted chicken wrap with garlic sauce', variants: [], image: '/products/chicken-shawarma.png', purchasable: false },
+  { id: 'P-D04', name: 'Zinger Burger', category: 'Fast Food', price: 550, cost: 220, stock: 'In Stock', status: 'Active', description: 'Crispy fried chicken thigh burger', variants: [], image: '/products/p11.png?v=11', purchasable: false },
+  { id: 'P-D05', name: 'Chicken Karahi', category: 'Main Course', price: 1450, cost: 600, stock: 'In Stock', status: 'Active', description: 'Wok-tossed chicken, tomato & green chillies', variants: [{ label: 'Half', price: 1450 }, { label: 'Full', price: 2600 }], image: '/products/p21.png?v=11', purchasable: false },
+  { id: 'P-D06', name: 'Chicken Biryani', category: 'Rice & Biryani', price: 550, cost: 220, stock: 'In Stock', status: 'Active', description: 'Layered spiced rice with chicken', variants: [], image: '/products/p31.png?v=11', purchasable: false },
+  { id: 'P-D07', name: 'Mutton Biryani', category: 'Rice & Biryani', price: 750, cost: 320, stock: 'In Stock', status: 'Active', description: 'Layered spiced rice with mutton', variants: [], image: '/products/p32.png?v=11', purchasable: false },
+  { id: 'P-D08', name: 'Garlic Naan', category: 'Breads', price: 150, cost: 60, stock: 'In Stock', status: 'Active', description: 'Tandoor naan with garlic butter', variants: [], image: '/products/p41.png?v=11', purchasable: false },
+  { id: 'P-D09', name: 'French Fries', category: 'Fast Food', price: 250, cost: 90, stock: 'In Stock', status: 'Active', description: 'Crispy salted fries', variants: [], image: '/products/p15.png?v=11', purchasable: false },
+  { id: 'P-D10', name: 'Mint Margarita', category: 'Drinks', price: 300, cost: 90, stock: 'In Stock', status: 'Active', description: 'Mint & lemon fizzer', variants: [], image: '/products/p36.png?v=11', purchasable: false },
+  { id: 'P-D11', name: 'Cold Drink (Can)', category: 'Drinks', price: 120, cost: 70, stock: 'In Stock', status: 'Active', description: 'Chilled soft drink can', variants: [], image: '/products/p37.png?v=11', purchasable: true },
+  { id: 'P-D12', name: 'Kheer', category: 'Desserts', price: 250, cost: 80, stock: 'In Stock', status: 'Active', description: 'Traditional rice pudding', variants: [], image: '/products/p45.png?v=11', purchasable: false },
+];
 
 const CATALOG_PRODUCTS_KEY = 'pos:catalog-products';
 type ProductUpdater<T> = T | ((prev: T) => T);
@@ -159,6 +188,20 @@ function hydrateProducts() {
       // First run on this device: persist the (empty) managed list so later
       // writes are the only things that ever populate it.
       window.localStorage.setItem(CATALOG_PRODUCTS_KEY, JSON.stringify(catalogProducts));
+    }
+    // One-time dummy menu seed: append any dummy ids not already present,
+    // then never again (its own try so a quota refusal cannot abort hydration).
+    try {
+      if (process.env.NODE_ENV !== 'production' && window.localStorage.getItem(DUMMY_PRODUCTS_SEED_KEY) !== 'done') {
+        const missing = DUMMY_CATALOG_PRODUCTS.filter((d) => !catalogProducts.some((p) => p.id === d.id));
+        if (missing.length) {
+          catalogProducts = [...catalogProducts, ...missing];
+          window.localStorage.setItem(CATALOG_PRODUCTS_KEY, JSON.stringify(catalogProducts));
+        }
+        window.localStorage.setItem(DUMMY_PRODUCTS_SEED_KEY, 'done');
+      }
+    } catch {
+      /* ignore quota / privacy mode */
     }
   } catch {
     /* ignore malformed storage */
@@ -223,13 +266,31 @@ export function removeCatalogProduct(id: string) {
 export function activePosProducts(
   list: CatalogProduct[],
 ): (PosProduct & { image?: string })[] {
+  const now = new Date();
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  // "HH:MM"–"HH:MM" window test; wraps past midnight when from > to.
+  // No window configured = always true (the product's normal behavior).
+  const inWindow = (from?: string, to?: string) => {
+    if (!from || !to) return true;
+    const parse = (t: string) => {
+      const [h, m] = t.split(':').map(Number);
+      return (h || 0) * 60 + (m || 0);
+    };
+    const f = parse(from);
+    const t = parse(to);
+    return f <= t ? nowMins >= f && nowMins < t : nowMins >= f || nowMins < t;
+  };
   return list
     .filter((p) => p.status === 'Active')
+    .filter((p) => inWindow(p.availableFrom, p.availableTo))
     .map((p) => ({
       id: Number(p.id.replace(/\D/g, '')) || 0,
       name: p.name,
       category: p.category,
-      price: p.price,
+      // Happy-hour override applies to the base price only; variant prices
+      // keep their catalogue values (the variant picker is the price truth
+      // whenever a variant is chosen).
+      price: p.happyPrice != null && inWindow(p.happyFrom, p.happyTo) ? p.happyPrice : p.price,
       description: p.description,
       variants: p.variants.length ? p.variants.map((v) => ({ ...v })) : undefined,
       image: p.image || undefined,

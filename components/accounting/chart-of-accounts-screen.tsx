@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Accounting ▸ Chart of Accounts — Seeded & Custom Accounts Tree + Period Close Control.
 
 import { useEffect, useMemo, useState } from 'react';
@@ -231,7 +233,8 @@ export default function ChartOfAccountsScreen() {
           />
         </div>
 
-        <Popover open={typeOpen} onOpenChange={setTypeOpen}>
+        <SubtabFilters>
+<Popover open={typeOpen} onOpenChange={setTypeOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -265,6 +268,7 @@ export default function ChartOfAccountsScreen() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
       </div>
 
       {/* Row 3: Clean ERP Table with Pinned Bottom Total */}

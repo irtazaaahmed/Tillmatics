@@ -1,8 +1,9 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useMemo, useState } from 'react';
-import {
-  Banknote,
+import { Banknote,
   Download,
   Eye,
   Gauge,
@@ -10,11 +11,9 @@ import {
   Plus,
   Power,
   Search,
-  Trash2,
   UserPlus,
   Users,
-  Wallet,
-} from 'lucide-react';
+  Wallet } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import {
   ActionCell,
@@ -389,7 +388,8 @@ export default function RidersScreen() {
           />
         </div>
 
-        <FilterSelect
+        <SubtabFilters>
+<FilterSelect
           value={statusFilter}
           onChange={setStatusFilter}
           width="w-[130px]"
@@ -400,6 +400,7 @@ export default function RidersScreen() {
             { key: 'inactive', label: 'Paused' },
           ]}
         />
+</SubtabFilters>
 
         <Button variant="secondary" onClick={handleExportCsv} className="h-9 shrink-0">
           <Download className="h-3.5 w-3.5" />
@@ -543,7 +544,7 @@ export default function RidersScreen() {
                           <Power className="h-3.5 w-3.5" />
                         </ActionIconBtn>
                         <ActionIconBtn label="Unlink rider" tone="danger" onClick={() => handleUnlink(row)}>
-                          <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                          <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                         </ActionIconBtn>
                       </ActionCell>
                     </td>

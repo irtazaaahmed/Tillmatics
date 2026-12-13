@@ -232,13 +232,6 @@ export function CleanEmployeeTable({
                   >
                     <td className="px-6 py-1.5 text-[12px] font-normal">
                       <div className="flex items-center gap-3">
-                        <span
-                          className="inline-flex flex-shrink-0 items-center justify-center rounded-full bg-gray-200 font-semibold text-gray-700"
-                          style={{ width: 34, height: 34, fontSize: 34 * 0.36 }}
-                          aria-hidden="true"
-                        >
-                          {initials(s)}
-                        </span>
                         <div className="min-w-0">
                           <div className="truncate text-[12px] font-normal text-gray-900">{fullName(s)}</div>
                         </div>
@@ -325,20 +318,15 @@ export function CleanEmployeeTable({
                             >
                               <img src="/icons/edit.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                             </button>
-                            {canDelete && !isDeleteProtected(s, session?.staffId) && (
+                            {canDelete && (
                               <button
                                 type="button"
                                 onClick={() => onDelete(s)}
                                 aria-label={`Delete ${fullName(s)}`}
                                 title="Delete"
-                                className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50"
+                                className="flex items-center rounded-md p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600"
                               >
-                                <img
-                                  src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
-                                  alt=""
-                                  aria-hidden="true"
-                                  className="h-[15px] w-[15px]"
-                                />
+                                <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                               </button>
                             )}
                           </>

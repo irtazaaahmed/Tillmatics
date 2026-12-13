@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Stock Transfer (Multi-Location) — rebuilt cleanly from scratch.
 //
 // Workflow: Draft -> Pending -> Approved -> In Transit -> Completed (or Cancelled).
@@ -7,8 +9,7 @@
 // per line through the shared inventory store, preserving net-zero on-hand totals.
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  ArrowLeftRight,
+import { ArrowLeftRight,
   ArrowRight,
   Ban,
   CheckCircle2,
@@ -19,10 +20,8 @@ import {
   Search,
   Send,
   ShieldCheck,
-  Trash2,
   Truck,
-  Warehouse,
-} from 'lucide-react';
+  Warehouse } from 'lucide-react';
 import {
   useStockTransfers,
   useInventoryLocations,
@@ -253,7 +252,8 @@ export default function StockTransferTab() {
           />
         </div>
 
-        <Popover open={statusOpen} onOpenChange={setStatusOpen}>
+        <SubtabFilters>
+<Popover open={statusOpen} onOpenChange={setStatusOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -287,8 +287,7 @@ export default function StockTransferTab() {
             ))}
           </PopoverContent>
         </Popover>
-
-        <Popover open={locationOpen} onOpenChange={setLocationOpen}>
+<Popover open={locationOpen} onOpenChange={setLocationOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -334,6 +333,9 @@ export default function StockTransferTab() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        
       </div>
 
       {/* Fixed-height ERP Table */}
@@ -724,7 +726,7 @@ function NewTransferModal({
                       aria-label={`Remove ${it.name}`}
                       className="rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-900"
                     >
-                      <img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
+                      <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                     </button>
                   </div>
                 </div>

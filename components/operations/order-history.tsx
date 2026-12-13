@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { getListWindow, type RangeId } from '@/lib/dashboard-filters';
 import { registerExportProvider } from '@/lib/csv-export';
@@ -121,22 +123,11 @@ function leftToPay(o: PosOrder): number {
 /* --------------------------------- Filters -------------------------------- */
 
 type TypeFilter = 'ALL' | 'dine-in' | 'takeaway' | 'delivery';
-type StatusFilter = 'ALL' | HistStatus | 'CREDITED';
 
 const TYPE_OPTIONS = [
   { value: 'dine-in', label: 'Dine-In' },
   { value: 'takeaway', label: 'Takeaway' },
   { value: 'delivery', label: 'Delivery' },
-];
-
-const STATUS_OPTIONS = [
-  { value: 'PAID', label: 'Paid' },
-  { value: 'PARTIAL', label: 'Partial' },
-  { value: 'UNPAID', label: 'Unpaid' },
-  { value: 'CREDITED', label: 'Credited' },
-  { value: 'REVERSED', label: 'Reversed' },
-  { value: 'REFUNDED', label: 'Refunded' },
-  { value: 'CANCELLED', label: 'Cancelled' },
 ];
 
 /* ---------------------------------- Screen -------------------------------- */
@@ -151,7 +142,6 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
   const [orders, setOrders] = usePosOrdersState();
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [search, setSearch] = useState('');
   const [openKey, setOpenKey] = useState<string | null>(null);
 
@@ -441,13 +431,6 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
       .filter((o) => {
         if (typeFilter !== 'ALL' && o.orderType !== typeFilter) return false;
-        if (statusFilter !== 'ALL') {
-          if (statusFilter === 'CREDITED') {
-            if (!isCreditedOrder(o)) return false;
-          } else if (statusOf(o) !== statusFilter) {
-            return false;
-          }
-        }
         if (search) {
           const q = search.replace(/\D/g, '');
           const num = String(o.orderNumber ?? '').padStart(5, '0');
@@ -455,9 +438,9 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
         }
         return true;
       });
-  }, [scoped, typeFilter, statusFilter, search]);
+  }, [scoped, typeFilter, search]);
 
-  // The banner's Export writes the rows the Period window and the type / status /
+  // The banner's Export writes the rows the Period window and the type /
   // search filters leave on screen — the same set the KPI strip above counts. Money
   // is raw, and the screen's `—` placeholders become empty cells.
   useEffect(
@@ -538,7 +521,8 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
           className="min-w-[220px] flex-1"
           inputClassName="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 outline-none placeholder:text-gray-400 transition-colors focus:border-gray-400"
         />
-        <div className="w-40">
+        <SubtabFilters>
+<div className="w-40">
           <FloatingSelect
             placeholder="All Type"
             clearLabel="All Type"
@@ -550,18 +534,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
             filterTrigger
           />
         </div>
-        <div className="w-40">
-          <FloatingSelect
-            placeholder="All Status"
-            clearLabel="All Status"
-          value={statusFilter === 'ALL' ? '' : statusFilter}
-          onChange={(v) => setStatusFilter((v || 'ALL') as StatusFilter)}
-          options={STATUS_OPTIONS}
-          hideCheck
-          hideSelectedHighlight
-          filterTrigger
-        />
-        </div>
+</SubtabFilters>
       </div>
 
       {/*
@@ -719,11 +692,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
                                           }}
                                           className="cursor-pointer rounded-lg border border-gray-300 px-1.5 py-1.5 text-red-600 transition-all duration-150 hover:bg-red-50"
                                         >
-                                          <img
-                                            src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
-                                            alt="Refund"
-                                            className="h-4 w-4"
-                                          />
+                                          <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                                         </button>
                                       </TooltipTrigger>
                                       <TooltipContent>
@@ -863,7 +832,7 @@ export default function OrderHistory({ range }: { range?: RangeId }) {
                   </div>
                   <div>
                     <p className="mb-2 flex items-center justify-between text-[11px] font-semibold tracking-wide text-gray-700">
-                      <span>AMOUNT TO PAY</span>
+                      <span>Amount To Pay</span>
                       {payAmount && (
                         <span
                           className={

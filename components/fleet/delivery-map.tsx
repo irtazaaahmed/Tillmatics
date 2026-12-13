@@ -1,8 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  CheckCircle2,
+import { CheckCircle2,
   Compass,
   Crosshair,
   Loader2,
@@ -14,9 +13,7 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Trash2,
-  X,
-} from 'lucide-react';
+  X } from 'lucide-react';
 import { formatMoney } from '@/lib/pos-store';
 import { fromPaisa } from '@/lib/expense-claim-store';
 import type { BaseLocation, DeliveryZone } from '@/lib/delivery-zones-store';
@@ -1982,7 +1979,7 @@ export default function DeliveryMap({
                   title="Clear points"
                   className="inline-flex h-7 items-center gap-1 rounded-lg bg-white/10 px-2 text-[11px] font-semibold text-white hover:bg-white/20"
                 >
-                  <Trash2 className="h-3 w-3" />
+                  <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                   Clear
                 </button>
               </div>

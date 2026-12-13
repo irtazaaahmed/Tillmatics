@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { registerExportProvider } from '@/lib/csv-export';
 import {
@@ -661,7 +663,8 @@ export default function LiveOrders() {
         </div>
 
         {/* Order Type */}
-        <div className="relative shrink-0" ref={typeRef}>
+        <SubtabFilters>
+<div className="relative shrink-0" ref={typeRef}>
           <button
             type="button"
             onClick={() => setTypeOpen((v) => !v)}
@@ -694,9 +697,7 @@ export default function LiveOrders() {
             </div>
           )}
         </div>
-
-        {/* Terminal / Register */}
-        <div className="relative shrink-0" ref={terminalRef}>
+<div className="relative shrink-0" ref={terminalRef}>
           <button
             type="button"
             onClick={() => setTerminalOpen((v) => !v)}
@@ -729,6 +730,10 @@ export default function LiveOrders() {
             </div>
           )}
         </div>
+</SubtabFilters>
+
+        {/* Terminal / Register */}
+        
 
       </div>
 

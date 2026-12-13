@@ -3,16 +3,14 @@
 // Front of House ▸ Bookings — ERP Reservations Register, Conflict-Free Table Booking, Seat-to-POS Hand-Off & WhatsApp Confirmations.
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  CalendarCheck,
+import { CalendarCheck,
   CalendarClock,
   CheckCircle2,
   Search,
   Send,
   SlidersHorizontal,
   Users,
-  XCircle,
-} from 'lucide-react';
+  XCircle } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { DateField } from '@/components/ui/date-field';
@@ -75,7 +73,6 @@ export default function ReservationsTab({ range = '7d' }: { range?: RangeId }) {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ReservationStatus>('all');
-  const [dateScope, setDateScope] = useState<'all' | 'today' | 'upcoming' | 'period'>('all');
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   // Add / Edit Booking Modal
@@ -135,20 +132,16 @@ export default function ReservationsTab({ range = '7d' }: { range?: RangeId }) {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const today = todayKey();
     return bookings
       .filter((r) => {
         if (statusFilter !== 'all' && r.status !== statusFilter) return false;
-        if (dateScope === 'today' && r.date !== today) return false;
-        if (dateScope === 'upcoming' && r.date < today) return false;
-        if (dateScope === 'period' && !isDayInListWindow(r.date, range)) return false;
         if (!q) return true;
         return [r.guestName, r.phone, r.tableNumber, r.note, r.date, r.status].some((v) =>
           (v || '').toLowerCase().includes(q),
         );
       })
       .sort((a, b) => b.date.localeCompare(a.date) || a.startTime.localeCompare(b.startTime));
-  }, [bookings, statusFilter, dateScope, range, search]);
+  }, [bookings, statusFilter, search]);
 
   const kpis = useMemo(() => {
     const today = todayKey();
@@ -213,7 +206,7 @@ export default function ReservationsTab({ range = '7d' }: { range?: RangeId }) {
     }
   };
 
-  const activeFilters = (statusFilter !== 'all' ? 1 : 0) + (dateScope !== 'all' ? 1 : 0);
+  const activeFilters = statusFilter !== 'all' ? 1 : 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
@@ -297,7 +290,6 @@ export default function ReservationsTab({ range = '7d' }: { range?: RangeId }) {
                   type="button"
                   onClick={() => {
                     setStatusFilter('all');
-                    setDateScope('all');
                   }}
                   className="text-[11px] font-medium text-gray-500 hover:text-gray-900"
                 >
@@ -318,19 +310,6 @@ export default function ReservationsTab({ range = '7d' }: { range?: RangeId }) {
                   <option value="Seated">Seated</option>
                   <option value="Completed">Completed</option>
                   <option value="Cancelled">Cancelled</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-gray-500">Date Window</label>
-                <select
-                  value={dateScope}
-                  onChange={(e) => setDateScope(e.target.value as typeof dateScope)}
-                  className="h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-900 outline-none focus:border-gray-400"
-                >
-                  <option value="all">All Dates</option>
-                  <option value="today">Today Only</option>
-                  <option value="upcoming">Upcoming</option>
-                  <option value="period">Selected Period</option>
                 </select>
               </div>
             </div>
@@ -433,7 +412,7 @@ export default function ReservationsTab({ range = '7d' }: { range?: RangeId }) {
                           title="Edit booking"
                           className="inline-flex h-7 w-7 items-center justify-center rounded-md text-gray-600 hover:bg-gray-100"
                         >
-                          <img src="/icons/edit.png" alt="Edit" className="h-3.5 w-3.5 object-contain" />
+                          <img src="/icons/edit.png" alt="Edit" className="h-[15px] w-[15px] object-contain" />
                         </button>
                         {r.status === 'Booked' ? (
                           <button
@@ -454,7 +433,7 @@ export default function ReservationsTab({ range = '7d' }: { range?: RangeId }) {
                             title="Delete record"
                             className="inline-flex h-7 w-7 items-center justify-center rounded-md text-red-600 hover:bg-red-50"
                           >
-                            <img src="/delete.png" alt="Delete" className="h-3.5 w-3.5 object-contain" />
+                            <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px] object-contain" />
                           </button>
                         )}
                       </div>

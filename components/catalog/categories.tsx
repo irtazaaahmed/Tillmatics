@@ -1,17 +1,16 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { SelectField } from '@/components/ui/select-field';
 import { registerExportProvider } from '@/lib/csv-export';
 import { createPortal } from 'react-dom';
-import {
-  TagsIcon,
+import { TagsIcon,
   Eye,
   EyeOff,
   ShoppingBag,
   Plus,
-  Pencil,
-  Trash2,
   Search,
   ChevronDown,
   X,
@@ -32,8 +31,7 @@ import {
   Cake,
   MoreVertical,
   ChevronRight,
-  LayoutGrid,
-} from 'lucide-react';
+  LayoutGrid } from 'lucide-react';
 import { StatCard } from '@/components/reports/report-ui';
 import {
   usePosCategoriesState,
@@ -340,7 +338,8 @@ export default function Categories() {
           />
         </div>
 
-        <button
+        <SubtabFilters>
+<button
           type="button"
           onClick={() => setSortActive((v) => !v)}
           aria-pressed={sortActive}
@@ -353,6 +352,7 @@ export default function Categories() {
           <LayoutGrid className="h-4 w-4" />
           {sortActive ? 'Finish Sorting' : 'Sort Grid'}
         </button>
+</SubtabFilters>
       </div>
 
       {/* Cards — fill the remaining height (down to where the sidebar ends) and
@@ -525,12 +525,7 @@ function CategoryGridCard({
             className="flex items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
-              alt=""
-              aria-hidden="true"
-              className="h-[15px] w-[15px]"
-            />
+            <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
           </button>
         </div>
       </div>

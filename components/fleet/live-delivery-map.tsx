@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -255,7 +257,8 @@ export default function LiveDeliveryMapScreen() {
             />
           </div>
 
-          <FilterSelect
+          <SubtabFilters>
+<FilterSelect
             value={queueFilter}
             onChange={(v) => setQueueFilter(v as QueueFilter)}
             width="w-[150px]"
@@ -267,13 +270,14 @@ export default function LiveDeliveryMapScreen() {
               { key: 'all', label: 'All' },
             ]}
           />
+</SubtabFilters>
         </div>
       )}
 
       {/* Row 3: Split Dispatch Queue + Live OpenFreeMap */}
       <div
         className={`grid min-h-0 flex-1 gap-4 overflow-hidden ${
-          expanded ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-[400px_1fr]'
+          expanded ? 'grid-cols-1' : 'grid-cols-1 xl:grid-cols-[400px_1fr]'
         }`}
       >
         {!expanded && (

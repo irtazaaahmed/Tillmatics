@@ -1,8 +1,7 @@
 'use client';
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Clock,
+import { Clock,
   MoreVertical,
   Undo2,
   ArrowRight,
@@ -19,8 +18,7 @@ import {
   VolumeX,
   Sparkles,
   Settings,
-  Plus,
-} from 'lucide-react';
+  Plus } from 'lucide-react';
 import {
   usePosOrders,
   usePosTables,
@@ -903,12 +901,7 @@ export default function KitchenScreen() {
                                 title="Delete"
                                 className="flex shrink-0 items-center rounded-md p-1.5 text-gray-900 transition-colors hover:bg-red-50"
                               >
-                                <img
-                                  src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/delete-ZKJjDp9I3PXnL48Dv8SIfu5Mu9JsqR.png"
-                                  alt=""
-                                  aria-hidden="true"
-                                  className="h-[15px] w-[15px]"
-                                />
+                                <img src="/icons/delete.png" alt="" aria-hidden="true" className="h-[15px] w-[15px]" />
                               </button>
                             </div>
                           );
@@ -1327,7 +1320,7 @@ function KdsBoard({
     ? allColumns
     : allColumns.filter((c) => c.key !== 'completed');
   // Literal class names, not a template: Tailwind only emits what it can see in source.
-  const headerCols = columns.length === 4 ? 'grid-cols-4' : 'grid-cols-3';
+  const headerCols = columns.length === 4 ? 'grid-cols-2 xl:grid-cols-4' : 'grid-cols-2 xl:grid-cols-3';
   // The lanes take the SAME literal count as their headers. The `md:` gate this used to
   // branch on measured the viewport, so any board narrower than 768px — a pane, or the
   // admin shell beside its sidebar — stacked the lanes under side-by-side headers.
@@ -1335,7 +1328,7 @@ function KdsBoard({
   // A grid row is content-sized by default, so the tallest lane (Completed holds 30
   // tickets) decides how tall EVERY lane is. Pinning the row to the board's own height
   // makes each lane scroll its own overflow instead, so all of them are the same height.
-  const laneRows = 'grid-rows-[minmax(0,1fr)]';
+  const laneRows = 'grid-rows-[repeat(2,minmax(0,1fr))] xl:grid-rows-[minmax(0,1fr)]';
 
   return (
     <>
@@ -1787,6 +1780,8 @@ function KitchenOrderCard({
             if (item.dealItems && item.dealItems.length > 0) {
               item.dealItems.forEach((d) => parsedModifiers.push(`+ ${d}`));
             }
+            const courseNo = (item as { course?: number }).course;
+            if (courseNo) parsedModifiers.push(`Course ${courseNo}`);
 
             // The till embeds the chosen size in the line name ("Chicken Tikka (Small)")
             // and keys the line `${productId}-${variant}`, so the suffix is dropped only
@@ -1824,7 +1819,7 @@ function KitchenOrderCard({
                   </li>
                 )}
 
-                <li className="group/item flex items-center gap-2.5 transition-colors">
+                <li className={`group/item flex items-center gap-2.5 transition-colors ${(item as { course?: number; fired?: boolean }).course && !(item as { fired?: boolean }).fired ? 'opacity-45' : ''}`}>
                 {/* Food Thumbnail Image */}
                 {!hideThumbnails && (
                 <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-gray-100 bg-gray-50 p-0.5 shadow-2xs">

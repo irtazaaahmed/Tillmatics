@@ -32,3 +32,4 @@ Fastest load: `pnpm app:prod` — the same launcher and the same port, but it se
 ## GitHub sync after completed changes
 
 The user authorizes publishing completed project changes to https://github.com/irtazaaahmed/Tillmatics without asking again. After each implementation task, review the diff, run appropriate checks, and commit and push the files changed for that task. Preserve unrelated work. Exclude secrets, environment files, runtime data, dependencies, and generated build output. Check the remote branch before publishing; never force-push or overwrite concurrent changes. Prefer working Git authentication; if desktop Git authentication is unavailable, use the connected GitHub tools and verify the resulting remote commit. Report any sync failure clearly and never claim an upload succeeded without verifying it. This is an agent workflow, not a background file watcher: edits made outside an agent task are not automatically uploaded.
+

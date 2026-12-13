@@ -1,5 +1,7 @@
 'use client';
 
+import { SubtabFilters } from '@/components/shared/subtab-filters';
+
 // Inventory ▸ Par Levels — rebuilt cleanly from scratch.
 //
 // Manages the two reorder thresholds for every stock item:
@@ -234,7 +236,8 @@ export default function ParLevels() {
         </div>
 
         {/* Category filter */}
-        <Popover open={categoryOpen} onOpenChange={setCategoryOpen}>
+        <SubtabFilters>
+<Popover open={categoryOpen} onOpenChange={setCategoryOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -280,9 +283,7 @@ export default function ParLevels() {
             ))}
           </PopoverContent>
         </Popover>
-
-        {/* Band filter */}
-        <Popover open={bandOpen} onOpenChange={setBandOpen}>
+<Popover open={bandOpen} onOpenChange={setBandOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -328,6 +329,10 @@ export default function ParLevels() {
             ))}
           </PopoverContent>
         </Popover>
+</SubtabFilters>
+
+        {/* Band filter */}
+        
       </div>
 
       {/* Par Levels Table */}
