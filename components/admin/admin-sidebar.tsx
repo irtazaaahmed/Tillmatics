@@ -260,7 +260,7 @@ export default function AdminSidebar({
           <div
             ref={flyoutRef}
             style={{ top: flyoutPos.top, left: flyoutPos.left, maxHeight: flyoutPos.maxHeight }}
-            className={`scrollbar-hide fixed z-50 ${group.id === 'reports' ? 'w-64' : 'w-48'} overflow-y-auto rounded-xl border border-white/10 bg-black py-2 shadow-xl`}
+            className="scrollbar-hide fixed z-50 w-64 overflow-y-auto rounded-xl border border-white/10 bg-black py-2 shadow-xl"
             onMouseEnter={() => openFlyout(group.id)}
             onMouseLeave={closeFlyoutDelayed}
           >
