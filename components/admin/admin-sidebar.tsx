@@ -353,7 +353,7 @@ export default function AdminSidebar({
                         closeFlyout();
                       }}
                       aria-current={childActive ? 'page' : undefined}
-                      className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 ${group.id === 'reports' ? 'text-xs' : 'text-sm'} font-semibold outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70 ${
+                      className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70 ${
                         childActive
                           ? 'bg-white/20 text-white backdrop-blur-md'
                           : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
@@ -380,7 +380,7 @@ export default function AdminSidebar({
                                 onNavigate(report.id);
                                 closeFlyout();
                               }}
-                              className={`w-full rounded-lg px-2.5 py-2 text-left text-[11px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${report.id === activeId ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/[0.05] hover:text-white'}`}
+                              className={`w-full rounded-lg px-2.5 py-2 text-left text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${report.id === activeId ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/[0.05] hover:text-white'}`}
                             >
                               {report.label}
                             </button>
