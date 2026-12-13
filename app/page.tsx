@@ -395,7 +395,7 @@ export default function POSLogin() {
 
           {/* Powered by */}
           <p className="text-gray-600 text-[0.9375rem] mt-4 text-center">
-            Powered by <span className="text-black font-semibold">dev2desk</span>
+            Powered by <span className="text-black font-semibold">Tillmatics</span>
           </p>
         </div>
       </div>
