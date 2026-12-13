@@ -540,7 +540,7 @@ export async function sendReceiptImageToCustomerWhatsApp(
   try {
     const res = await fetch('/api/whatsapp/send-receipt', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-tillmatics-client': '1' },
       body: JSON.stringify({
         provider: cfg.provider,
         phone,

@@ -3007,6 +3007,28 @@ export function reverseSaleDeduction(orderId: string | number, user = 'System') 
 }
 
 /**
+ * Startup reconcile: reverse any sale deduction whose order never persisted
+ * (crash between deduct and save in the till settle path). Deductions are
+ * keyed by the sale's BP-{orderNo} id; anything not in the existing-order set
+ * (completed + held) is an orphan. Held tickets never deduct — the settle
+ * path is the only applySaleDeduction call site — so this never touches a
+ * live held ticket.
+ */
+export function reconcileOrphanDeductions(existingOrderIds: string[]): void {
+  if (typeof window === 'undefined') return;
+  const existing = new Set(existingOrderIds.map(String));
+  for (const key of Object.keys(state.saleDeductions)) {
+    if (existing.has(key)) continue;
+    console.warn(`[inventory] orphan sale deduction ${key} has no matching order — reversing.`);
+    logActivity('Orphan sale deduction reversed', `Deduction ${key} had no matching order; stock restored.`, {
+      module: 'inventory',
+      severity: 'warning',
+    });
+    reverseSaleDeduction(key, 'System');
+  }
+}
+
+/**
  * Mark ingredients consumed by a completed cashier refund as wastage. A refund
  * does not restore stock: the food was already prepared, so only the existing
  * sale-deduction ledger is reclassified for reporting.
@@ -4661,10 +4683,13 @@ function adjustStockSilently(itemId: number, qtyChange: number, type: MovementTy
   const item = state.items.find((i) => i.id === itemId);
   if (!item) return;
   const newStock = Math.max(0, +(item.currentStock + qtyChange).toFixed(2));
+  // Log what ACTUALLY moved (same rule as adjustStock): when the 0-floor
+  // clamps, the requested qty would make the movement trail lie.
+  const actualDelta = +(newStock - item.currentStock).toFixed(2);
   const updated = deriveItem({ ...item, currentStock: newStock, lastUpdated: today() });
   state.items = state.items.map((i) => (i.id === itemId ? updated : i));
   state.movements = [
-    { id: nextId(state.movements), itemId, date: today(), type, qtyChange, balanceAfter: newStock, reason, user },
+    { id: nextId(state.movements), itemId, date: today(), type, qtyChange: actualDelta, balanceAfter: newStock, reason, user },
     ...state.movements,
   ];
 }

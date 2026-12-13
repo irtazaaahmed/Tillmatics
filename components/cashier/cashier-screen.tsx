@@ -18,7 +18,7 @@ import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { reverseOrder, refundOrder, canReverseOrder, canRefundOrder, previewRefundableAmount, previewReversibleAmount } from '@/services/orderActions';
 import { addReservation, closeReservationsOnBill, deleteReservation, findTableConflict, holdIsLive, isHoldClosed, SEAT_EVENT, seatAndHandOff, setReservationStatus, tablesBookedInWindow, takePendingSeat, updateReservation, validateReservation, todayKey, useReservations, type Reservation } from '@/lib/reservation-store';
-import { reverseSaleDeduction, recordRefundWastage, previewSaleDeduction, applySaleDeduction, useInventoryState, type SaleOrder } from '@/lib/inventory-store';
+import { reverseSaleDeduction, recordRefundWastage, previewSaleDeduction, applySaleDeduction, reconcileOrphanDeductions, useInventoryState, type SaleOrder } from '@/lib/inventory-store';
 import {
   findCustomerByPhone,
   searchCustomers,
@@ -57,6 +57,7 @@ import { escPosTokenJob, listPairedDevices, writeToDevice } from '@/lib/serial-p
 import { KDS_ITEM_DONE_KEY, itemDoneKey, parseItemDoneMap, type ItemDoneMap } from '@/lib/kds-item-done';
 import NumpadModal from '@/components/cashier/numpad-modal';
 import { getCurrency,
+  getOrders,
   usePosOrdersState,
   usePosNotificationsState,
   markOrderComplete,
@@ -758,6 +759,19 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
   useEffect(() => { ordersRef.current = completedOrders; }, [completedOrders]);
   const heldOrdersRef = useRef(heldOrders);
   useEffect(() => { heldOrdersRef.current = heldOrders; }, [heldOrders]);
+  // Startup reconcile (once): give stock back for any sale deduction whose
+  // order never persisted (crash between deduct and save). Cashier mount is
+  // the hook: inventory-store imports pos-store + session-store, so neither
+  // can call it without a cycle; this screen already imports both stores.
+  const reconciledRef = useRef(false);
+  useEffect(() => {
+    if (reconciledRef.current) return;
+    reconciledRef.current = true;
+    const ids = [...ordersRef.current, ...heldOrdersRef.current]
+      .map((o) => o?.id)
+      .filter(Boolean) as string[];
+    reconcileOrphanDeductions(ids);
+  }, []);
 
   // ---------------------------------------------------------------------------
   // CRM CUSTOMER LINKAGE (Dine-in, Takeaway & Delivery)
@@ -4437,15 +4451,27 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                       : undefined,
                 };
 
-                setLastCompletedOrder(completedSnapshot);
+                // Atomic completion: deduct stock first (idempotent by
+                // deductionOrderId). On throw or shortfall, roll the partial
+                // deduction back and block — nothing persists, cart intact.
+                let deductionPreview: ReturnType<typeof applySaleDeduction>;
                 try {
-                  applySaleDeduction(
+                  deductionPreview = applySaleDeduction(
                     { id: deductionOrderId, items: saleOrderForDeduction.items },
                     operatorName,
                   );
                 } catch (err) {
                   console.error('[inventory] applySaleDeduction failed:', err);
+                  try { reverseSaleDeduction(deductionOrderId, operatorName); } catch (rollbackErr) { console.error('[inventory] deduction rollback failed:', rollbackErr); }
+                  alert('Stock could not be updated — sale not completed. Please try again.');
+                  return;
                 }
+                if (deductionPreview.hasShortage) {
+                  try { reverseSaleDeduction(deductionOrderId, operatorName); } catch (rollbackErr) { console.error('[inventory] deduction rollback failed:', rollbackErr); }
+                  alert('Stock could not be updated — sale not completed. Please try again.');
+                  return;
+                }
+                setLastCompletedOrder(completedSnapshot);
 
                 // Record the customer for EVERY sale that carries a phone — not
                 // just credit sales — so the CRM directory, spend stats and
@@ -4509,7 +4535,9 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                   }
                 }
 
-                setCompletedOrders((prev) => {
+                let persistedOk = true;
+                try {
+                  persistedOk = setCompletedOrders((prev) => {
                   if (pendingLiveKey) {
                     return prev.map((o) =>
                       `${o.orderNumber}-${o.createdAt}` === pendingLiveKey
@@ -4526,7 +4554,30 @@ export default function CashierScreen({ onLogout, onBackToDashboard }: CashierSc
                     );
                   }
                   return [completedSnapshot, ...prev];
-                });
+                  });
+                } catch (err) {
+                  // Persist failed after deduction: give the stock back and
+                  // block completion (no silent success).
+                  console.error('[pos] order persist failed:', err);
+                  try { reverseSaleDeduction(deductionOrderId, operatorName); } catch (rollbackErr) { console.error('[inventory] deduction rollback failed:', rollbackErr); }
+                  alert('Stock could not be updated — sale not completed. Please try again.');
+                  return;
+                }
+                // Quota proof: persistOrders reported failure (localStorage
+                // write swallowed inside pos-store) — same rollback+block.
+                if (!persistedOk) {
+                  console.error('[pos] order persist reported failure (storage write failed).');
+                  try { reverseSaleDeduction(deductionOrderId, operatorName); } catch (rollbackErr) { console.error('[inventory] deduction rollback failed:', rollbackErr); }
+                  alert('Stock could not be updated — sale not completed. Please try again.');
+                  return;
+                }
+                // Read-back verification: the new order must be present in the
+                // store snapshot (a throw alone does not prove the save).
+                if (!getOrders().some((o) => o.id === deductionOrderId)) {
+                  try { reverseSaleDeduction(deductionOrderId, operatorName); } catch (rollbackErr) { console.error('[inventory] deduction rollback failed:', rollbackErr); }
+                  alert('Stock could not be updated — sale not completed. Please try again.');
+                  return;
+                }
                 setPendingLiveKey(null);
                 // Drawer kick on cash tender (paired serial printer only;
                 // best-effort — a missing/kickless unit never blocks the sale).

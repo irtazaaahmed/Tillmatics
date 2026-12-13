@@ -13,6 +13,19 @@ interface SendReceiptPayload {
 }
 
 export async function POST(req: Request) {
+  // Local-till guard (mirrors desktop-health's 404): a custom header a
+  // cross-origin website cannot set without a (failing) CORS preflight, plus
+  // an Origin==Host check when Origin is sent. Residual: local processes can
+  // set any header — this stops browser drive-bys; moving the send into
+  // Electron main via IPC is the planned next step.
+  let originOk = true;
+  const origin = req.headers.get('origin');
+  if (origin) {
+    try { originOk = new URL(origin).host === req.headers.get('host'); } catch { originOk = false; }
+  }
+  if (req.headers.get('x-tillmatics-client') !== '1' || !originOk) {
+    return new Response(null, { status: 404 });
+  }
   try {
     const body = (await req.json()) as SendReceiptPayload;
     const phone = (body.phone ?? '').replace(/[^\d]/g, '');
@@ -32,6 +45,14 @@ export async function POST(req: Request) {
       const url = (body.webhookUrl ?? '').trim();
       if (!url) {
         return NextResponse.json({ ok: false, error: 'Webhook URL is not configured.' }, { status: 400 });
+      }
+      let parsedUrl: URL;
+      try { parsedUrl = new URL(url); } catch {
+        return NextResponse.json({ ok: false, error: 'Webhook URL is invalid.' }, { status: 400 });
+      }
+      const isLocalhost = parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1';
+      if (parsedUrl.protocol !== 'https:' && !(parsedUrl.protocol === 'http:' && isLocalhost)) {
+        return NextResponse.json({ ok: false, error: 'Webhook URL must use https (http is allowed only for localhost dev bridges).' }, { status: 400 });
       }
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (body.accessToken?.trim()) {

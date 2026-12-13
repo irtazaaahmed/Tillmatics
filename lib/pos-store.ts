@@ -1399,11 +1399,14 @@ function hydrate() {
   emit();
 }
 
-const persistOrders = () => {
+const persistOrders = (): boolean => {
   try {
     window.localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
+    return true;
   } catch {
-    /* ignore quota / privacy-mode errors */
+    /* quota / privacy-mode errors: reported via the return value (additive —
+       existing callers ignore it and keep the old swallow behaviour). */
+    return false;
   }
 };
 const persistNotifs = () => {
@@ -1502,14 +1505,15 @@ const resolve = <T,>(u: Updater<T>, prev: T): T =>
 
 /* --------------------------------- Actions -------------------------------- */
 
-export function setOrders(u: Updater<PosOrder[]>) {
+export function setOrders(u: Updater<PosOrder[]>): boolean {
   // Same guard as setNotifications(): a writer that runs before the first
   // subscribe would resolve against the empty built-in array and persist THAT
   // over the stored book — a silent order wipe.
   hydrate();
   orders = resolve(u, orders);
-  persistOrders();
+  const persisted = persistOrders();
   emit();
+  return persisted;
 }
 
 /**
@@ -2021,7 +2025,7 @@ export function useBusinessSettings(): BusinessSettings {
  * for `useState<PosOrder[]>` inside the cashier so its existing logic is
  * untouched while the data becomes globally shared.
  */
-export function usePosOrdersState(): [PosOrder[], (u: Updater<PosOrder[]>) => void] {
+export function usePosOrdersState(): [PosOrder[], (u: Updater<PosOrder[]>) => boolean] {
   return [usePosOrders(), setOrders];
 }
 
