@@ -234,6 +234,7 @@ const LiveDeliveryMapScreen = dynamic(() => import('@/components/fleet/live-deli
 const ZoneMapScreen = dynamic(() => import('@/components/fleet/zone-map-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const ActionsScreen = dynamic(() => import('@/components/admin/actions-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 const ReprintLogScreen = dynamic(() => import('@/components/admin/reprint-log-screen'), { ssr: false, loading: () => <TableSkeleton /> });
+const ReportsScreen = dynamic(() => import('@/components/reports/reports-screen'), { ssr: false, loading: () => <TableSkeleton /> });
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -445,6 +446,40 @@ const NAV_ITEMS: AdminNavItem[] = [
       { id: 'outlets', label: 'Outlets', icon: Building2 },
       { id: 'offline-sync', label: 'Backend', icon: RefreshCw },
       { id: 'api', label: 'API', icon: Plug },
+    ],
+  },
+  {
+    id: 'reports',
+    label: 'Reports',
+    icon: FileBarChart,
+    children: [
+      { id: 'rpt-sales', label: 'Sales Summary', icon: TrendingUp },
+      { id: 'rpt-items', label: 'Item Sales', icon: ShoppingBag },
+      { id: 'rpt-channels', label: 'Channels', icon: ScrollText },
+      { id: 'rpt-leakage', label: 'Discounts & Refunds', icon: Undo2 },
+      { id: 'rpt-payments', label: 'Payments & Cash-Up', icon: Calculator },
+      { id: 'rpt-foodcost', label: 'Food Cost', icon: ChefHat },
+      { id: 'rpt-stock', label: 'Stock Valuation', icon: Boxes },
+      { id: 'rpt-wastage', label: 'Wastage & Expiry', icon: Trash2 },
+      { id: 'rpt-purchases', label: 'Purchases & Suppliers', icon: ShoppingCart },
+      { id: 'rpt-pnl', label: 'Profit & Loss', icon: TrendingUp },
+      { id: 'rpt-balance', label: 'Balance Sheet', icon: Scale },
+      { id: 'rpt-ledger', label: 'Trial Balance & Ledger', icon: BookOpen },
+      { id: 'rpt-settlement', label: 'Bank Settlement', icon: Landmark },
+      { id: 'rpt-ageing', label: 'Payables & Receivables', icon: HandCoins },
+      { id: 'rpt-tax', label: 'Tax & E-Invoice', icon: Percent },
+      { id: 'rpt-petty', label: 'Petty Cash & Claims', icon: Wallet },
+      { id: 'rpt-attendance', label: 'Attendance', icon: Clock },
+      { id: 'rpt-payroll', label: 'Payroll Summary', icon: Banknote },
+      { id: 'rpt-labour', label: 'Labour Cost %', icon: Users },
+      { id: 'rpt-customers', label: 'Customers & Credit', icon: Contact },
+      { id: 'rpt-loyalty', label: 'Loyalty & Gift Cards', icon: Gift },
+      { id: 'rpt-campaigns', label: 'Campaigns & Commissions', icon: Megaphone },
+      { id: 'rpt-feedback', label: 'Feedback & Complaints', icon: MessageCircle },
+      { id: 'rpt-delivery', label: 'Delivery & Riders', icon: Truck },
+      { id: 'rpt-reservations', label: 'Bookings & Waitlist', icon: CalendarClock },
+      { id: 'rpt-compliance', label: 'Compliance Register', icon: ShieldCheck },
+      { id: 'rpt-audit', label: 'Audit & Reprints', icon: History },
     ],
   },
 ];
@@ -1448,6 +1483,8 @@ export default function AdminPanel({ onLogout }: AdminPanelProps) {
             <WaiterConsole />
           ) : activeTab === 'rider-console' ? (
             <RiderConsole />
+          ) : activeTab.startsWith('rpt-') ? (
+            <ReportsScreen reportId={activeTab} />
           ) : activeItem ? (
             <TabSlot label={activeItem.label} />
           ) : null}
