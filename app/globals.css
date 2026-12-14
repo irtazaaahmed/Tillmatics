@@ -9,32 +9,32 @@
    rounder than it; the ones already tighter than it stay exactly as written. */
 :where(.rounded-\[5px\], .rounded-\[7px\], .rounded-\[8px\]) { border-radius: var(--radius-sm); }
 
-/* Overview surfaces use a quieter, more dimensional operations-console treatment. */
+/* Overview keeps a small, consistent palette: indigo brand, neutral surfaces, and quiet borders. */
 .overview-dashboard {
-  --overview-ink: hsl(220 18% 12%);
-  --overview-line: hsl(220 14% 88%);
-  --overview-muted: hsl(220 9% 44%);
-  --overview-accent: hsl(4 76% 48%);
+  --overview-ink: hsl(222 24% 14%);
+  --overview-line: var(--border);
+  --overview-muted: var(--muted-foreground);
+  --overview-accent: oklch(0.457 0.215 277);
 }
 
 .overview-dashboard [data-slot="card"] {
   border: 1px solid var(--overview-line);
   border-radius: 12px !important;
   background: var(--card);
-  box-shadow: 0 2px 5px rgb(17 24 39 / 4%), 0 12px 28px rgb(17 24 39 / 3%);
-  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 4px 14px rgb(15 23 42 / 3%);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .overview-dashboard [data-slot="card"]:hover {
-  border-color: hsl(220 12% 78%);
-  box-shadow: 0 4px 10px rgb(17 24 39 / 5%), 0 16px 34px rgb(17 24 39 / 5%);
+  border-color: color-mix(in oklab, var(--overview-accent) 24%, var(--overview-line));
+  box-shadow: 0 3px 8px rgb(15 23 42 / 5%), 0 10px 22px rgb(15 23 42 / 4%);
 }
 
 .overview-dashboard .overview-eyebrow {
   color: var(--overview-accent);
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.12em;
   line-height: 1.4;
   text-transform: uppercase;
 }
@@ -118,7 +118,7 @@
   scrollbar-color: var(--border) transparent;
 }
 
-/* KPI tiles retain readable numbers instead of compressing eight figures into one row. */
+/* KPI tiles keep equal weight and scan cleanly from mobile to wide desktop. */
 .overview-dashboard [data-overview="money-strip"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   overflow: visible;
@@ -133,7 +133,7 @@
   border-radius: 11px;
   background: var(--card);
   padding: 11px 14px;
-  box-shadow: 0 2px 6px rgb(17 24 39 / 4%);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
 }
 
 .overview-dashboard .overview-kpi > div:first-child p {
@@ -157,24 +157,32 @@
 }
 
 .overview-dashboard .overview-kpi-primary {
-  border-color: var(--overview-ink);
-  background: var(--overview-ink);
-  box-shadow: 0 8px 20px rgb(17 24 39 / 15%);
+  border-color: color-mix(in oklab, var(--overview-accent) 20%, var(--overview-line));
+  background: color-mix(in oklab, var(--overview-accent) 7%, var(--card));
+  box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
 }
 
-.overview-dashboard .overview-kpi-primary > div:first-child p,
+.overview-dashboard .overview-kpi-primary > div:first-child p {
+  color: var(--overview-accent) !important;
+}
+
 .overview-dashboard .overview-kpi-primary > p:nth-child(2) {
-  color: white !important;
+  color: var(--foreground) !important;
 }
 
 .overview-dashboard .overview-kpi-primary > p:last-child {
-  color: rgb(255 255 255 / 62%);
+  color: var(--overview-muted);
 }
 
 .overview-dashboard [data-overview-grid] {
-  column-gap: 10px;
-  row-gap: 10px;
+  column-gap: 12px;
+  row-gap: 12px;
 }
+
+.overview-dashboard .overview-scroll-content {
+  padding-bottom: 1rem;
+}
+
 
 .overview-dashboard [data-overview-grid="overview-alerts"] * {
   scrollbar-width: none;
@@ -190,15 +198,8 @@
 
 .overview-dashboard button:is(.border, .rounded-md, .rounded-lg, .rounded-\[4px\]):not(.w-full):not(:has([data-slot="card"])) {
   border-radius: var(--radius-sm);
-  background-color: #000;
-  border-color: #000;
-  color: #fff;
 }
 
-.overview-dashboard button:is(.border, .rounded-md, .rounded-lg):not(.w-full):not(:has([data-slot="card"])):hover {
-  background-color: #262626;
-  border-color: #262626;
-}
 
 @container (min-width: 640px) {
   .overview-dashboard [data-overview="money-strip"] {
