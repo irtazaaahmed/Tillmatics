@@ -31,7 +31,7 @@ function StripTile({ tab, label, value, delta, positive, hint, hero = false }: {
       positive={positive}
       hint={hint}
       valueClassName={hero ? 'tabular-nums text-2xl text-gray-900' : 'tabular-nums text-gray-900'}
-      className="h-full"
+      className="overview-kpi h-full"
     />
   );
   if (!tab) return card;

@@ -52,8 +52,8 @@ button[aria-haspopup="listbox"]:focus {
   min-height: auto !important;
   flex-shrink: 0;
   align-items: center;
-  padding: 16px 16px 12px 16px !important;
-  border-bottom: 1px solid #e5e7eb !important;
+  padding: 18px 20px 14px !important;
+  border-bottom: 1px solid rgb(15 23 42 / 6%) !important;
 }
 
 .dark .overview-dashboard [data-slot="card-header"] {
@@ -64,9 +64,9 @@ button[aria-haspopup="listbox"]:focus {
   margin: 0 !important;
   color: #111827 !important;
   font-size: 0.875rem !important;
-  font-weight: 500 !important;
+  font-weight: 600 !important;
   line-height: 1.25rem !important;
-  letter-spacing: normal !important;
+  letter-spacing: -0.01em !important;
 }
 
 .dark .overview-dashboard [data-slot="card-title"] {
@@ -81,10 +81,10 @@ button[aria-haspopup="listbox"]:focus {
 
 .overview-dashboard [data-slot="card-header"] > div:first-child > :is(span, p) {
   margin: 0 !important;
-  color: #6b7280 !important;
-  font-size: 11px !important;
-  font-weight: 300 !important;
-  line-height: 16.5px !important;
+  color: #94a3b8 !important;
+  font-size: 12px !important;
+  font-weight: 400 !important;
+  line-height: 18px !important;
 }
 
 .overview-dashboard [data-slot="card-header"] button {
@@ -118,13 +118,13 @@ button[aria-haspopup="listbox"]:focus {
 .overview-dashboard [data-overview="money-strip"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   overflow: visible;
-  gap: 8px;
-  column-gap: 8px;
+  gap: 16px;
+  column-gap: 16px;
 }
 
 .overview-dashboard [data-overview-grid] {
-  column-gap: 12px;
-  row-gap: 20px;
+  column-gap: 16px;
+  row-gap: 24px;
 }
 
 .overview-dashboard [data-overview-grid="overview-alerts"] * {
@@ -199,6 +199,130 @@ button[aria-haspopup="listbox"]:focus {
   .overview-dashboard > .overview-scroll-content {
     overflow: visible;
   }
+}
+
+/* Clean-minimal finish: flat hairline cards, quiet slate type, generous section
+   spacing, and a borderless header row with underline tabs instead of boxed pills.
+   Unlayered so it wins over the layered utilities, scoped to the board only. */
+.overview-dashboard > div:first-child {
+  padding: 6px 4px 0;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none !important;
+}
+
+.overview-dashboard > div:first-child h1 {
+  color: #111827;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.dark .overview-dashboard > div:first-child h1 {
+  color: #f8fafc;
+}
+
+.overview-dashboard > div:first-child p {
+  color: #9ca3af;
+  font-size: 12.5px;
+}
+
+.overview-dashboard > div:first-child [role="tablist"] {
+  padding: 0;
+  border-bottom: 1px solid rgb(15 23 42 / 9%);
+  border-radius: 0;
+  background: transparent;
+}
+
+.dark .overview-dashboard > div:first-child [role="tablist"] {
+  border-bottom-color: rgb(255 255 255 / 12%);
+}
+
+.overview-dashboard > div:first-child [role="tablist"] button {
+  padding: 8px 12px;
+  border-radius: 0;
+  color: #6b7280;
+}
+
+.overview-dashboard > div:first-child [role="tablist"] button[aria-selected="true"] {
+  background: transparent;
+  color: #111827;
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 #111827;
+}
+
+.dark .overview-dashboard > div:first-child [role="tablist"] button[aria-selected="true"] {
+  color: #f8fafc;
+  box-shadow: inset 0 -2px 0 #f8fafc;
+}
+
+.overview-dashboard > div:first-child [role="tablist"] button[aria-selected="false"]:hover {
+  background: transparent;
+  color: #111827;
+}
+
+.dark .overview-dashboard > div:first-child [role="tablist"] button[aria-selected="false"]:hover {
+  color: #f8fafc;
+}
+
+.overview-dashboard .overview-scroll-content {
+  gap: 32px;
+}
+
+.overview-dashboard .overview-kpi {
+  border-color: rgb(15 23 42 / 7%);
+  border-radius: 12px;
+}
+
+.dark .overview-dashboard .overview-kpi {
+  border-color: rgb(255 255 255 / 9%);
+  background: #171717;
+}
+
+.overview-dashboard .overview-kpi > div:first-child > p {
+  min-width: 0;
+  overflow: hidden;
+  color: #6b7280;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dark .overview-dashboard .overview-kpi > div:first-child > p {
+  color: #94a3b8;
+}
+
+.overview-dashboard .overview-kpi > p:first-of-type {
+  color: #111827;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.dark .overview-dashboard .overview-kpi > p:first-of-type {
+  color: #f8fafc;
+}
+
+.overview-dashboard .overview-kpi > p:last-of-type {
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+.overview-dashboard .overview-stat > div:first-child > p {
+  color: #6b7280;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.overview-dashboard .overview-stat > p:first-of-type {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.overview-dashboard .overview-stat > p:last-of-type {
+  color: #9ca3af;
 }
 
 /* Theme switch sunrise reveal (hooks/useThemeChoice.ts): the old page stays

@@ -48,9 +48,9 @@ export const DASH = '—';
  */
 export function TierHeading({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
   return (
-    <div className="mb-2.5 flex items-center gap-3">
-      <h2 className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">{children}</h2>
-      <span className="h-px min-w-0 flex-1 bg-border" aria-hidden="true" />
+    <div className="mb-3 flex items-center gap-3 px-0.5">
+      <h2 className="shrink-0 text-[12px] font-semibold tracking-[0.08em] text-slate-500 dark:text-slate-400">{children}</h2>
+      <span className="h-px min-w-0 flex-1 bg-slate-200/80 dark:bg-border" aria-hidden="true" />
       {right}
     </div>
   );
