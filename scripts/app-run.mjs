@@ -122,6 +122,7 @@ let shuttingDown = false;
 async function shutdown(code) {
   if (shuttingDown) return;
   shuttingDown = true;
+  clearInterval(updateTimer);
   for (const child of [shell, server]) {
     try {
       if (IS_WIN && child.pid) {
@@ -138,6 +139,39 @@ async function shutdown(code) {
   }
   process.exit(code);
 }
+
+
+/* Check the configured upstream without overwriting local work. */
+let updateInProgress = false;
+async function checkForUpdates() {
+  if (updateInProgress || shuttingDown) return;
+  updateInProgress = true;
+  const git = async (...args) => String((await execFileP('git', args, {
+    cwd, timeout: 30_000, windowsHide: true,
+  })).stdout).trim();
+  try {
+    // Include untracked files: a checkout must never overwrite local work.
+    if (await git('status', '--porcelain')) return;
+    const upstream = await git('rev-parse', '--abbrev-ref', '@{upstream}');
+    const remote = await git('config', '--get', 'branch.' + await git('branch', '--show-current') + '.remote');
+    await git('fetch', remote);
+    if (shuttingDown || await git('status', '--porcelain')) return;
+    const before = await git('rev-parse', 'HEAD');
+    const target = await git('rev-parse', upstream);
+    if (before === target) return;
+    // ff-only rejects diverged history; pin the fetched commit against races.
+    await git('merge', '--ff-only', target);
+    console.log('[app] GitHub updates downloaded. The desktop view will refresh automatically.');
+  } catch (err) {
+    console.warn('[app] Auto-update skipped: ' + err.message.split('\n')[0]);
+  } finally {
+    updateInProgress = false;
+  }
+}
+// Production requires a rebuild; automatic updates run in the live desktop mode.
+const updateTimer = PROD ? null : setInterval(checkForUpdates, 30_000);
+updateTimer?.unref();
+if (!PROD) void checkForUpdates();
 
 shell.on('error', (err) => {
   console.error('[app] Could not start the desktop shell:', err.message);
