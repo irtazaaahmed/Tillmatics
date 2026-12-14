@@ -57,20 +57,6 @@ export default function OverviewDashboard({ range = '7d' }: { range?: RangeId })
 
   return (
     <div className="overview-dashboard @container mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1680px] flex-col gap-3 overflow-hidden">
-      <section aria-label="Overview introduction" className="overview-masthead flex shrink-0 flex-wrap items-end justify-between gap-4 px-1 pt-2">
-        <div className="min-w-0">
-          <p className="overview-eyebrow">Tillmatics / Overview</p>
-          <h2 className="mt-1 text-2xl font-semibold tracking-tight text-foreground sm:text-[28px]">Business overview</h2>
-          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">Sales, cash flow, and operations at a glance.</p>
-        </div>
-        <div className="overview-period-stamp mb-1 flex items-center gap-3">
-          <span className="overview-period-mark" aria-hidden="true" />
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Reporting window</p>
-            <p className="mt-0.5 text-sm font-semibold text-foreground">{opt.label}</p>
-          </div>
-        </div>
-      </section>
       <section data-overview-tier="money" aria-label="Key metrics" className="relative grid shrink-0 min-w-0 gap-3">
         <MoneyStrip totals={totals} previous={previous} lineCount={lineCount} rangeLabel={opt.label} />
       </section>

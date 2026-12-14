@@ -30,29 +30,6 @@
   box-shadow: 0 3px 8px rgb(15 23 42 / 5%), 0 10px 22px rgb(15 23 42 / 4%);
 }
 
-.overview-dashboard .overview-eyebrow {
-  color: var(--overview-accent);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  line-height: 1.4;
-  text-transform: uppercase;
-}
-
-.overview-dashboard .overview-period-stamp {
-  border: 1px solid var(--overview-line);
-  border-radius: 10px;
-  background: var(--card);
-  padding: 10px 14px;
-}
-
-.overview-dashboard .overview-period-mark {
-  width: 3px;
-  align-self: stretch;
-  border-radius: 4px;
-  background: var(--overview-accent);
-}
-
 .overview-dashboard [data-slot="card-header"] {
   min-height: auto !important;
   flex-shrink: 0;
