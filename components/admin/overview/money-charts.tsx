@@ -199,7 +199,9 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   fill="url(#overview-order-trend-fill)"
-                  dot={{ r: 3.5, fill: '#ffffff', fillOpacity: 1, stroke: 'currentColor', strokeWidth: 2 }}
+                  dot={({ cx, cy }) => (
+                    <circle cx={cx} cy={cy} r={3.5} stroke="currentColor" strokeWidth={2} style={{ fill: '#ffffff', fillOpacity: 1, opacity: 1 }} />
+                  )}
                   activeDot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: 'currentColor', strokeWidth: 2 }}
                 />
               )}
