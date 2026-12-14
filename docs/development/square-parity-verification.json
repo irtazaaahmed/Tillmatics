@@ -1,0 +1,37 @@
+{
+  "reviewed": "2026-12-14",
+  "gate": "BLOCKED",
+  "scope": "Square restaurant POS comparison and Step 0 diagnostics only",
+  "capabilityFamilies": 55,
+  "checks": [
+    {
+      "command": "node --check __tests__/overview-order-trend.check.mjs",
+      "result": "PASS syntax only"
+    },
+    {
+      "command": "node __tests__/desktop-recovery.check.mjs",
+      "result": "PASS"
+    },
+    {
+      "command": "node __tests__/desktop-runtime.check.mjs",
+      "result": "PASS"
+    },
+    {
+      "command": "node __tests__/desktop-recovery-ui.check.mjs",
+      "result": "FAIL: Process failed to launch"
+    },
+    {
+      "command": "electron --version",
+      "result": "FAIL",
+      "exit": 2147483651,
+      "hex": "0x80000003",
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "command": "node __tests__/overview-source.check.mjs",
+      "result": "FAIL: current empty Overview does not mount money tier"
+    }
+  ],
+  "implementation": "One stale tooltip date assertion corrected; no new business feature or provider integration accepted"
+}

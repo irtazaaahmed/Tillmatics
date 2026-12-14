@@ -150,7 +150,7 @@ try {
   await page.mouse.move(peak.x + peak.width / 2, peak.y + peak.height / 2);
   await page.waitForTimeout(500);
   const tip = (await card.locator('.recharts-tooltip-wrapper').last().innerText()).replace(/\s+/g, ' ');
-  assert.ok(tip.includes('08 NOV'), `tooltip names the day: ${tip}`);
+  assert.ok(/08 Nov/i.test(tip), `tooltip names the day: ${tip}`);
   assert.ok(tip.includes('Orders 9'), `tooltip counts the day: ${tip}`);
   assert.ok(tip.includes('Daily average 4.3'), `tooltip carries the mean: ${tip}`);
   assert.equal(await card.locator('.recharts-area-dots circle').count(), 7, 'hovering adds no points');
