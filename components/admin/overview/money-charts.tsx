@@ -86,6 +86,7 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
               />
               <Line
                 yAxisId="expenses"
+                zIndex={1}
                 type="monotone"
                 dataKey="expenses"
                 stroke={FO_LINE_INK}
@@ -95,7 +96,7 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
                 dot={{ r: 3.5, fill: '#ffffff', fillOpacity: 1, stroke: FO_LINE_INK, strokeWidth: 2 }}
                 activeDot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: FO_LINE_INK, strokeWidth: 2 }}
               />
-              <Bar yAxisId="left" dataKey="revenue" fill="currentColor" radius={[3.2256, 3.2256, 0, 0]} maxBarSize={32} activeBar={false} />
+              <Bar yAxisId="left" zIndex={2} dataKey="revenue" fill="currentColor" radius={[3.2256, 3.2256, 0, 0]} maxBarSize={32} activeBar={false} />
             </ComposedChart>
           </ResponsiveContainer>
         </div>
