@@ -7,7 +7,7 @@ import { usePosNotifications, usePosOrders } from '@/lib/pos-store';
 import { PAYROLL_EXPENSE_PREFIX } from '@/lib/staff-store';
 import { rollupByDay, sumRows, windowDays } from '@/lib/finance-rollup';
 import { usedBytes } from '@/lib/backup-store';
-import { RANGES, RANGE_OPTIONS, type RangeId } from '@/lib/dashboard-filters';
+import { RANGE_OPTIONS, type RangeId } from '@/lib/dashboard-filters';
 import { TierHeading } from './shell';
 import { OverviewGrid as Grid } from './layout-editor';
 import './overview-layout.css';
@@ -26,7 +26,7 @@ import { DeliveryPanel, NeedsYouCard } from './housekeeping-rail';
 import { OverviewDecisionStrip } from '@/components/shared/decision-panels';
 
 
-export default function OverviewDashboard({ range = '7d', onRangeChange }: { range?: RangeId; onRangeChange?: (r: RangeId) => void }) {
+export default function OverviewDashboard({ range = '7d' }: { range?: RangeId; onRangeChange?: (r: RangeId) => void }) {
   const orders = usePosOrders();
   const products = usePosCatalogProducts();
   const expenses = useExpenses();
@@ -56,32 +56,8 @@ export default function OverviewDashboard({ range = '7d', onRangeChange }: { ran
 
   const lineCount = useMemo(() => expenses.filter((e) => inWindow.has(e.date)).length, [expenses, inWindow]);
 
-  const activeRangeId = RANGES.some((r) => r.id === range) ? range : RANGES[0]?.id;
-
   return (
     <div className="overview-dashboard @container mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1680px] flex-col gap-[21px] overflow-hidden">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 shadow-sm">
-        <div className="min-w-0">
-          <h1 className="text-base font-semibold text-gray-900">Business overview</h1>
-          <p className="text-xs text-gray-500">{opt.label} · compared with previous {days.length} day(s)</p>
-        </div>
-        {onRangeChange && (
-          <div role="tablist" aria-label="Period" className="scrollbar-hide flex max-w-full items-center gap-1 overflow-x-auto rounded-full bg-gray-100 p-1">
-            {RANGES.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                role="tab"
-                aria-selected={r.id === activeRangeId}
-                onClick={() => onRangeChange(r.id)}
-                className={`whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold ${r.id === activeRangeId ? 'bg-black text-white' : 'text-gray-600 hover:text-black'}`}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
       <section data-overview-tier="money" aria-label="Key metrics" className="relative grid shrink-0 min-w-0 gap-3">
         <MoneyStrip totals={totals} previous={previous} lineCount={lineCount} rangeLabel={opt.label} />
       </section>
