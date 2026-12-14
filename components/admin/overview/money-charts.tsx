@@ -181,8 +181,8 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   fill="currentColor" fillOpacity={0.06}
-                  dot={{ r: 3.5, fill: '#ffffff', fillOpacity: 1, stroke: 'currentColor', strokeWidth: 2 }}
-                  activeDot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: 'currentColor', strokeWidth: 2 }}
+                  dot={{ r: 5, fill: '#ffffff', fillOpacity: 1, stroke: 'currentColor', strokeWidth: 2 }}
+                  activeDot={{ r: 6.5, fill: '#ffffff', fillOpacity: 1, stroke: 'currentColor', strokeWidth: 2 }}
                 />
               )}
               {data.length > 1 && (
