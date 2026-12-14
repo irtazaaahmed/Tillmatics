@@ -70,7 +70,7 @@ export function OverviewGrid({ name, children }: { name: string; children: React
     <div
       data-overview={money ? 'money-strip' : undefined}
       data-overview-grid={money ? undefined : name}
-      className={money ? 'grid w-full min-w-0 grid-cols-[repeat(8,minmax(9rem,1fr))] gap-2 overflow-x-auto' : cn('grid grid-cols-12 gap-x-2 gap-y-3', name === 'reorder' && '@5xl:grid-rows-[352px_auto]')}
+      className={money ? 'grid w-full min-w-0 grid-cols-[repeat(8,minmax(9rem,1fr))] gap-2 overflow-x-auto' : cn('grid grid-cols-12 gap-x-2 gap-y-3', name === 'reorder' && '@5xl:grid-rows-[300px_auto]')}
     >
       {order.map((key, index) => {
         const card = cards[keys.indexOf(key)];

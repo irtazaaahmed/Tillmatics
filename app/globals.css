@@ -9,20 +9,33 @@
    rounder than it; the ones already tighter than it stay exactly as written. */
 :where(.rounded-\[5px\], .rounded-\[7px\], .rounded-\[8px\]) { border-radius: var(--radius-sm); }
 
-/* Overview card chrome is shared by the charts, operational cards and summaries. */
+/* Overview keeps a small, consistent palette: indigo brand, neutral surfaces, and quiet borders. */
+.overview-dashboard {
+  --overview-ink: hsl(222 24% 14%);
+  --overview-line: var(--border);
+  --overview-muted: var(--muted-foreground);
+  --overview-accent: oklch(0.457 0.215 277);
+}
+
 .overview-dashboard [data-slot="card"] {
-  border-color: var(--border);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--overview-line);
+  border-radius: 12px !important;
   background: var(--card);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 4px 14px rgb(15 23 42 / 3%);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.overview-dashboard [data-slot="card"]:hover {
+  border-color: color-mix(in oklab, var(--overview-accent) 24%, var(--overview-line));
+  box-shadow: 0 3px 8px rgb(15 23 42 / 5%), 0 10px 22px rgb(15 23 42 / 4%);
 }
 
 .overview-dashboard [data-slot="card-header"] {
   min-height: auto !important;
   flex-shrink: 0;
   align-items: center;
-  padding: 16px 16px 12px 16px !important;
-  border-bottom: 1px solid #e5e7eb !important;
+  padding: 12px 16px 9px 16px !important;
+  border-bottom: 1px solid var(--overview-line) !important;
 }
 
 .dark .overview-dashboard [data-slot="card-header"] {
@@ -82,19 +95,73 @@
   scrollbar-color: var(--border) transparent;
 }
 
-/* The money strip: eight white stat cards in the Categories page's language.
-   Columns respond to the container: 2 → 4 → 8; the gap separates the cards. */
+/* Keep all eight KPI tiles in one horizontal row; narrower screens can scroll the strip. */
 .overview-dashboard [data-overview="money-strip"] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  overflow: visible;
-  gap: 8px;
-  column-gap: 8px;
+  grid-template-columns: repeat(8, minmax(9rem, 1fr));
+  overflow-x: auto;
+  overflow-y: hidden;
+  gap: 10px;
+  column-gap: 10px;
+  scrollbar-width: thin;
+}
+
+.overview-dashboard .overview-kpi {
+  min-height: 84px;
+  justify-content: center;
+  border-color: var(--overview-line);
+  border-radius: 11px;
+  background: var(--card);
+  padding: 11px 14px;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+}
+
+.overview-dashboard .overview-kpi > div:first-child p {
+  color: var(--overview-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.overview-dashboard .overview-kpi > p:nth-child(2) {
+  margin-top: 9px;
+  font-size: clamp(17px, 1.45vw, 23px);
+  font-weight: 650;
+  letter-spacing: -0.04em;
+  line-height: 1.15;
+}
+
+.overview-dashboard .overview-kpi > p:last-child {
+  margin-top: 5px;
+  font-size: 10px;
+}
+
+.overview-dashboard .overview-kpi-primary {
+  border-color: color-mix(in oklab, var(--overview-accent) 20%, var(--overview-line));
+  background: color-mix(in oklab, var(--overview-accent) 7%, var(--card));
+  box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+}
+
+.overview-dashboard .overview-kpi-primary > div:first-child p {
+  color: var(--overview-accent) !important;
+}
+
+.overview-dashboard .overview-kpi-primary > p:nth-child(2) {
+  color: var(--foreground) !important;
+}
+
+.overview-dashboard .overview-kpi-primary > p:last-child {
+  color: var(--overview-muted);
 }
 
 .overview-dashboard [data-overview-grid] {
-  column-gap: 10px;
-  row-gap: 14px;
+  column-gap: 12px;
+  row-gap: 12px;
 }
+
+.overview-dashboard .overview-scroll-content {
+  padding-bottom: 1rem;
+}
+
 
 .overview-dashboard [data-overview-grid="overview-alerts"] * {
   scrollbar-width: none;
@@ -110,25 +177,16 @@
 
 .overview-dashboard button:is(.border, .rounded-md, .rounded-lg, .rounded-\[4px\]):not(.w-full):not(:has([data-slot="card"])) {
   border-radius: var(--radius-sm);
-  background-color: #000;
-  border-color: #000;
-  color: #fff;
 }
 
-.overview-dashboard button:is(.border, .rounded-md, .rounded-lg):not(.w-full):not(:has([data-slot="card"])):hover {
-  background-color: #262626;
-  border-color: #262626;
-}
 
-@container (min-width: 640px) {
-  .overview-dashboard [data-overview="money-strip"] {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+@media (max-width: 639px) {
+  .overview-dashboard .overview-masthead {
+    align-items: flex-start;
   }
-}
 
-@container (min-width: 1280px) {
-  .overview-dashboard [data-overview="money-strip"] {
-    grid-template-columns: repeat(8, minmax(0, 1fr));
+  .overview-dashboard .overview-period-stamp {
+    width: 100%;
   }
 }
 

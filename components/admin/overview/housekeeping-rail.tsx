@@ -39,7 +39,7 @@ export function DeliveryPanel({
       title="Delivery"
       sub="Delivery tickets"
       right={<CardLink tab="delivery">Delivery board</CardLink>}
-      className={`min-h-[352px] ${className}`}
+      className={`min-h-[300px] ${className}`}
       bodyClassName="@container flex flex-1 flex-col gap-3 px-4 py-3"
     >
       <div className="grid flex-1 auto-rows-fr grid-cols-2 gap-2">
