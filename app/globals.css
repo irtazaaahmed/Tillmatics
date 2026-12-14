@@ -95,12 +95,14 @@
   scrollbar-color: var(--border) transparent;
 }
 
-/* KPI tiles keep equal weight and scan cleanly from mobile to wide desktop. */
+/* Keep all eight KPI tiles in one horizontal row; narrower screens can scroll the strip. */
 .overview-dashboard [data-overview="money-strip"] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  overflow: visible;
+  grid-template-columns: repeat(8, minmax(9rem, 1fr));
+  overflow-x: auto;
+  overflow-y: hidden;
   gap: 10px;
   column-gap: 10px;
+  scrollbar-width: thin;
 }
 
 .overview-dashboard .overview-kpi {
@@ -177,24 +179,6 @@
   border-radius: var(--radius-sm);
 }
 
-
-@container (min-width: 640px) {
-  .overview-dashboard [data-overview="money-strip"] {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-@container (min-width: 1280px) {
-  .overview-dashboard [data-overview="money-strip"] {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-@container (min-width: 1680px) {
-  .overview-dashboard [data-overview="money-strip"] {
-    grid-template-columns: repeat(8, minmax(0, 1fr));
-  }
-}
 
 @media (max-width: 639px) {
   .overview-dashboard .overview-masthead {
