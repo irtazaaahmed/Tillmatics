@@ -62,7 +62,7 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
       </CardHeader>
       <CardContent className="min-h-0 flex-1 px-2 pb-2 sm:px-4">
         {quiet ? (
-          <div className="flex h-full items-center justify-center rounded-lg bg-muted/40 px-4 text-center text-xs text-muted-foreground">
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-muted-foreground">
             No sales and no expenses in this period
           </div>
         ) : (
@@ -196,7 +196,7 @@ export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: Fin
           </ResponsiveContainer>
         </div>
         ) : (
-          <p className="flex h-full items-center justify-center rounded-lg bg-muted/40 px-4 text-center text-xs text-muted-foreground">
+          <p className="flex h-full items-center justify-center px-4 text-center text-xs text-muted-foreground">
             No orders in this period
           </p>
         )}
@@ -287,7 +287,7 @@ export function PaymentDistributionCard({ orders, inWindow, className = '' }: { 
               </ResponsiveContainer>
             ) : (
               <svg viewBox="0 0 200 200" className="mx-auto block h-full w-auto">
-                <circle cx="100" cy="100" r="86" fill="none" strokeWidth="26" className="stroke-muted" />
+                <circle cx="100" cy="100" r="86" fill="none" strokeWidth="12" className="stroke-muted opacity-40" />
               </svg>
             )}
             <div className="pointer-events-none absolute inset-[18%] flex flex-col items-center justify-center gap-2 rounded-full border border-border/50 bg-card px-3 text-center shadow-sm">
@@ -369,9 +369,9 @@ export function ChannelMixCard({ orders, inWindow, className = 'col-span-12 md:c
       {empty ? (
         <p className="text-center text-xs text-muted-foreground">No orders</p>
       ) : (
-        <ul className="grid flex-1 auto-rows-fr gap-2">
+        <ul className="grid flex-1 auto-rows-fr gap-0">
           {rows.map((r) => (
-            <li key={r.key} className="flex min-w-0 items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5 transition-colors hover:border-foreground/25 hover:bg-muted/25">
+            <li key={r.key} className="flex min-w-0 items-center gap-3 border-b border-border/60 px-1 py-2.5 transition-colors last:border-b-0 hover:bg-muted/25">
               <div className="min-w-0 flex-1">
                 <p className="text-[12px] font-semibold text-foreground">
                   {r.name}

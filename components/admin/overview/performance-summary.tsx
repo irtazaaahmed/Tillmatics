@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTransactions } from '@/lib/inventory-store';
 import { canApprove, useSession } from '@/lib/session-store';
 import { businessDateOf, formatMoney, type PosOrder } from '@/lib/pos-store';
@@ -13,7 +13,7 @@ import { OverviewTabLink, CardFrame, OverviewStat, formatKpiMoney } from './shel
 type Totals = Omit<FinanceDayRow, 'day'>;
 const TARGET_KEY = 'pos:overview-daily-sales-target';
 
-export function PerformanceSummary({ orders, days, previousDays, totals, previous }: {
+export const PerformanceSummary = React.memo(function PerformanceSummary({ orders, days, previousDays, totals, previous }: {
   orders: PosOrder[]; days: string[]; previousDays: string[];
   totals: Totals; previous: Totals;
 }) {
@@ -79,7 +79,7 @@ export function PerformanceSummary({ orders, days, previousDays, totals, previou
         <OverviewStat label="Still to collect" value={formatKpiMoney(data.due)} hint={`${data.dueCount} unpaid or partially paid tickets`} />
       </CardFrame>
       <CardFrame title={<OverviewTabLink tab="customers">Customer summary</OverviewTabLink>} sub="Tickets by customer history" className={cardClass} bodyClassName="px-4 py-3 [&_.overview-stat]:min-h-[112px] [&_.overview-stat]:justify-center [&_.overview-stat]:gap-3.5 [&_.overview-stat_p]:mt-0">
-        <div className="grid grid-cols-1 gap-2 @sm/overview-card:grid-cols-3 [&>div]:border [&>div]:border-border [&>div]:bg-card [&>div]:p-3">
+        <div className="grid grid-cols-1 gap-4 @sm/overview-card:grid-cols-3">
           <OverviewStat label="New" value={String(data.mix.newTickets)} hint="First seen in period" />
           <OverviewStat label="Returning" value={String(data.mix.returningTickets)} hint="Seen before period" />
           <OverviewStat label="Unidentified" value={String(data.mix.unidentified)} hint="No phone recorded" />
@@ -107,14 +107,14 @@ export function PerformanceSummary({ orders, days, previousDays, totals, previou
             {error && <p role="alert" className="w-full text-xs text-destructive">{error}</p>}
           </form>
         ) : (
-          <div className="flex min-h-[112px] flex-col justify-center rounded-lg border border-border p-3">
+          <div className="flex min-h-[112px] flex-col justify-center px-1">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-lg font-semibold tabular-nums">{target ? `${Math.round(progress)}% reached` : 'Target not set'}</p>
               {maySetTarget && <button type="button" className="rounded-md border border-border px-3 py-1.5 text-xs" onClick={() => { setDraft(target ? String(target) : ''); setEditing(true); }}>Set target</button>}
             </div>
             {target > 0 && <>
               <div role="progressbar" aria-label="Sales target progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(progress))} className="mt-3 h-2 overflow-hidden rounded-full bg-muted">
-                <div className="h-full bg-foreground" style={{ width: `${Math.min(100, Math.max(0, progress))}%` }} />
+                <div className="h-full rounded-full bg-foreground transition-[width] duration-300" style={{ width: `${Math.min(100, Math.max(0, progress))}%` }} />
               </div>
               <p className="mt-2 text-xs tabular-nums text-muted-foreground">{formatMoney(totals.gross)} of {formatMoney(periodTarget)} · {days.length} days</p>
             </>}
@@ -122,13 +122,13 @@ export function PerformanceSummary({ orders, days, previousDays, totals, previou
         )}
       </CardFrame>
       <CardFrame title={<OverviewTabLink tab="analytics">Period comparison</OverviewTabLink>} sub="Versus previous equal period" className="col-span-12 @3xl:col-span-12 @6xl:col-span-7 h-[224px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-auto" bodyClassName="flex flex-1 px-4 py-3">
-        <dl className="grid flex-1 auto-rows-fr overflow-hidden rounded-lg border border-border text-xs">
+        <dl className="grid flex-1 auto-rows-fr text-xs">
           {[
             { name: 'Sales', value: totals.gross, before: previous.gross, money: true },
             { name: 'Orders', value: totals.tickets, before: previous.tickets, money: false },
             { name: 'Net profit', value: data.profit, before: data.priorProfit, money: true },
           ].map((row) => (
-            <div key={row.name} className="grid grid-cols-3 items-stretch divide-x divide-border border-b border-border text-left last:border-b-0 [&>dt]:flex [&>dt]:items-center [&>dt]:justify-start [&>dt]:px-2 @sm/overview-card:[&>dt]:px-4 [&>dt]:py-2 [&>dd]:flex [&>dd]:items-center [&>dd]:justify-start [&>dd]:px-2 @sm/overview-card:[&>dd]:px-4 [&>dd]:py-2">
+            <div key={row.name} className="grid grid-cols-3 items-stretch border-b border-border/60 text-left transition-colors hover:bg-muted/40 last:border-b-0 [&>dt]:flex [&>dt]:items-center [&>dt]:justify-start [&>dt]:px-2 @sm/overview-card:[&>dt]:px-4 [&>dt]:py-2 [&>dd]:flex [&>dd]:items-center [&>dd]:justify-start [&>dd]:px-2 @sm/overview-card:[&>dd]:px-4 [&>dd]:py-2">
               <dt>{row.name}</dt>
               <dd className="font-semibold tabular-nums">{row.money ? formatKpiMoney(row.value) : row.value}</dd>
               <dd className="tabular-nums text-muted-foreground" title={`Previous: ${row.money ? formatMoney(row.before) : row.before}`}>{pctChange(row.value, row.before) || (row.value === 0 ? 'No change' : 'No prior baseline')}</dd>
@@ -138,4 +138,4 @@ export function PerformanceSummary({ orders, days, previousDays, totals, previou
       </CardFrame>
     </div>
   );
-}
+});

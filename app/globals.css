@@ -42,10 +42,16 @@ button[aria-haspopup="listbox"]:focus {
 
 /* Overview card chrome is shared by the charts, operational cards and summaries. */
 .overview-dashboard [data-slot="card"] {
-  border-color: var(--border);
-  border-radius: var(--radius-sm);
+  border-color: rgb(15 23 42 / 8%);
+  border-radius: 12px;
   background: var(--card);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 4px 12px -2px rgb(15 23 42 / 3%);
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.dark .overview-dashboard [data-slot="card"] {
+  border-color: rgb(255 255 255 / 9%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
 }
 
 .overview-dashboard [data-slot="card-header"] {
@@ -270,9 +276,22 @@ button[aria-haspopup="listbox"]:focus {
   gap: 32px;
 }
 
+.overview-dashboard .overview-scroll-content > section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 344px;
+}
+
 .overview-dashboard .overview-kpi {
-  border-color: rgb(15 23 42 / 7%);
+  border-color: rgb(15 23 42 / 8%);
   border-radius: 12px;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
+  transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+}
+
+.overview-dashboard button:has(.overview-kpi):hover .overview-kpi {
+  transform: translateY(-1px);
+  border-color: rgb(15 23 42 / 18%);
+  box-shadow: 0 6px 16px -4px rgb(15 23 42 / 10%);
 }
 
 .dark .overview-dashboard .overview-kpi {
@@ -323,6 +342,30 @@ button[aria-haspopup="listbox"]:focus {
 
 .overview-dashboard .overview-stat > p:last-of-type {
   color: #9ca3af;
+}
+
+/* Flattened below-KPI tiles: compact stats inside cards lose their inner StatCard
+   box so each card reads as one surface with quiet figures, not boxes inside boxes.
+   The KPI strip tiles keep their boxes — they are the strip, not nested tiles. */
+.overview-dashboard .overview-stat,
+.overview-dashboard .overview-flat {
+  padding: 2px 0;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none !important;
+}
+
+.overview-dashboard .overview-flat > div:first-child > p {
+  color: #6b7280;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.overview-dashboard .overview-flat > p:first-of-type {
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 /* Theme switch sunrise reveal (hooks/useThemeChoice.ts): the old page stays

@@ -118,13 +118,13 @@ export function NeedsYouCard({
       bodyClassName="inv-no-scrollbar min-h-0 flex-1 overflow-y-auto p-3"
     >
       {rows.length ? (
-        <ul className="space-y-2">
+        <ul className="space-y-0">
           {rows.map((r) => (
             <li key={r.id}>
               <button
                 type="button"
                 onClick={() => gotoTab(r.tab)}
-                className="flex w-full items-start gap-2.5 rounded-lg border border-border bg-card p-3 text-left text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                className="flex w-full items-start gap-2.5 border-b border-border/60 px-1 py-3 text-left text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
                 <span className={`mt-[6px] h-2 w-2 shrink-0 rounded-full ${TONE_DOT[r.tone]}`} />
                 <span className="min-w-0 flex-1">

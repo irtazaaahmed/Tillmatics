@@ -114,11 +114,11 @@ const costValueColors = {
 };
 
 function CostStat({ tone, ...stat }: Pick<React.ComponentProps<typeof StatCard>, 'label' | 'value' | 'hint'> & { tone: keyof typeof costValueColors }) {
-  return <StatCard {...stat} delta="" positive={false} compact className="justify-between shadow-none!" valueClassName={costValueColors[tone]} />;
+  return <StatCard {...stat} delta="" positive={false} compact className="overview-flat justify-between shadow-none!" valueClassName={costValueColors[tone]} />;
 }
 
 function CoverageSlice({ label, amount, pct }: { label: string; amount: number; pct: string }) {
-  return <StatCard label={label} value={formatKpiMoney(amount)} hint={pct} delta="" positive={false} compact className="justify-between shadow-none!" />;
+  return <StatCard label={label} value={formatKpiMoney(amount)} hint={pct} delta="" positive={false} compact className="overview-flat justify-between shadow-none!" />;
 }
 
 /* ------------------------------- given back --------------------------------- */
@@ -179,7 +179,7 @@ export function CashPositionCard({ className }: { className: string }) {
         className={className}
         bodyClassName="@container flex flex-1 flex-col gap-3 px-4 py-3"
       >
-        <div className="flex items-center gap-2.5 rounded-lg border border-gray-200 bg-gray-50 px-3 py-3 dark:border-neutral-800 dark:bg-neutral-900">
+        <div className="flex items-center gap-2.5 px-1 py-2">
           <ShieldAlert className="h-4 w-4 shrink-0 text-gray-400" />
           <p className="text-[12px] leading-snug text-gray-500 dark:text-gray-400">
             No register shift is open, so there is no drawer to count against. Cash position appears while a

@@ -154,7 +154,7 @@ export function OverviewDecisionStrip() {
       }
     >
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3 mb-3">
-        <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+        <div className="border-t border-gray-200/70 pt-3">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-500">
             Stockout Sales Risk
           </div>
@@ -162,7 +162,7 @@ export function OverviewDecisionStrip() {
           <div className="text-[11px] text-gray-500">Revenue exposed from low/out-of-stock ingredients</div>
         </div>
 
-        <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+        <div className="border-t border-gray-200/70 pt-3">
           <div className="flex items-center justify-between text-[11px] font-medium text-gray-500">
             <span className="inline-flex items-center gap-1.5">
               Cash Pressure (30d)
@@ -179,7 +179,7 @@ export function OverviewDecisionStrip() {
           </div>
         </div>
 
-        <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+        <div className="border-t border-gray-200/70 pt-3">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-500">
             Verified Savings
           </div>
@@ -191,9 +191,9 @@ export function OverviewDecisionStrip() {
       </div>
 
       {intel.topOpportunities.length > 0 && (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col">
           {intel.topOpportunities.map((op) => (
-            <div key={op.id} className="flex items-center justify-between gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs">
+            <div key={op.id} className="flex items-center justify-between gap-3 border-b border-gray-200/60 px-1 py-2.5 text-xs last:border-b-0">
               <div className="min-w-0">
                 <span className="font-semibold text-gray-900">{op.title}</span>
                 <span className="ml-2 text-gray-500">{op.detail}</span>

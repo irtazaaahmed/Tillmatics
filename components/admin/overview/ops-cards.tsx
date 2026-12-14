@@ -206,7 +206,7 @@ export function OrderStatusCard({
         </svg>
         <div className="grid shrink-0 grid-cols-4 gap-1">
           {statuses.map((status, index) => (
-            <div key={status.label} title={status.detail} className="flex min-h-28 min-w-0 flex-col items-center justify-between gap-2 rounded-md border border-gray-200 px-0.5 py-3">
+            <div key={status.label} title={status.detail} className="flex min-h-28 min-w-0 flex-col items-center justify-between gap-2 px-0.5 py-3">
               <span className="flex items-center gap-1 text-[11px] font-bold tabular-nums" style={{ color: index === 3 ? 'light-dark(#525252, #a3a3a3)' : status.color }}>
                 <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: status.color }} />
                 {total ? Math.round(counts[index] / total * 100) : 0}%
