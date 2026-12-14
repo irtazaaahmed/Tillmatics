@@ -276,11 +276,6 @@ button[aria-haspopup="listbox"]:focus {
   gap: 32px;
 }
 
-.overview-dashboard .overview-scroll-content > section {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 344px;
-}
-
 .overview-dashboard .overview-kpi {
   border-color: rgb(15 23 42 / 8%);
   border-radius: 12px;
