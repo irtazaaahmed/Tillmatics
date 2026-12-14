@@ -23,7 +23,7 @@ import { NotificationsCard, OrderStatusCard, ReorderQueueCard, ServiceFloorCard,
 import { DeliveryPanel, NeedsYouCard } from './housekeeping-rail';
 import { OverviewDecisionStrip } from '@/components/shared/decision-panels';
 
-const menuCardClassName = 'col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[384px] min-h-[384px] max-h-[384px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-y-auto';
+const menuCardClassName = 'col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[328px] min-h-[328px] max-h-[328px] [&>[data-slot=card-content]]:min-h-0 [&>[data-slot=card-content]]:overflow-y-auto';
 
 export default function OverviewDashboard({ range = '7d' }: { range?: RangeId }) {
   const orders = usePosOrders();
@@ -75,7 +75,7 @@ export default function OverviewDashboard({ range = '7d' }: { range?: RangeId })
         <MoneyStrip totals={totals} previous={previous} lineCount={lineCount} rangeLabel={opt.label} />
       </section>
 
-      <div className="overview-scroll-content scrollbar-hide flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pt-1 [&>section]:shrink-0 [&>div]:shrink-0">
+      <div className="overview-scroll-content scrollbar-hide flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pt-1 [&>section]:shrink-0 [&>div]:shrink-0">
 
       <OverviewDecisionStrip />
 
@@ -92,19 +92,19 @@ export default function OverviewDashboard({ range = '7d' }: { range?: RangeId })
 
       <section aria-label="Inventory reorder queue" className="min-w-0">
         <Grid name="overview-alerts">
-          <ReorderQueueCard key="ReorderQueueCard" items={items} className={`col-span-12 @3xl:col-span-6 @5xl:col-span-4 h-[352px] min-h-[352px] max-h-[352px]`} />
-          <NotificationsCard key="NotificationsCard" notifications={notifications} className={`col-span-12 @3xl:col-span-6 @5xl:col-span-4 h-[352px] min-h-[352px] max-h-[352px]`} />
-          <NeedsYouCard key="NeedsYouCard" range={range} className={`col-span-12 @3xl:col-span-6 @5xl:col-span-4 h-[352px] min-h-[352px] max-h-[352px]`} />
+          <ReorderQueueCard key="ReorderQueueCard" items={items} className={`col-span-12 @3xl:col-span-6 @5xl:col-span-4 h-[300px] min-h-[300px] max-h-[300px]`} />
+          <NotificationsCard key="NotificationsCard" notifications={notifications} className={`col-span-12 @3xl:col-span-6 @5xl:col-span-4 h-[300px] min-h-[300px] max-h-[300px]`} />
+          <NeedsYouCard key="NeedsYouCard" range={range} className={`col-span-12 @3xl:col-span-6 @5xl:col-span-4 h-[300px] min-h-[300px] max-h-[300px]`} />
         </Grid>
       </section>
 
       <section data-overview-tier="channels" aria-label="Sales and restaurant priorities" className="min-w-0">
         <Grid name="overview-main">
-          <DeliveryPanel key="DeliveryPanel" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
-          <OrderStatusCard key="OrderStatusCard" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
-          <ReductionsCard key="ReductionsCard" live={live} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
-          <StorageDial key="StorageDial" used={storageUsed} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[352px] min-h-[352px] max-h-[352px]" />
-          <PaymentDistributionCard key="PaymentDistributionCard" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 h-[352px] min-h-[352px] max-h-[352px]" />
+          <DeliveryPanel key="DeliveryPanel" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[300px] min-h-[300px] max-h-[300px]" />
+          <OrderStatusCard key="OrderStatusCard" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[300px] min-h-[300px] max-h-[300px]" />
+          <ReductionsCard key="ReductionsCard" live={live} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[300px] min-h-[300px] max-h-[300px]" />
+          <StorageDial key="StorageDial" used={storageUsed} className="col-span-12 @3xl:col-span-6 @5xl:col-span-3 h-[300px] min-h-[300px] max-h-[300px]" />
+          <PaymentDistributionCard key="PaymentDistributionCard" orders={orders} inWindow={inWindow} className="col-span-12 @3xl:col-span-6 h-[300px] min-h-[300px] max-h-[300px]" />
           <OrderTrendCard key="OrderTrendCard" rows={rows} rangeLabel={opt.label} className="col-span-12 @3xl:col-span-6" />
           <ServiceFloorCard key="ServiceFloorCard" className="col-span-12" />
         </Grid>

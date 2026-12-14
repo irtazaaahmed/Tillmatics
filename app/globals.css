@@ -57,7 +57,7 @@
   min-height: auto !important;
   flex-shrink: 0;
   align-items: center;
-  padding: 17px 18px 13px 18px !important;
+  padding: 12px 16px 9px 16px !important;
   border-bottom: 1px solid var(--overview-line) !important;
 }
 
@@ -127,12 +127,12 @@
 }
 
 .overview-dashboard .overview-kpi {
-  min-height: 98px;
+  min-height: 84px;
   justify-content: center;
   border-color: var(--overview-line);
   border-radius: 11px;
   background: var(--card);
-  padding: 14px 16px;
+  padding: 11px 14px;
   box-shadow: 0 2px 6px rgb(17 24 39 / 4%);
 }
 
@@ -173,7 +173,7 @@
 
 .overview-dashboard [data-overview-grid] {
   column-gap: 10px;
-  row-gap: 14px;
+  row-gap: 10px;
 }
 
 .overview-dashboard [data-overview-grid="overview-alerts"] * {

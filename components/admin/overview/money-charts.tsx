@@ -36,7 +36,7 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
   const quiet = data.every((d) => !d.revenue && !d.expenses);
 
   return (
-    <Card className={`h-[352px] min-h-[352px] max-h-[352px] min-w-0 gap-3 border-border py-0 shadow-none ${className}`}>
+    <Card className={`h-[300px] min-h-[300px] max-h-[300px] min-w-0 gap-3 border-border py-0 shadow-none ${className}`}>
       <CardHeader className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-4 py-3.5 [.border-b]:pb-3.5">
         <div className="grid gap-1">
           <CardTitle className="text-sm font-semibold text-gray-900 dark:text-white">
@@ -77,7 +77,6 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
               <CartesianGrid yAxisId="left" strokeDasharray="3 5" stroke="currentColor" className="text-gray-100 dark:text-neutral-800" vertical={false} syncWithTicks />
               <XAxis dataKey="day" tick={{ ...AXIS_TICK, fontWeight: 400 }} axisLine={false} tickLine={false} dy={8} interval="equidistantPreserveStart" minTickGap={0} tickFormatter={(day: string) => day.slice(-2)} />
               <YAxis yAxisId="left" hide width={0} domain={[0, 'auto']} padding={{ top: 6, bottom: 8 }} />
-              <YAxis yAxisId="expenses" hide width={0} domain={[0, 'auto']} padding={{ top: 6, bottom: 8 }} />
               <Tooltip
                 cursor={TOOLTIP_CURSOR}
                 content={(p) => (
@@ -91,7 +90,7 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
               />
               <Bar yAxisId="left" dataKey="revenue" fill="currentColor" radius={[3.2256, 3.2256, 0, 0]} maxBarSize={32} activeBar={{ fill: 'currentColor' }} />
               <Line
-                yAxisId="expenses"
+                yAxisId="left"
                 type="monotone"
                 dataKey="expenses"
                 stroke={FO_LINE_INK}
@@ -112,7 +111,7 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
 
 /* -------------------------------- ticket trend ---------------------------- */
 
-export const ORDER_TREND_HEIGHT = 'h-[352px] min-h-[352px] max-h-[352px]';
+export const ORDER_TREND_HEIGHT = 'h-[300px] min-h-[300px] max-h-[300px]';
 
 export function OrderTrendCard({ rows, rangeLabel, className = '' }: { rows: FinanceDayRow[]; rangeLabel: string; className?: string }) {
   const total = rows.reduce((sum, r) => sum + r.tickets, 0);
