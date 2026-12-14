@@ -91,6 +91,7 @@ export function FinancialOverviewCard({ rows, rangeLabel, className = '' }: { ro
               />
               <Bar yAxisId="left" dataKey="revenue" fill="currentColor" radius={[3.2256, 3.2256, 0, 0]} maxBarSize={32} activeBar={{ fill: 'currentColor' }} />
               <Line
+                zIndex={600}
                 yAxisId="expenses"
                 type="monotone"
                 dataKey="expenses"
